@@ -1,7 +1,7 @@
 import { getDirectConnectServerUrl, getSessionId } from '../bootstrap/state.js'
+import { OPENCODE_DEFAULT_PROVIDER, getDefaultOpenCodeSelection } from '../services/opencode/config.js'
 import { stringWidth } from '../ink/stringWidth.js'
 import type { LogOption } from '../types/logs.js'
-import { getSubscriptionName, isClaudeAISubscriber } from './auth.js'
 import { getCwd } from './cwd.js'
 import { getDisplayPath } from './file.js'
 import {
@@ -253,9 +253,11 @@ export function getLogoDisplayData(): {
   const cwd = serverUrl
     ? `${displayPath} in ${serverUrl.replace(/^https?:\/\//, '')}`
     : displayPath
-  const billingType = isClaudeAISubscriber()
-    ? getSubscriptionName()
-    : 'API Usage Billing'
+  const selection = getDefaultOpenCodeSelection()
+  const billingType =
+    selection.providerID === OPENCODE_DEFAULT_PROVIDER
+      ? 'OpenCode'
+      : selection.providerID
   const agentName = getInitialSettings().agent
 
   return {
