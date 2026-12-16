@@ -8,7 +8,9 @@
     "dev": "node --import tsx --import ./scripts/text-hooks.mjs src/entrypoints/cli.tsx",
     "start": "node --import tsx --import ./scripts/text-hooks.mjs src/entrypoints/cli.tsx",
     "scan": "node scripts/scan-imports.mjs src",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "test:bridge": "node --import tsx scripts/test-bridge.mts",
+    "test:e2e": "node scripts/test-cli-mock.mjs"
   },
   "devDependencies": {
     "@types/node": "26.6.12",

@@ -1,0 +1,303 @@
+import assert from 'node:assert/strict'
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import { createOpenCodeFetch } from '../src/services/opencode/bridge.ts'
+
+const requests: Array<{ url: string; headers: Record<string, any>; body: any }> = []
+let respondWith: (req: { url: string; body: any }, res: ServerResponse) => void = (_req, res) => {
+  res.writeHead(500, { 'content-type': 'application/json' })
+  res.end(JSON.stringify({ error: { message: 'no mock response configured' } }))
+}
+
+const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+  const chunks: Buffer[] = []
+  req.on('data', (chunk) => chunks.push(chunk))
+  req.on('end', () => {
+    const raw = Buffer.concat(chunks).toString('utf8')
+    let body: any = raw
+    try {
+      body = raw ? JSON.parse(raw) : {}
+    } catch {
+      // keep raw
+    }
+    requests.push({ url: req.url ?? '', headers: req.headers, body })
+    respondWith({ url: req.url ?? '', body }, res)
+  })
+})
+
+await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+const address = server.address()
+assert(address && typeof address === 'object')
+const port = address.port
+process.env.OPENCODE_BASE_URL = `http://127.0.0.1:${port}/inference`
+process.env.OPENCODE_API_KEY = 'test-key'
+process.env.OPENCODE_MODEL = 'opencode/deepseek-v4.1-flash-free'
+
+const bridgeFetch = createOpenCodeFetch()
+
+async function call(anthropicBody: any): Promise<Response> {
+  return bridgeFetch('http://opencode.local/v1/messages', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', 'anthropic-beta': 'test-beta' },
+    body: JSON.stringify(anthropicBody),
+  })
+}
+
+function parseSSE(text: string): any[] {
+  const events: any[] = []
+  for (const block of text.split('\n\n')) {
+    if (!block.trim()) continue
+    const data = block
+      .split('\n')
+      .filter((line) => line.startsWith('data:'))
+      .map((line) => line.slice(5).trimStart())
+      .join('\n')
+    if (data) events.push(JSON.parse(data))
+  }
+  return events
+}
+
+try {
+  // 1. Non-streaming chat completions conversion with tool call.
+  respondWith = (_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(
+      JSON.stringify({
+        id: 'chatcmpl-1',
+        object: 'chat.completion',
+        model: 'deepseek-v4.1-flash-free',
+        choices: [
+          {
+            index: 0,
+            message: {
+              role: 'assistant',
+              content: 'Let me check.',
+              tool_calls: [
+                {
+                  id: 'call_1',
+                  type: 'function',
+                  function: { name: 'Read', arguments: '{"file_path":"README.md"}' },
+                },
+              ],
+            },
+            finish_reason: 'tool_calls',
+          },
+        ],
+        usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+      }),
+    )
+  }
+  let res = await call({
+    model: 'opencode/deepseek-v4.1-flash-free',
+    max_tokens: 1000,
+    system: [
+      { type: 'text', text: 'System prompt', cache_control: { type: 'ephemeral' } },
+    ],
+    tools: [
+      {
+        name: 'Read',
+        description: 'Read a file',
+        input_schema: {
+          type: 'object',
+          properties: { file_path: { type: 'string' } },
+          required: ['file_path'],
+        },
+        cache_control: { type: 'ephemeral' },
+      },
+    ],
+    tool_choice: { type: 'auto' },
+    messages: [
+      { role: 'user', content: 'Check README' },
+      {
+        role: 'assistant',
+        content: [
+          { type: 'text', text: 'Checking' },
+          { type: 'tool_use', id: 'toolu_prev', name: 'Read', input: { file_path: 'x' } },
+        ],
+      },
+      {
+        role: 'user',
+        content: [
+          { type: 'tool_result', tool_use_id: 'toolu_prev', content: [{ type: 'text', text: 'file contents' }] },
+          { type: 'text', text: 'Now summarize' },
+        ],
+      },
+    ],
+    stream: false,
+  })
+  assert.equal(res.status, 200)
+  const msg = await res.json()
+  assert.equal(msg.type, 'message')
+  assert.equal(msg.stop_reason, 'tool_use')
+  assert.equal(msg.content[0].text, 'Let me check.')
+  assert.deepEqual(msg.content[1], {
+    type: 'tool_use',
+    id: 'call_1',
+    name: 'Read',
+    input: { file_path: 'README.md' },
+  })
+  assert.equal(msg.usage.input_tokens, 10)
+  assert.equal(msg.usage.output_tokens, 5)
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].url, '/inference/openai/v1/chat/completions')
+  assert.equal(requests[0].headers.authorization, 'Bearer test-key')
+  assert.equal(requests[0].body.model, 'deepseek-v4.1-flash-free')
+  assert.equal(requests[0].body.messages[0].role, 'system')
+  assert.equal(requests[0].body.messages[0].content, 'System prompt')
+  assert.equal(requests[0].body.messages[2].role, 'assistant')
+  assert.equal(requests[0].body.messages[2].tool_calls[0].function.name, 'Read')
+  assert.equal(requests[0].body.messages[3].role, 'tool')
+  assert.equal(requests[0].body.messages[3].content, 'file contents')
+  assert.equal(requests[0].body.messages[4].role, 'user')
+  assert.equal(requests[0].body.messages[4].content, 'Now summarize')
+  assert.equal(requests[0].body.tools[0].function.name, 'Read')
+  assert.equal(requests[0].body.tool_choice, 'auto')
+  console.log('PASS non-streaming chat completions + tool call conversion')
+
+  // 2. Streaming SSE conversion: text + streamed tool call arguments.
+  respondWith = (_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    const chunks = [
+      { id: 'chatcmpl-2', choices: [{ index: 0, delta: { role: 'assistant', content: 'Hello ' } }] },
+      { id: 'chatcmpl-2', choices: [{ index: 0, delta: { content: 'world' } }] },
+      {
+        id: 'chatcmpl-2',
+        choices: [
+          {
+            index: 0,
+            delta: {
+              tool_calls: [
+                { index: 0, id: 'call_2', type: 'function', function: { name: 'Bash', arguments: '{"comm' } },
+              ],
+            },
+          },
+        ],
+      },
+      {
+        id: 'chatcmpl-2',
+        choices: [
+          { index: 0, delta: { tool_calls: [{ index: 0, function: { arguments: 'and":"ls"}' } }] } },
+        ],
+      },
+      { id: 'chatcmpl-2', choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] },
+      { id: 'chatcmpl-2', choices: [], usage: { prompt_tokens: 21, completion_tokens: 9 } },
+    ]
+    for (const chunk of chunks) {
+      res.write(`data: ${JSON.stringify(chunk)}\n\n`)
+    }
+    res.end('data: [DONE]\n\n')
+  }
+  res = await call({
+    model: 'opencode/deepseek-v4.1-flash-free',
+    max_tokens: 1000,
+    messages: [{ role: 'user', content: 'stream test' }],
+    tools: [
+      {
+        name: 'Bash',
+        description: 'Run a command',
+        input_schema: { type: 'object', properties: { command: { type: 'string' } } },
+      },
+    ],
+    stream: true,
+  })
+  assert.equal(res.status, 200)
+  assert.match(res.headers.get('content-type') ?? '', /text\/event-stream/)
+  const events = parseSSE(await res.text())
+  const types = events.map((event) => event.type)
+  assert.equal(types[0], 'message_start')
+  assert.equal(types.at(-1), 'message_stop')
+  const text = events
+    .filter((event) => event.type === 'content_block_delta' && event.delta.type === 'text_delta')
+    .map((event) => event.delta.text)
+    .join('')
+  assert.equal(text, 'Hello world')
+  const toolBlock = events.find(
+    (event) => event.type === 'content_block_start' && event.content_block.type === 'tool_use',
+  )
+  assert.equal(toolBlock.content_block.name, 'Bash')
+  const toolJson = events
+    .filter((event) => event.type === 'content_block_delta' && event.delta.type === 'input_json_delta')
+    .map((event) => event.delta.partial_json)
+    .join('')
+  assert.deepEqual(JSON.parse(toolJson), { command: 'ls' })
+  const messageDelta = events.find((event) => event.type === 'message_delta')
+  assert.equal(messageDelta.delta.stop_reason, 'tool_use')
+  assert.equal(messageDelta.usage.input_tokens, 21)
+  assert.equal(messageDelta.usage.output_tokens, 9)
+  const lastIndex = events.findLast((event) => event.type === 'content_block_stop')?.index
+  assert.equal(lastIndex, 1)
+  console.log('PASS streaming SSE text + tool call conversion')
+
+  // 3. Direct Anthropic Messages route for OpenCode messages-group models.
+  respondWith = (_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(
+      JSON.stringify({
+        id: 'msg_direct',
+        type: 'message',
+        role: 'assistant',
+        model: 'claude-haiku-4-5',
+        content: [{ type: 'text', text: 'direct ok' }],
+        stop_reason: 'end_turn',
+        stop_sequence: null,
+        usage: { input_tokens: 3, output_tokens: 2 },
+      }),
+    )
+  }
+  res = await call({
+    model: 'opencode/claude-haiku-4-5',
+    max_tokens: 16,
+    messages: [{ role: 'user', content: 'hi' }],
+    stream: false,
+  })
+  assert.equal(res.status, 200)
+  const direct = await res.json()
+  assert.equal(direct.content[0].text, 'direct ok')
+  const directReq = requests[requests.length - 1]
+  assert.equal(directReq.url, '/inference/anthropic/v1/messages')
+  assert.equal(directReq.headers['x-api-key'], 'test-key')
+  assert.equal(directReq.headers['anthropic-beta'], 'test-beta')
+  assert.equal(directReq.body.model, 'claude-haiku-4-5')
+  console.log('PASS direct Anthropic Messages provider route')
+
+  // 4. count_tokens is handled locally and does not hit upstream.
+  const before = requests.length
+  res = await bridgeFetch('http://opencode.local/v1/messages/count_tokens?beta=true', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      model: 'opencode/deepseek-v4.1-flash-free',
+      messages: [{ role: 'user', content: 'hello world' }],
+    }),
+  })
+  assert.equal(res.status, 200)
+  const count = await res.json()
+  assert.equal(typeof count.input_tokens, 'number')
+  assert(count.input_tokens > 0)
+  assert.equal(requests.length, before)
+  console.log('PASS local count_tokens')
+
+  // 5. Free usage limit error is translated to Anthropic error shape.
+  respondWith = (_req, res) => {
+    res.writeHead(429, { 'content-type': 'application/json' })
+    res.end(
+      JSON.stringify({
+        type: 'error',
+        error: { type: 'FreeUsageLimitError', message: 'Free usage limit reached.' },
+      }),
+    )
+  }
+  res = await call({
+    model: 'opencode/deepseek-v4.1-flash-free',
+    max_tokens: 16,
+    messages: [{ role: 'user', content: 'hi' }],
+    stream: true,
+  })
+  assert.equal(res.status, 429)
+  const error = await res.json()
+  assert.equal(error.type, 'error')
+  assert.equal(error.error.type, 'rate_limit_error')
+  assert.match(error.error.message, /Free usage limit reached/)
+  console.log('PASS upstream error translation')
+} finally {
+  await new Promise<void>((resolve) => server.close(() => resolve()))
+}
