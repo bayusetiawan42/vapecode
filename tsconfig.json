@@ -1,0 +1,34 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2023", "DOM"],
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
+    "jsx": "react-jsx",
+    "strict": false,
+    "noEmit": true,
+    "allowJs": true,
+    "skipLibCheck": true,
+    "esModuleInterop": true,
+    "resolveJsonModule": true,
+    "allowImportingTsExtensions": true,
+    "baseUrl": ".",
+    "paths": {
+      "src/*": ["src/*"],
+      "bun:bundle": ["src/bun-bundle.ts"],
+      "color-diff-napi": ["src/native-ts/color-diff/index.ts"],
+      "@ant/claude-for-chrome-mcp": ["src/vendor-stubs/claude-for-chrome-mcp.ts"],
+      "@ant/computer-use-mcp": ["src/vendor-stubs/computer-use-mcp.ts"],
+      "@ant/computer-use-mcp/types": ["src/vendor-stubs/computer-use-mcp.ts"],
+      "@ant/computer-use-mcp/sentinelApps": ["src/vendor-stubs/computer-use-mcp.ts"],
+      "@ant/computer-use-input": ["src/vendor-stubs/native-optional.ts"],
+      "@ant/computer-use-swift": ["src/vendor-stubs/native-optional.ts"],
+      "modifiers-napi": ["src/vendor-stubs/native-optional.ts"],
+      "url-handler-napi": ["src/vendor-stubs/native-optional.ts"],
+      "image-processor-napi": ["src/vendor-stubs/native-optional.ts"],
+      "audio-capture-napi": ["src/vendor-stubs/native-optional.ts"]
+    },
+    "types": ["node"]
+  },
+  "include": ["src/**/*.ts", "src/**/*.tsx", "scripts/**/*.mjs"]
+}

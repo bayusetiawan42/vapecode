@@ -540,6 +540,12 @@ export function setDirectConnectServerUrl(url: string): void {
   STATE.directConnectServerUrl = url
 }
 
+// Reconstructed accessor: present in the leaked callers but omitted from this
+// state module. The ant-only field defaults to false for normal builds.
+export function isReplBridgeActive(): boolean {
+  return Boolean((STATE as any).replBridgeActive)
+}
+
 export function addToTotalDurationState(
   duration: number,
   durationWithoutRetries: number,
