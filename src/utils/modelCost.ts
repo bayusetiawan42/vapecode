@@ -3,6 +3,7 @@ import type { AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS } from 
 import { logEvent } from 'src/services/analytics/index.js'
 import { setHasUnknownModelCost } from '../bootstrap/state.js'
 import { isFastModeEnabled } from './fastMode.js'
+import { getOpenCodeCatalogModel } from '../services/opencode/catalog.js'
 import {
   CLAUDE_3_5_HAIKU_CONFIG,
   CLAUDE_3_5_V2_SONNET_CONFIG,
@@ -141,7 +142,29 @@ function tokensToUSDCost(modelCosts: ModelCosts, usage: Usage): number {
   )
 }
 
+function getOpenCodeModelCosts(model: string): ModelCosts | undefined {
+  const direct = getOpenCodeCatalogModel(model)
+  const stripped = model.startsWith('opencode/')
+    ? model.slice('opencode/'.length)
+    : undefined
+  const entry =
+    direct ?? (stripped ? getOpenCodeCatalogModel(stripped) : undefined)
+  if (!entry) return undefined
+  return {
+    inputTokens: entry.inputPrice,
+    outputTokens: entry.outputPrice,
+    promptCacheWriteTokens: entry.cacheWritePrice,
+    promptCacheReadTokens: entry.cacheReadPrice,
+    webSearchRequests: 0,
+  }
+}
+
 export function getModelCosts(model: string, usage: Usage): ModelCosts {
+  const openCodeCosts = getOpenCodeModelCosts(model)
+  if (openCodeCosts) {
+    return openCodeCosts
+  }
+
   const shortName = getCanonicalName(model)
 
   // Check if this is an Opus 4.6 model with fast mode active.
@@ -224,8 +247,8 @@ export function formatModelPricing(costs: ModelCosts): string {
  * Returns undefined if model is not found
  */
 export function getModelPricingString(model: string): string | undefined {
-  const shortName = getCanonicalName(model)
-  const costs = MODEL_COSTS[shortName]
+  const costs = getOpenCodeModelCosts(model) ?? MODEL_COSTS[getCanonicalName(model)]
   if (!costs) return undefined
+  if (costs.inputTokens === 0 && costs.outputTokens === 0) return 'Free'
   return formatModelPricing(costs)
 }

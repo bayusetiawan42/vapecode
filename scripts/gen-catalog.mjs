@@ -17,6 +17,10 @@ for (const [api, group] of Object.entries(catalog)) {
       context: entry?.limits?.context ?? 200000,
       input: entry?.limits?.input ?? entry?.limits?.context ?? 200000,
       output: entry?.limits?.output ?? 32000,
+      inputPrice: inputPrice ?? 0,
+      outputPrice: outputPrice ?? 0,
+      cacheReadPrice: entry?.cost?.text?.input?.cache?.read ?? 0,
+      cacheWritePrice: entry?.cost?.text?.input?.cache?.write ?? 0,
       free,
       reasoning: Boolean(entry?.capabilities?.reasoning?.supported),
       tools: Boolean(entry?.capabilities?.tools?.supported),
@@ -50,6 +54,10 @@ export interface OpenCodeCatalogModel {
   context: number;
   input: number;
   output: number;
+  inputPrice: number;
+  outputPrice: number;
+  cacheReadPrice: number;
+  cacheWritePrice: number;
   free: boolean;
   reasoning: boolean;
   tools: boolean;
