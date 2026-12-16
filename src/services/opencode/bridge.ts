@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import type { OpenCodeProviderConfig } from './config.js'
 import { resolveOpenCodeModel, type ResolvedOpenCodeModel } from './config.js'
 import { OpenCodeAuthError, resolveOpenCodeCredential } from './auth.js'
@@ -17,10 +17,39 @@ type ToolCompat = {
   inputMap: ToolInputMaps
 }
 
+const OPENCODE_ID_CHARS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'
+let lastOpenCodeTimestamp = 0
+let openCodeIdCounter = 0
+let cachedOpenCodeSession: { source: string; id: string } | undefined
+
+function createOpenCodeSessionId(): string {
+  const timestamp = Date.now()
+  if (timestamp !== lastOpenCodeTimestamp) {
+    lastOpenCodeTimestamp = timestamp
+    openCodeIdCounter = 0
+  }
+  openCodeIdCounter += 1
+  const current = BigInt(timestamp) * 0x1000n + BigInt(openCodeIdCounter)
+  // OpenCode creates session IDs with descending identifiers; the free-model
+  // gateway rejects ascending-shaped IDs with the free-limit response.
+  const value = ~current
+  const time = Array.from({ length: 6 }, (_, index) =>
+    Number((value >> BigInt(40 - 8 * index)) & 0xffn)
+      .toString(16)
+      .padStart(2, '0'),
+  ).join('')
+  const random = Array.from(randomBytes(14), (byte) => OPENCODE_ID_CHARS[byte % 62]).join('')
+  return `ses_${time}${random}`
+}
+
 function openCodeSessionId(): string {
   const override = process.env.VAPECODE_OPENCODE_SESSION_ID?.trim()
   if (override) return override
-  return `ses_${getSessionId().replace(/-/g, '')}`
+  const source = getSessionId()
+  if (cachedOpenCodeSession?.source !== source) {
+    cachedOpenCodeSession = { source, id: createOpenCodeSessionId() }
+  }
+  return cachedOpenCodeSession.id
 }
 
 function setOpenCodeSessionHeaders(headers: Headers): void {

@@ -178,7 +178,17 @@ try {
   assert.equal(requests[0].headers.authorization, 'Bearer test-key')
   assert.equal(requests[0].headers['user-agent'], 'opencode/latest/2.5.1/cli')
   const firstSessionId = String(requests[0].headers['x-opencode-session-id'])
-  assert.match(firstSessionId, /^ses_[0-9a-f]{32}$/)
+  assert.match(firstSessionId, /^ses_[0-9a-f]{12}[0-9A-Za-z]{14}$/)
+  // OpenCode session IDs use a descending Identifier timestamp; the gateway
+  // rejects ascending IDs with the same free-limit response as a bad request.
+  const sessionValue =
+    ~BigInt(`0x${firstSessionId.slice(4, 16)}`) & ((1n << 48n) - 1n)
+  const sessionTimestamp = Number(sessionValue >> 12n)
+  const nowTimestamp = Number(BigInt(Date.now()) & ((1n << 36n) - 1n))
+  assert(
+    Math.abs(sessionTimestamp - nowTimestamp) < 60_000,
+    'session ID timestamp should be close to the current time',
+  )
   assert.equal(requests[0].headers['x-session-affinity'], firstSessionId)
   assert.equal(requests[0].headers['x-session-id'], firstSessionId)
   assert.equal(requests[0].headers['x-opencode-session'], firstSessionId)
