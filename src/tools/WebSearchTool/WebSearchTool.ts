@@ -1,5 +1,5 @@
 import type { BetaContentBlock, BetaWebSearchTool20250305 } from "@anthropic-ai/sdk/resources/beta/messages/messages.mjs";
-import { getAPIProvider } from "../../utils/model/providers.js";
+import { resolveOpenCodeModel } from "../../services/opencode/config.js";
 import type { PermissionResult } from "../../utils/permissions/PermissionResult.js";
 import { z } from "zod/v4";
 import { getFeatureValue_CACHED_MAY_BE_STALE } from "../../services/analytics/growthbook.js";
@@ -144,27 +144,16 @@ export const WebSearchTool = buildTool({
 		return summary ? `Searching for ${summary}` : "Searching the web";
 	},
 	isEnabled() {
-		const provider = getAPIProvider();
-		const model = getMainLoopModel();
-
-		// Enable for firstParty
-		if (provider === "firstParty") {
-			return true;
+		// Anthropic server-side web search only exists on the Messages wire
+		// format. OpenAI Chat Completions models cannot execute this tool.
+		try {
+			const models = [getMainLoopModel(), getSmallFastModel()];
+			return models.every(
+				model => resolveOpenCodeModel(model).api === "anthropic-messages",
+			);
+		} catch {
+			return false;
 		}
-
-		// Enable for Vertex AI with supported models (Claude 4.0+)
-		if (provider === "vertex") {
-			const supportsWebSearch = model.includes("claude-opus-4") || model.includes("claude-sonnet-4") || model.includes("claude-haiku-4");
-
-			return supportsWebSearch;
-		}
-
-		// Foundry only ships models that already support Web Search
-		if (provider === "foundry") {
-			return true;
-		}
-
-		return false;
 	},
 	get inputSchema(): InputSchema {
 		return inputSchema();
