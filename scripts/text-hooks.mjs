@@ -1,9 +1,12 @@
 import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
-import { fileURLToPath } from "node:url";
+import { resolve as resolvePath } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const TEXT_EXTENSIONS = [".md", ".txt"];
 const CODE = /\.(?:[cm]?[jt]sx?)$/i;
+const UNICORN_MAGIC_URL = pathToFileURL(resolvePath("src/vendor-stubs/unicorn-magic.ts")).href;
+const ANSI_TOKENIZE_URL = pathToFileURL(resolvePath("node_modules/@alcalzone/ansi-tokenize/build/index.js")).href;
 
 // Build-time constants that the original bundler inlined. Expose them as
 // globals so the reconstructed source can run directly under tsx.
@@ -18,6 +21,15 @@ globalThis.MACRO = {
 };
 
 registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (specifier === "unicorn-magic") {
+      return { url: UNICORN_MAGIC_URL, format: "module", shortCircuit: true };
+    }
+    if (specifier === "@alcalzone/ansi-tokenize") {
+      return { url: ANSI_TOKENIZE_URL, format: "module", shortCircuit: true };
+    }
+    return nextResolve(specifier, context);
+  },
   load(url, context, nextLoad) {
     if (url.startsWith("file:") && TEXT_EXTENSIONS.some((ext) => url.toLowerCase().endsWith(ext))) {
       const source = readFileSync(fileURLToPath(url), "utf8");

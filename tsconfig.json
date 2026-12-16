@@ -16,6 +16,7 @@
     "paths": {
       "src/*": ["src/*"],
       "bun:bundle": ["src/bun-bundle.ts"],
+      "unicorn-magic": ["src/vendor-stubs/unicorn-magic.ts"],
       "color-diff-napi": ["src/native-ts/color-diff/index.ts"],
       "@ant/claude-for-chrome-mcp": ["src/vendor-stubs/claude-for-chrome-mcp.ts"],
       "@ant/computer-use-mcp": ["src/vendor-stubs/computer-use-mcp.ts"],
