@@ -1,11 +1,31 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer as createHttpServer, request as httpRequest } from 'node:http'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 const tempRoot = mkdtempSync(join(tmpdir(), 'vapecode-openhop-'))
+const fakeWarpLog = join(tempRoot, 'warp.log')
+const fakeWarpCli = join(
+  tempRoot,
+  process.platform === 'win32' ? 'fake-warp.cmd' : 'fake-warp.sh',
+)
+if (process.platform === 'win32') {
+  writeFileSync(
+    fakeWarpCli,
+    `@echo off\r\necho %*>>"${fakeWarpLog}"\r\necho {"status":"Connected"}\r\nexit /b 0\r\n`,
+  )
+} else {
+  writeFileSync(
+    fakeWarpCli,
+    `#!/bin/sh\necho "$@" >> "${fakeWarpLog}"\necho '{"status":"Connected"}'\n`,
+    { mode: 0o755 },
+  )
+}
+let freeLimitHits = 0
+let torFreeLimitHits = 0
+let torControlCommands = ''
 
 function readBody(req: any): Promise<string> {
   return new Promise(resolve => {
@@ -30,6 +50,32 @@ const upstreamServer = createHttpServer(async (req, res) => {
     authorization: req.headers.authorization as string | undefined,
     body,
   })
+  if (JSON.stringify(body).includes('rotate me') && freeLimitHits === 0) {
+    freeLimitHits += 1
+    res.writeHead(429, { 'content-type': 'application/json' })
+    res.end(
+      JSON.stringify({
+        error: {
+          type: 'FreeUsageLimitError',
+          message: 'Free usage limit reached. https://opencode.ai/go?utm_campaign=free-limit',
+        },
+      }),
+    )
+    return
+  }
+  if (JSON.stringify(body).includes('rotate tor') && torFreeLimitHits === 0) {
+    torFreeLimitHits += 1
+    res.writeHead(429, { 'content-type': 'application/json' })
+    res.end(
+      JSON.stringify({
+        error: {
+          type: 'FreeUsageLimitError',
+          message: 'Free usage limit reached. https://opencode.ai/go?utm_campaign=free-limit',
+        },
+      }),
+    )
+    return
+  }
   if (req.url?.includes('/anthropic/v1/messages')) {
     res.writeHead(200, { 'content-type': 'application/json' })
     res.end(
@@ -143,22 +189,50 @@ const socksServer = net.createServer(socket => {
   socket.on('error', () => {})
 })
 
+const torControlServer = net.createServer(socket => {
+  let buffer = ''
+  socket.setEncoding('utf8')
+  socket.on('data', chunk => {
+    buffer += chunk
+    while (buffer.includes('\n')) {
+      const index = buffer.indexOf('\n')
+      const line = buffer.slice(0, index).replace(/\r$/, '')
+      buffer = buffer.slice(index + 1)
+      if (!line) continue
+      torControlCommands += `${line}\n`
+      if (line.startsWith('QUIT')) {
+        socket.end('250 closing connection\r\n')
+      } else {
+        socket.write('250 OK\r\n')
+      }
+    }
+  })
+  socket.on('error', () => {})
+})
+
 let exitCode = 0
 try {
   await new Promise<void>(resolve => upstreamServer.listen(0, '127.0.0.1', resolve))
   await new Promise<void>(resolve => socksServer.listen(0, '127.0.0.1', resolve))
+  await new Promise<void>(resolve => torControlServer.listen(0, '127.0.0.1', resolve))
   const upstreamAddress = upstreamServer.address()
   const socksAddress = socksServer.address()
+  const torControlAddress = torControlServer.address()
   assert(upstreamAddress && typeof upstreamAddress === 'object')
   assert(socksAddress && typeof socksAddress === 'object')
+  assert(torControlAddress && typeof torControlAddress === 'object')
   const upstreamPort = upstreamAddress.port
   const socksPort = socksAddress.port
+  const torControlPort = torControlAddress.port
 
   process.env.OPENCODE_DATA_DIR = join(tempRoot, 'data')
   process.env.OPENCODE_CONFIG_DIR = join(tempRoot, 'config')
   process.env.OPENCODE_BASE_URL = `http://127.0.0.1:${upstreamPort}/inference`
   process.env.OPENCODE_MODEL = 'opencode/deepseek-v4.1-flash-free'
   process.env.VAPECODE_OPENHOP_SOCKS = `127.0.0.1:${socksPort}`
+  process.env.VAPECODE_WARP_CLI = fakeWarpCli
+  process.env.FAKE_WARP_LOG = fakeWarpLog
+  process.env.VAPECODE_OPENHOP_MAX_ROTATIONS = '2'
   delete process.env.OPENCODE_API_KEY
   delete process.env.VAPECODE_OPENHOP_DISABLE
   delete process.env.XDG_DATA_HOME
@@ -295,12 +369,53 @@ try {
   assert.equal(egress.getOpenHopStatus().warpConfigured, true)
   assert.equal(egress.getOpenHopStatus().warpAvailable, true)
   console.log('PASS OpenHop gateway status reports configured egress')
+
+  // 6. Free usage limit 429 rotates the WARP /64 and retries the same request.
+  process.env.VAPECODE_OPENHOP_ROTATION = 'warp'
+  const socksBeforeLimit = socksConnections.length
+  response = await callBridge({
+    model: 'opencode/deepseek-v4.1-flash-free',
+    max_tokens: 16,
+    messages: [{ role: 'user', content: 'rotate me' }],
+    stream: false,
+  })
+  assert.equal(response.status, 200)
+  const retried = await response.json()
+  assert.equal(retried.content[0].text, 'ok')
+  assert.equal(freeLimitHits, 1)
+  assert.equal(socksConnections.length, socksBeforeLimit + 2)
+  const warpLog = readFileSync(fakeWarpLog, 'utf8')
+  assert.match(warpLog, /tunnel rotate-keys/)
+  assert.match(warpLog, /tunnel endpoint reset/)
+  assert.match(warpLog, /disconnect/)
+  assert.match(warpLog, /connect/)
+  console.log('PASS free limit 429 rotates WARP IP and retries the request')
+
+  // 7. In Tor rotation mode the 429 triggers SIGNAL NEWNYM and then retries.
+  process.env.VAPECODE_OPENHOP_ROTATION = 'tor'
+  process.env.VAPECODE_OPENHOP_TOR_CONTROL = `127.0.0.1:${torControlPort}`
+  process.env.VAPECODE_OPENHOP_TOR_WAIT_MS = '0'
+  const socksBeforeTorLimit = socksConnections.length
+  response = await callBridge({
+    model: 'opencode/deepseek-v4.1-flash-free',
+    max_tokens: 16,
+    messages: [{ role: 'user', content: 'rotate tor' }],
+    stream: false,
+  })
+  assert.equal(response.status, 200)
+  const torRetried = await response.json()
+  assert.equal(torRetried.content[0].text, 'ok')
+  assert.equal(torFreeLimitHits, 1)
+  assert.equal(socksConnections.length, socksBeforeTorLimit + 2)
+  assert.match(torControlCommands, /SIGNAL NEWNYM/)
+  console.log('PASS free limit 429 rotates Tor circuit and retries the request')
 } catch (error) {
   exitCode = 1
   console.error(error)
 } finally {
   await new Promise<void>(resolve => upstreamServer.close(() => resolve()))
   await new Promise<void>(resolve => socksServer.close(() => resolve()))
+  await new Promise<void>(resolve => torControlServer.close(() => resolve()))
   rmSync(tempRoot, { recursive: true, force: true })
 }
 

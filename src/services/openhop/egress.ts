@@ -1,15 +1,20 @@
 import { createServer, request as httpRequest, type Server } from 'node:http'
 import net from 'node:net'
 import { fetch as undiciFetch, ProxyAgent, type Dispatcher } from 'undici'
+import { hopWarpOnce } from './warp.js'
+import { hopTorOnce } from './tor.js'
 
 const DEFAULT_WARP_SOCKS = '127.0.0.1:40000'
 const WARP_RECHECK_MS = 30_000
+const DEFAULT_MAX_FREE_LIMIT_ROTATIONS = 6
 
 let gatewayServer: Server | undefined
 let gatewayPort = 0
 let gatewayDispatcher: Dispatcher | undefined
 let warpAvailable: boolean | undefined
 let warpCheckedAt = 0
+let rotationPromise: Promise<boolean> | undefined
+let lastRotationError: string | undefined
 
 function warpProxyAddress(): string {
   return (
@@ -133,8 +138,12 @@ async function connectViaSocks5(
 ): Promise<net.Socket> {
   const address = parseHostPort(proxy, 1080)
   const socket = await connectDirect(address.host, address.port)
+  let handshakeTimer: ReturnType<typeof setTimeout> | undefined
   try {
     const reader = new SocketReader(socket)
+    handshakeTimer = setTimeout(() => {
+      socket.destroy(new Error(`SOCKS5 handshake with ${proxy} timed out`))
+    }, 10_000)
     socket.write(Buffer.from([0x05, 0x01, 0x00]))
     const method = await reader.read(2)
     if (method[0] !== 0x05 || method[1] !== 0x00) {
@@ -171,6 +180,8 @@ async function connectViaSocks5(
   } catch (error) {
     socket.destroy()
     throw error
+  } finally {
+    if (handshakeTimer) clearTimeout(handshakeTimer)
   }
 }
 
@@ -326,16 +337,141 @@ async function getOpenHopDispatcher(): Promise<Dispatcher> {
   return gatewayDispatcher
 }
 
+async function waitForEgressProxy(): Promise<boolean> {
+  const address = parseHostPort(warpProxyAddress(), 40000)
+  const deadline = Date.now() + 12_000
+  while (Date.now() < deadline) {
+    try {
+      const socket = await connectDirect(address.host, address.port)
+      socket.destroy()
+      return true
+    } catch {
+      await new Promise(resolve => setTimeout(resolve, 500))
+    }
+  }
+  return false
+}
+
+function rotationMode(): 'warp' | 'tor' | 'none' {
+  const explicit = process.env.VAPECODE_OPENHOP_ROTATION?.trim().toLowerCase()
+  if (explicit === 'tor' || explicit === 'warp' || explicit === 'none') return explicit
+  if (explicit === 'off' || explicit === 'disabled' || explicit === 'false') return 'none'
+  if (process.env.VAPECODE_OPENHOP_TOR_CONTROL?.trim()) return 'tor'
+  const { port } = parseHostPort(warpProxyAddress(), 40000)
+  if (port === 9050 || port === 9150) return 'tor'
+  return 'warp'
+}
+
+async function rotateForFreeLimit(): Promise<boolean> {
+  if (isOpenHopDisabled()) return false
+  if (!rotationPromise) {
+    rotationPromise = (async () => {
+      try {
+        const mode = rotationMode()
+        if (mode === 'none') {
+          lastRotationError = 'egress rotation is disabled'
+          return false
+        }
+        const result = mode === 'tor' ? await hopTorOnce() : await hopWarpOnce()
+        if (!result.ok) {
+          lastRotationError = result.output
+          return false
+        }
+        const previous = gatewayDispatcher
+        gatewayDispatcher = undefined
+        if (previous) {
+          try {
+            await previous.destroy()
+          } catch {
+            // Already closed.
+          }
+        }
+        warpAvailable = undefined
+        warpCheckedAt = 0
+        const ready = await waitForEgressProxy()
+        if (!ready) {
+          lastRotationError = `egress proxy (${warpProxyAddress()}) is not accepting connections`
+          return false
+        }
+        warpAvailable = true
+        warpCheckedAt = Date.now()
+        lastRotationError = undefined
+        return true
+      } catch (error: any) {
+        lastRotationError = error?.message ?? String(error)
+        return false
+      }
+    })().finally(() => {
+      rotationPromise = undefined
+    })
+  }
+  return await rotationPromise
+}
+
+function isFreeLimitResponse(status: number, text: string): boolean {
+  if (status !== 429 && status !== 402) return false
+  const lower = text.toLowerCase()
+  return (
+    lower.includes('free-limit') ||
+    lower.includes('freeusagelimiterror') ||
+    lower.includes('free usage limit') ||
+    (lower.includes('free') &&
+      (lower.includes('limit') ||
+        lower.includes('quota') ||
+        lower.includes('usage') ||
+        lower.includes('exhaust'))) ||
+    lower.includes('quotaexceeded') ||
+    lower.includes('quota exceeded') ||
+    lower.includes('usage limit reached')
+  )
+}
+
+function maxFreeLimitRotations(): number {
+  const raw = Number(process.env.VAPECODE_OPENHOP_MAX_ROTATIONS)
+  return Number.isFinite(raw) && raw >= 0
+    ? Math.floor(raw)
+    : DEFAULT_MAX_FREE_LIMIT_ROTATIONS
+}
+
 export async function openHopFetch(
   input: string | URL | Request,
   init?: RequestInit,
 ): Promise<Response> {
   if (isOpenHopDisabled()) return fetch(input, init)
-  const dispatcher = await getOpenHopDispatcher()
-  return (await undiciFetch(input as any, {
-    ...(init as any),
-    dispatcher,
-  })) as unknown as Response
+  const maxRotations = maxFreeLimitRotations()
+  for (let rotations = 0; ; rotations++) {
+    const dispatcher = await getOpenHopDispatcher()
+    const response = (await undiciFetch(input as any, {
+      ...(init as any),
+      dispatcher,
+    })) as unknown as Response
+    if (
+      rotations >= maxRotations ||
+      (response.status !== 429 && response.status !== 402)
+    ) {
+      return response
+    }
+    const text = await response.text()
+    const headers = new Headers(response.headers)
+    if (!isFreeLimitResponse(response.status, text)) {
+      return new Response(text, {
+        status: response.status,
+        statusText: response.statusText,
+        headers,
+      })
+    }
+    const rotated = await rotateForFreeLimit()
+    if (!rotated) {
+      return new Response(text, {
+        status: response.status,
+        statusText: response.statusText,
+        headers,
+      })
+    }
+    if (init?.signal?.aborted) {
+      throw new DOMException('Aborted', 'AbortError')
+    }
+  }
 }
 
 export function getOpenHopStatus(): {
@@ -343,11 +479,13 @@ export function getOpenHopStatus(): {
   gatewayUrl?: string
   warpConfigured: boolean
   warpAvailable: boolean | undefined
+  lastRotationError?: string
 } {
   return {
     enabled: !isOpenHopDisabled(),
     gatewayUrl: gatewayPort ? `http://127.0.0.1:${gatewayPort}` : undefined,
     warpConfigured: Boolean(warpProxyAddress()),
     warpAvailable,
+    lastRotationError,
   }
 }
