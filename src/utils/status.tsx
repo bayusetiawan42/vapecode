@@ -3,7 +3,8 @@ import figures from 'figures';
 import * as React from 'react';
 import { color, Text } from '../ink.js';
 import type { MCPServerConnection } from '../services/mcp/types.js';
-import { getAccountInformation, isClaudeAISubscriber } from './auth.js';
+import { isClaudeAISubscriber } from './auth.js';
+import { getDefaultOpenCodeSelection } from '../services/opencode/config.js';
 import { getLargeMemoryFiles, getMemoryFiles, MAX_MEMORY_CHARACTER_COUNT } from './claudemd.js';
 import { getDoctorDiagnostic } from './doctorDiagnostic.js';
 import { getAWSRegion, getDefaultVertexRegion, isEnvTruthy } from './envUtils.js';
@@ -198,44 +199,11 @@ export async function buildInstallationHealthDiagnostics(): Promise<Diagnostic[]
   return items;
 }
 export function buildAccountProperties(): Property[] {
-  const accountInfo = getAccountInformation();
-  if (!accountInfo) {
+  try {
+    return [{ label: 'Provider', value: getDefaultOpenCodeSelection().providerID }];
+  } catch {
     return [];
   }
-  const properties: Property[] = [];
-  if (accountInfo.subscription) {
-    properties.push({
-      label: 'Login method',
-      value: `${accountInfo.subscription} Account`
-    });
-  }
-  if (accountInfo.tokenSource) {
-    properties.push({
-      label: 'Auth token',
-      value: accountInfo.tokenSource
-    });
-  }
-  if (accountInfo.apiKeySource) {
-    properties.push({
-      label: 'API key',
-      value: accountInfo.apiKeySource
-    });
-  }
-
-  // Hide sensitive account info in demo mode
-  if (accountInfo.organization && !process.env.IS_DEMO) {
-    properties.push({
-      label: 'Organization',
-      value: accountInfo.organization
-    });
-  }
-  if (accountInfo.email && !process.env.IS_DEMO) {
-    properties.push({
-      label: 'Email',
-      value: accountInfo.email
-    });
-  }
-  return properties;
 }
 export function buildAPIProviderProperties(): Property[] {
   const apiProvider = getAPIProvider();
