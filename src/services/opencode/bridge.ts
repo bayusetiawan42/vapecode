@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto'
 import type { OpenCodeProviderConfig } from './config.js'
 import { resolveOpenCodeModel, type ResolvedOpenCodeModel } from './config.js'
 import { OpenCodeAuthError, resolveOpenCodeCredential } from './auth.js'
+import { hasOpenCodePaidAccess } from './connect.js'
+import { openHopFetch } from '../openhop/egress.js'
 
 type Json = Record<string, any>
 
@@ -801,6 +803,14 @@ async function handleMessagesRequest(
   const incomingHeaders = init?.headers
   const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined)
 
+  if (!resolved.free && !hasOpenCodePaidAccess()) {
+    return anthropicErrorResponse(
+      401,
+      `Model ${resolved.displayModel} is paid. Run /connect to sign in to OpenCode.`,
+      'authentication_error',
+    )
+  }
+
   if (resolved.api === 'unsupported' || resolved.api === 'openai-responses') {
     const message =
       resolved.api === 'openai-responses'
@@ -810,6 +820,7 @@ async function handleMessagesRequest(
   }
 
   if (resolved.api === 'anthropic-messages') {
+    const fetchImpl = resolved.free ? openHopFetch : fetch
     const headers = new Headers()
     headers.set('content-type', 'application/json')
     headers.set(
@@ -830,7 +841,7 @@ async function handleMessagesRequest(
       model: resolved.wireModelID,
     }
     try {
-      const upstream = await fetch(resolved.baseURL, {
+      const upstream = await fetchImpl(resolved.baseURL, {
         method: 'POST',
         headers,
         body: JSON.stringify(upstreamBody),
@@ -859,7 +870,8 @@ async function handleMessagesRequest(
   const openaiBody = buildOpenAIRequest(body, resolved)
   let upstream: Response
   try {
-    upstream = await fetch(resolved.baseURL, {
+    const fetchImpl = resolved.free ? openHopFetch : fetch
+    upstream = await fetchImpl(resolved.baseURL, {
       method: 'POST',
       headers,
       body: JSON.stringify(openaiBody),
