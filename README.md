@@ -13,8 +13,9 @@ redistributable build.
 - Node.js 22.5 or newer (the credential reader uses `node:sqlite`; this project is
   currently developed on Node 26).
 - npm.
-- An OpenCode installation with at least one provider configured, either through
-  environment variables, an OpenCode config file, or `opencode auth login`.
+- No separate OpenCode or OpenHop installation is required. Optional API keys from
+  environment variables or OpenCode config files still work.
+- macOS, Linux, and Windows are supported.
 
 ## Install and run
 
@@ -31,6 +32,38 @@ npm run dev -- -p "list the files in this directory" --model opencode/deepseek-v
 
 The CLI supports the usual Claude Code options (`--help`), with `--model` taking a
 `provider/model` reference. The interactive TUI needs a real terminal.
+
+## Connecting an OpenCode account
+
+Free models work immediately without signing in. Run `/connect` in the TUI to
+unlock paid OpenCode models:
+
+```text
+/connect                  # OpenCode Console sign-in (default)
+/connect zen              # OpenCode Zen label
+/connect go               # OpenCode Go label
+/connect --no-browser     # print the URL/code without opening a browser
+```
+
+`/connect [console|zen|go]` starts OpenCode's OAuth device flow, prints the
+verification URL and user code, opens the browser when available, and polls until
+authorization completes. All three labels use the same OpenCode Console account
+sign-in; the label is stored with the credential. Credentials are saved to
+`$OPENCODE_DATA_DIR/vapecode-auth.json` (owner-only permissions on Unix) and
+refreshed automatically before expiry. `/disconnect` revokes the refresh token and
+removes the stored credential.
+
+Model visibility changes with connection state:
+
+- Before `/connect`, the model picker shows only free models (`free: true` in the
+  catalog), plus the default free option. Paid models are hidden and paid requests
+  are rejected with a `/connect` hint. A configured paid default falls back to
+  `opencode/deepseek-v4.1-flash-free` until the account is connected.
+- After `/connect`, paid models appear in the picker alongside the free models.
+- Free models always use the embedded OpenHop gateway, before and after
+  `/connect`; all non-free models use the normal OpenCode API.
+
+`/disconnect` returns to free-only mode and keeps free models working.
 
 ## Model selection
 
@@ -119,11 +152,13 @@ order:
    provider variables (`OPENCODE_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY`,
    and so on), then `<PROVIDER_ID>_API_KEY`.
 2. `apiKey`/`api_key` under the provider's `options` or `settings`.
-3. The active credential in OpenCode's `opencode.db` (keys and OAuth tokens).
+3. The credential saved by `/connect` in `vapecode-auth.json`, refreshed
+   automatically when it is close to expiry.
+4. The active credential in OpenCode's `opencode.db` (keys and OAuth tokens).
    Expiring OpenCode OAuth tokens are refreshed and written back when possible.
-4. Legacy `auth.json` in the OpenCode data directory.
-5. For the built-in `opencode` provider only, the public fallback token.
-6. For local URLs, no credential is required.
+5. Legacy `auth.json` in the OpenCode data directory.
+6. For the built-in `opencode` provider only, the public fallback token.
+7. For local URLs, no credential is required.
 
 The OpenCode data directory is `$OPENCODE_DATA_DIR`, or
 `$XDG_DATA_HOME/opencode`, or `~/.local/share/opencode`.
@@ -131,16 +166,40 @@ The OpenCode data directory is `$OPENCODE_DATA_DIR`, or
 Credentials are never printed by the test scripts. Do not paste real keys into
 chat or commit them.
 
+## Embedded OpenHop gateway
+
+Free OpenCode models always route through a built-in Node.js gateway
+(`src/services/openhop/egress.ts`), so no Python OpenHop installation is needed.
+For each free-model request the CLI starts a loopback HTTP/CONNECT proxy,
+connects through a minimal built-in SOCKS5 client when an egress proxy is
+available, and otherwise falls back to a direct connection.
+
+- Optional WARP/custom SOCKS5 egress: set `VAPECODE_OPENHOP_SOCKS=host:port`
+  (or `OPENHOP_SOCKS_PROXY`). The default is Cloudflare WARP's local SOCKS5
+  proxy at `127.0.0.1:40000`.
+- If the SOCKS5 proxy is unavailable or fails, the gateway falls back to direct
+  egress so the CLI stays usable.
+- `VAPECODE_OPENHOP_PORT` pins the local gateway port (default: ephemeral
+  loopback port); `VAPECODE_OPENHOP_DISABLE=1` bypasses the gateway.
+
+OpenHop itself is not an inference relay: its "unlimited" behavior rotates the
+internet egress IP around OpenCode's per-IP free limit using Cloudflare WARP.
+Vapecode provides the compatible local gateway and WARP SOCKS5 path, but
+rotating egress still requires a WARP SOCKS5 proxy to be available; without one
+free requests simply use direct egress. Paid models never use this gateway.
+
 ## Tests
 
 ```sh
 npm run test:bridge   # Anthropic <-> Chat Completions conversion, SSE, tools, errors
+npm run test:connect  # /connect device OAuth, refresh, revoke, model filtering
+npm run test:openhop  # free-via-gateway vs paid-direct routing and SOCKS5 tunnel
 npm run test:e2e      # CLI conversation + Bash tool call against a local mock upstream
 ```
 
-The bridge tests do not need network access. The E2E test starts a mock
-OpenAI-compatible upstream and verifies that the CLI returns a successful JSON
-result after running `echo hello-from-tool`.
+The tests do not need network access or real credentials. The E2E test starts a
+mock OpenAI-compatible upstream and verifies that the CLI returns a successful
+JSON result after running `echo hello-from-tool`.
 
 Live free-model inference can return HTTP 429 (`FreeUsageLimitError`) or 402
 depending on the OpenCode account and environment; the mock upstream exists so
@@ -154,8 +213,15 @@ the agent loop can still be exercised deterministically.
   endpoints, and wire-API selection.
 - `src/services/opencode/auth.ts`: environment/config/database credential lookup
   and OpenCode OAuth refresh.
+- `src/services/opencode/connect.ts`: `/connect` device OAuth flow, credential
+  persistence, refresh, revoke, and connection status.
+- `src/services/openhop/egress.ts`: embedded OpenHop-compatible loopback gateway,
+  SOCKS5 client, WARP detection, and direct fallback.
+- `src/commands/connect/` and `src/commands/disconnect/`: `/connect` and
+  `/disconnect` slash commands.
 - `src/services/opencode/bridge.ts`: Anthropic-compatible `fetch` used by the
-  Anthropic SDK, request/response conversion, local token counting, and errors.
+  Anthropic SDK, request/response conversion, local token counting, free/paid
+  routing, and errors.
 - `src/services/api/client.ts`: connects the Anthropic SDK client to the bridge.
 - `src/utils/model/model.ts`: OpenCode-backed default and small/fast models.
 - `src/utils/model/modelOptions.ts`: model picker entries and free-model ordering.
