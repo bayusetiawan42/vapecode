@@ -17,6 +17,7 @@ import {
   isFirstPartyAnthropicBaseUrl,
 } from 'src/utils/model/providers.js'
 import { getProxyFetchOptions } from 'src/utils/proxy.js'
+import { createOpenCodeFetch } from 'src/services/opencode/bridge.js'
 import {
   getIsNonInteractiveSession,
   getSessionId,
@@ -86,6 +87,37 @@ function createStderrLogger(): ClientOptions['logger'] {
 }
 
 export async function getAnthropicClient({
+  apiKey,
+  maxRetries,
+  model,
+  fetchOverride,
+  source,
+}: {
+  apiKey?: string
+  maxRetries: number
+  model?: string
+  fetchOverride?: ClientOptions['fetch']
+  source?: string
+}): Promise<Anthropic> {
+  // All model traffic goes through the OpenCode provider layer. The Anthropic
+  // SDK remains the internal wire format; the custom fetch translates to the
+  // configured OpenCode provider/model (Anthropic Messages direct or OpenAI
+  // Chat Completions bridge).
+  void apiKey
+  void model
+  void fetchOverride
+  void source
+  return new Anthropic({
+    apiKey: 'opencode',
+    baseURL: 'http://opencode.local',
+    maxRetries,
+    timeout: parseInt(process.env.API_TIMEOUT_MS || String(600 * 1000), 10),
+    dangerouslyAllowBrowser: true,
+    fetch: createOpenCodeFetch(),
+  })
+}
+
+async function legacyGetAnthropicClient({
   apiKey,
   maxRetries,
   model,
