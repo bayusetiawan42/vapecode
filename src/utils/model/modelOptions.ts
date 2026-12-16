@@ -9,6 +9,7 @@ import {
   OPENCODE_MODELS,
   type OpenCodeCatalogModel,
 } from '../../services/opencode/catalog.js'
+import { hasOpenCodePaidAccess } from '../../services/opencode/connect.js'
 import { getUserSpecifiedModelSetting, type ModelSetting } from './model.js'
 
 export type ModelOption = {
@@ -23,10 +24,23 @@ export function getDefaultOptionForUser(): ModelOption {
   const current = formatOpenCodeSelection(selection)
   return {
     value: null,
-    label: 'Default (recommended)',
-    description: `Use the selected OpenCode model (currently ${current})`,
+    label: hasOpenCodePaidAccess()
+      ? 'Default (recommended)'
+      : 'Default (free models only)',
+    description: hasOpenCodePaidAccess()
+      ? `Use the selected OpenCode model (currently ${current})`
+      : `Free models are unlimited through the embedded OpenHop gateway (currently ${current}). Run /connect to unlock paid models.`,
     descriptionForModel: `Default model (currently ${current})`,
   }
+}
+
+function isFreeModelSetting(model: ModelSetting): boolean {
+  if (typeof model !== 'string') return false
+  const withoutVariant = model.split('#')[0]
+  const modelID = withoutVariant.includes('/')
+    ? withoutVariant.slice(withoutVariant.lastIndexOf('/') + 1)
+    : withoutVariant
+  return Boolean(OPENCODE_MODELS[modelID]?.free)
 }
 
 function describeCatalogModel(
@@ -53,7 +67,9 @@ function describeCatalogModel(
 function getOpenCodeModelOptions(): ModelOption[] {
   const free: string[] = []
   const paid: string[] = []
+  const paidAccess = hasOpenCodePaidAccess()
   for (const model of Object.values(OPENCODE_MODELS)) {
+    if (!model.free && !paidAccess) continue
     ;(model.free ? free : paid).push(model.id)
   }
   free.sort()
@@ -69,6 +85,7 @@ function getOpenCodeModelOptions(): ModelOption[] {
 }
 
 function getConfiguredProviderModelOptions(): ModelOption[] {
+  if (!hasOpenCodePaidAccess()) return []
   const config = loadOpenCodeConfig()
   const options: ModelOption[] = []
   for (const [providerID, provider] of Object.entries(config.providers)) {
@@ -110,7 +127,8 @@ export function getModelOptions(_fastMode = false): ModelOption[] {
   }
   if (
     customModel !== null &&
-    !deduped.some(option => option.value === customModel)
+    !deduped.some(option => option.value === customModel) &&
+    (hasOpenCodePaidAccess() || isFreeModelSetting(customModel))
   ) {
     deduped.push({
       value: customModel,

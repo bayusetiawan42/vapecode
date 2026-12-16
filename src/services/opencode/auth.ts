@@ -2,17 +2,21 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { OpenCodeProviderConfig } from './config.js'
 import { getOpenCodeDataDir } from './config.js'
+import {
+  isConnectCredentialExpiring,
+  readOpenCodeConnectCredential,
+  refreshOpenCodeConnectCredential,
+} from './connect.js'
+import {
+  OPENCODE_CLIENT_ID,
+  OPENCODE_CONSOLE_SERVER,
+  OPENCODE_USER_AGENT,
+} from './constants.js'
+import { OpenCodeAuthError } from './errors.js'
+
+export { OpenCodeAuthError } from './errors.js'
 
 const EXPIRY_MARGIN_MS = 5 * 60 * 1000
-const OPENCODE_CONSOLE_SERVER = 'https://opencode.ai/console'
-const OPENCODE_CLIENT_ID = 'opencode-cli'
-
-export class OpenCodeAuthError extends Error {
-  constructor(message: string) {
-    super(message)
-    this.name = 'OpenCodeAuthError'
-  }
-}
 
 interface StoredCredentialValue {
   type: 'key' | 'oauth' | 'external' | 'api' | 'wellknown'
@@ -234,7 +238,7 @@ async function refreshOpenCodeOAuth(
       method: 'POST',
       headers: {
         'content-type': 'application/x-www-form-urlencoded',
-        'user-agent': `opencode/vapecode/0.1.0/cli`,
+        'user-agent': OPENCODE_USER_AGENT,
       },
       body,
     })
@@ -242,11 +246,11 @@ async function refreshOpenCodeOAuth(
       const text = await response.text().catch(() => '')
       if (response.status === 400 && text.includes('invalid_grant')) {
         throw new OpenCodeAuthError(
-          'OpenCode credentials are no longer valid. Run `opencode auth login` to sign in again.',
+          'OpenCode credentials are no longer valid. Run /connect to sign in again.',
         )
       }
       throw new OpenCodeAuthError(
-        `Failed to refresh OpenCode credentials (HTTP ${response.status}). Run \`opencode auth login\` if this persists.`,
+        `Failed to refresh OpenCode credentials (HTTP ${response.status}). Run /connect if this persists.`,
       )
     }
     const json: any = await response.json()
@@ -285,7 +289,7 @@ async function refreshOpenCodeOAuth(
 
 function isLocalUrl(url: string): boolean {
   try {
-    const host = new URL(url).hostname.lowercase?.() ?? new URL(url).hostname.toLowerCase()
+    const host = new URL(url).hostname.toLowerCase()
     return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '0.0.0.0'
   } catch {
     return false
@@ -312,6 +316,20 @@ export async function resolveOpenCodeCredential(params: {
 
   const configuredKey = getConfiguredApiKey(provider)
   if (configuredKey) return { token: configuredKey, source: 'config' }
+
+  const connected = readOpenCodeConnectCredential()
+  if (connected) {
+    let value = connected
+    if (isConnectCredentialExpiring(value) && value.refresh) {
+      try {
+        value = await refreshOpenCodeConnectCredential(value)
+      } catch (error) {
+        if (isConnectCredentialExpiring(value)) throw error
+        // Still-valid token: use it and retry refresh on the next request.
+      }
+    }
+    return { token: value.access, source: 'vapecode:connect' }
+  }
 
   const row = await readDbCredential(providerID)
   if (row) {

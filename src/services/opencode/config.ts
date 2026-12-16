@@ -2,6 +2,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve, sep } from 'node:path'
 import { parse as parseJsonc } from 'jsonc-parser'
+import { OPENCODE_CONNECT_FILE } from './constants.js'
 import {
   OPENCODE_FREE_MODELS,
   OPENCODE_MODELS,
@@ -253,20 +254,48 @@ function normalizeEnvModel(value: string | undefined): string | undefined {
   return trimmed
 }
 
-export function getDefaultOpenCodeSelection(): OpenCodeSelection {
-  const envModel =
-    normalizeEnvModel(process.env.OPENCODE_MODEL) ??
-    normalizeEnvModel(process.env.VAPECODE_MODEL)
-  if (envModel) {
-    const parsed = parseSelection(envModel)
-    if (parsed) return parsed
+function hasConfiguredPaidAccess(config: OpenCodeConfig): boolean {
+  if (process.env.OPENCODE_API_KEY?.trim()) return true
+  const provider = config.providers[OPENCODE_DEFAULT_PROVIDER]
+  const settings = {
+    ...(provider?.options ?? {}),
+    ...(provider?.settings ?? {}),
   }
-  const config = loadOpenCodeConfig()
-  if (config.selection) return config.selection
-  return {
+  for (const value of [settings.apiKey, settings.api_key]) {
+    if (typeof value === 'string' && value.trim()) return true
+  }
+  try {
+    const file = join(getOpenCodeDataDir(), OPENCODE_CONNECT_FILE)
+    if (existsSync(file)) {
+      const parsed = JSON.parse(readFileSync(file, 'utf8'))
+      if (typeof parsed?.access === 'string' && parsed.access) return true
+    }
+  } catch {
+    // A malformed or unreadable connect file should behave like a signed-out user.
+  }
+  return false
+}
+
+export function getDefaultOpenCodeSelection(): OpenCodeSelection {
+  const fallback: OpenCodeSelection = {
     providerID: OPENCODE_DEFAULT_PROVIDER,
     modelID: OPENCODE_DEFAULT_MODEL,
   }
+  const envSelection = parseSelection(
+    normalizeEnvModel(process.env.OPENCODE_MODEL) ??
+      normalizeEnvModel(process.env.VAPECODE_MODEL) ??
+      '',
+  )
+  const config = loadOpenCodeConfig()
+  const selection = envSelection ?? config.selection
+  if (!selection) return fallback
+  if (selection.providerID === OPENCODE_DEFAULT_PROVIDER) {
+    const catalog = getOpenCodeCatalogModel(selection.modelID)
+    if (catalog && !catalog.free && !hasConfiguredPaidAccess(config)) {
+      return fallback
+    }
+  }
+  return selection
 }
 
 export function formatOpenCodeSelection(selection: OpenCodeSelection): string {

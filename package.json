@@ -10,6 +10,7 @@
     "scan": "node scripts/scan-imports.mjs src",
     "typecheck": "tsc --noEmit",
     "test:bridge": "node --import tsx scripts/test-bridge.mts",
+    "test:connect": "node --import tsx scripts/test-connect.mts",
     "test:e2e": "node scripts/test-cli-mock.mjs"
   },
   "devDependencies": {
