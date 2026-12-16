@@ -31,6 +31,7 @@ const port = address.port
 process.env.OPENCODE_BASE_URL = `http://127.0.0.1:${port}/inference`
 process.env.OPENCODE_API_KEY = 'test-key'
 process.env.OPENCODE_MODEL = 'opencode/deepseek-v4.1-flash-free'
+process.env.VAPECODE_OPENHOP_DISABLE = '1'
 
 const bridgeFetch = createOpenCodeFetch()
 
@@ -75,7 +76,16 @@ try {
                 {
                   id: 'call_1',
                   type: 'function',
-                  function: { name: 'Read', arguments: '{"file_path":"README.md"}' },
+                  function: { name: 'read', arguments: '{"path":"README.md"}' },
+                },
+                {
+                  id: 'call_2',
+                  type: 'function',
+                  function: {
+                    name: 'EditFile',
+                    arguments:
+                      '{"file_path":"a.txt","old_string":"old","new_string":"new"}',
+                  },
                 },
               ],
             },
@@ -103,6 +113,19 @@ try {
         },
         cache_control: { type: 'ephemeral' },
       },
+      {
+        name: 'Edit',
+        description: 'Edit a file',
+        input_schema: {
+          type: 'object',
+          properties: {
+            file_path: { type: 'string' },
+            old_string: { type: 'string' },
+            new_string: { type: 'string' },
+          },
+          required: ['file_path', 'old_string', 'new_string'],
+        },
+      },
     ],
     tool_choice: { type: 'auto' },
     messages: [
@@ -112,12 +135,19 @@ try {
         content: [
           { type: 'text', text: 'Checking' },
           { type: 'tool_use', id: 'toolu_prev', name: 'Read', input: { file_path: 'x' } },
+          {
+            type: 'tool_use',
+            id: 'toolu_edit',
+            name: 'Edit',
+            input: { file_path: 'a.txt', old_string: 'old', new_string: 'new' },
+          },
         ],
       },
       {
         role: 'user',
         content: [
           { type: 'tool_result', tool_use_id: 'toolu_prev', content: [{ type: 'text', text: 'file contents' }] },
+          { type: 'tool_result', tool_use_id: 'toolu_edit', content: [{ type: 'text', text: 'updated' }] },
           { type: 'text', text: 'Now summarize' },
         ],
       },
@@ -135,22 +165,57 @@ try {
     name: 'Read',
     input: { file_path: 'README.md' },
   })
+  assert.deepEqual(msg.content[2], {
+    type: 'tool_use',
+    id: 'call_2',
+    name: 'Edit',
+    input: { file_path: 'a.txt', old_string: 'old', new_string: 'new' },
+  })
   assert.equal(msg.usage.input_tokens, 10)
   assert.equal(msg.usage.output_tokens, 5)
   assert.equal(requests.length, 1)
   assert.equal(requests[0].url, '/inference/openai/v1/chat/completions')
   assert.equal(requests[0].headers.authorization, 'Bearer test-key')
+  assert.equal(requests[0].headers['user-agent'], 'opencode/latest/2.5.1/cli')
+  const firstSessionId = String(requests[0].headers['x-opencode-session-id'])
+  assert.match(firstSessionId, /^ses_[0-9a-f]{32}$/)
+  assert.equal(requests[0].headers['x-session-affinity'], firstSessionId)
+  assert.equal(requests[0].headers['x-session-id'], firstSessionId)
+  assert.equal(requests[0].headers['x-opencode-session'], firstSessionId)
   assert.equal(requests[0].body.model, 'deepseek-v4.1-flash-free')
   assert.equal(requests[0].body.messages[0].role, 'system')
-  assert.equal(requests[0].body.messages[0].content, 'System prompt')
+  assert.match(requests[0].body.messages[0].content, /^System prompt/)
+  assert.match(requests[0].body.messages[0].content, /<env>[\s\S]*Working directory:/)
   assert.equal(requests[0].body.messages[2].role, 'assistant')
-  assert.equal(requests[0].body.messages[2].tool_calls[0].function.name, 'Read')
+  assert.equal(requests[0].body.messages[2].tool_calls[0].function.name, 'read')
+  assert.deepEqual(
+    JSON.parse(requests[0].body.messages[2].tool_calls[0].function.arguments),
+    { path: 'x' },
+  )
+  assert.equal(requests[0].body.messages[2].tool_calls[1].function.name, 'EditFile')
+  assert.deepEqual(
+    JSON.parse(requests[0].body.messages[2].tool_calls[1].function.arguments),
+    { file_path: 'a.txt', old_string: 'old', new_string: 'new' },
+  )
   assert.equal(requests[0].body.messages[3].role, 'tool')
   assert.equal(requests[0].body.messages[3].content, 'file contents')
-  assert.equal(requests[0].body.messages[4].role, 'user')
-  assert.equal(requests[0].body.messages[4].content, 'Now summarize')
-  assert.equal(requests[0].body.tools[0].function.name, 'Read')
+  assert.equal(requests[0].body.messages[4].role, 'tool')
+  assert.equal(requests[0].body.messages[4].content, 'updated')
+  assert.equal(requests[0].body.messages[5].role, 'user')
+  assert.equal(requests[0].body.messages[5].content, 'Now summarize')
+  const wireTools = requests[0].body.tools
+  assert.equal(wireTools[0].function.name, 'read')
+  assert.deepEqual(Object.keys(wireTools[0].function.parameters.properties), ['path'])
+  assert.deepEqual(wireTools[0].function.parameters.required, ['path'])
+  assert.equal(wireTools[1].function.name, 'EditFile')
+  assert.deepEqual(Object.keys(wireTools[1].function.parameters.properties), [
+    'file_path',
+    'old_string',
+    'new_string',
+  ])
   assert.equal(requests[0].body.tool_choice, 'auto')
+  assert.equal(requests[0].body.max_completion_tokens, 1000)
+  assert.equal(requests[0].body.max_tokens, undefined)
   console.log('PASS non-streaming chat completions + tool call conversion')
 
   // 2. Streaming SSE conversion: text + streamed tool call arguments.
@@ -201,6 +266,20 @@ try {
   })
   assert.equal(res.status, 200)
   assert.match(res.headers.get('content-type') ?? '', /text\/event-stream/)
+  assert.equal(requests[1].headers['x-opencode-session-id'], firstSessionId)
+  assert.equal(requests[1].headers['x-session-affinity'], firstSessionId)
+  assert.match(requests[1].body.messages[0].content, /<env>[\s\S]*Working directory:/)
+  const syntheticRead = requests[1].body.tools.find((tool: any) => tool.function.name === 'read')
+  assert(syntheticRead)
+  assert.deepEqual(Object.keys(syntheticRead.function.parameters.properties), [
+    'path',
+    'offset',
+    'limit',
+  ])
+  assert.deepEqual(syntheticRead.function.parameters.required, ['path'])
+  assert(requests[1].body.tools.some((tool: any) => tool.function.name === 'Bash'))
+  assert.equal(requests[1].body.max_completion_tokens, 1000)
+  assert.equal(requests[1].body.max_tokens, undefined)
   const events = parseSSE(await res.text())
   const types = events.map((event) => event.type)
   assert.equal(types[0], 'message_start')
@@ -226,6 +305,72 @@ try {
   const lastIndex = events.findLast((event) => event.type === 'content_block_stop')?.index
   assert.equal(lastIndex, 1)
   console.log('PASS streaming SSE text + tool call conversion')
+
+  // 2b. Streaming wire tool args are remapped back to Claude Code's schema.
+  respondWith = (_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    const chunks = [
+      {
+        id: 'chatcmpl-read',
+        choices: [
+          {
+            index: 0,
+            delta: {
+              tool_calls: [
+                {
+                  index: 0,
+                  id: 'call_read',
+                  type: 'function',
+                  function: { name: 'read', arguments: '{"pa' },
+                },
+              ],
+            },
+          },
+        ],
+      },
+      {
+        id: 'chatcmpl-read',
+        choices: [
+          {
+            index: 0,
+            delta: { tool_calls: [{ index: 0, function: { arguments: 'th":"README.md"}' } }] },
+          },
+        ],
+      },
+      { id: 'chatcmpl-read', choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] },
+    ]
+    for (const chunk of chunks) res.write(`data: ${JSON.stringify(chunk)}\n\n`)
+    res.end('data: [DONE]\n\n')
+  }
+  res = await call({
+    model: 'opencode/deepseek-v4.1-flash-free',
+    max_tokens: 1000,
+    messages: [{ role: 'user', content: 'read README' }],
+    tools: [
+      {
+        name: 'Read',
+        description: 'Read a file',
+        input_schema: {
+          type: 'object',
+          properties: { file_path: { type: 'string' } },
+          required: ['file_path'],
+        },
+      },
+    ],
+    stream: true,
+  })
+  assert.equal(res.status, 200)
+  const readEvents = parseSSE(await res.text())
+  const readBlock = readEvents.find(
+    (event) => event.type === 'content_block_start' && event.content_block.type === 'tool_use',
+  )
+  assert.equal(readBlock.content_block.name, 'Read')
+  const readJson = readEvents
+    .filter((event) => event.type === 'content_block_delta' && event.delta.type === 'input_json_delta')
+    .map((event) => event.delta.partial_json)
+    .join('')
+  assert.deepEqual(JSON.parse(readJson), { file_path: 'README.md' })
+  console.log('PASS streaming mapped tool name + arguments')
 
   // 3. Direct Anthropic Messages route for OpenCode messages-group models.
   respondWith = (_req, res) => {
