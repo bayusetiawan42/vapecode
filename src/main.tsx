@@ -4300,14 +4300,14 @@ async function run(): Promise<CommanderCommand> {
     });
   }
 
-  // claude install
-  program.command('install [target]').description('Install Claude Code native build. Use [target] to specify version (stable, latest, or specific version)').option('--force', 'Force installation even if already installed').action(async (target: string | undefined, options: {
+  // vapecode install
+  program.command('install [target]').description('Install or repair the Vapecode standalone runtime into ~/.vapecode').option('--force', 'Force reinstall even if already installed').action(async (target: string | undefined, options: {
     force?: boolean;
   }) => {
     const {
-      installHandler
-    } = await import('./cli/handlers/util.js');
-    await installHandler(target, options);
+      vapecodeInstallHandler
+    } = await import('./cli/handlers/vapecodeInstall.js');
+    await vapecodeInstallHandler(target, options);
   });
 
   // ant-only commands
