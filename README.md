@@ -148,9 +148,3 @@ it is not production-ready. Not affiliated with or endorsed by Anthropic.
 Released under the [MIT license](LICENSE).
 
 ---
-
-<div align="center">
-
-**Powered by OpenCode · Happy vaping 🚀**
-
-</div>

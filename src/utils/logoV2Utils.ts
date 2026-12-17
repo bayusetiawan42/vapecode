@@ -95,11 +95,9 @@ export function calculateOptimalLeftWidth(
  * Formats the welcome message based on username
  */
 export function formatWelcomeMessage(username: string | null): string {
-  const base =
-    !username || username.length > MAX_USERNAME_LENGTH
-      ? 'Welcome back!'
-      : `Welcome back ${username}!`
-  return `${base} @~ Powered by VapeCode`
+  return !username || username.length > MAX_USERNAME_LENGTH
+    ? 'Welcome back!'
+    : `Welcome back ${username}!`
 }
 
 /**
