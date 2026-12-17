@@ -1,0 +1,92 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            asset: vapecode-linux-x64
+            arch: x64
+          - os: ubuntu-24.04-arm
+            asset: vapecode-linux-arm64
+            arch: arm64
+          - os: macos-15
+            asset: vapecode-darwin-arm64
+            arch: arm64
+          - os: macos-15-intel
+            asset: vapecode-darwin-x64
+            arch: x64
+          - os: windows-2022
+            asset: vapecode-windows-x64.exe
+            arch: x64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+
+      - name: Install dependencies
+        run: npm ci --legacy-peer-deps
+
+      - name: Build standalone bundle
+        run: npm run build:standalone
+
+      - name: Build native executable
+        run: npm run build:sea
+
+      - name: Stage artifact (Linux/macOS)
+        if: runner.os != 'Windows'
+        run: cp dist/vapecode "${{ matrix.asset }}" && chmod +x "${{ matrix.asset }}"
+
+      - name: Stage artifact (Windows)
+        if: runner.os == 'Windows'
+        run: Copy-Item dist/vapecode.exe "${{ matrix.asset }}"
+
+      - name: Smoke test
+        if: runner.os != 'Windows'
+        run: ./${{ matrix.asset }} --version
+
+      - name: Smoke test (Windows)
+        if: runner.os == 'Windows'
+        run: .\${{ matrix.asset }} --version
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: ${{ matrix.asset }}
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Install dependencies for bundle
+        run: npm ci --legacy-peer-deps
+
+      - name: Build portable Node bundle
+        run: npm run build:standalone && cp dist/vapecode.mjs artifacts/vapecode.mjs && cp install.sh artifacts/install.sh && cp install.ps1 artifacts/install.ps1
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+          generate_release_notes: true
