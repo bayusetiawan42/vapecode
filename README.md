@@ -67,6 +67,7 @@ Inside the TUI:
 | `/connect` | Sign in to OpenCode to unlock paid models |
 | `/disconnect` | Sign out and return to free-only mode |
 | `/yolo` | Toggle YOLO mode (auto-approve tools/edits/commands) |
+| `/openhop-stats` | Live OpenHop gateway stats — requests, rotations, traffic |
 | `Shift+Tab` | Cycle permission modes (includes YOLO) |
 
 ## 🔑 Free vs Paid Models
@@ -127,7 +128,7 @@ src/
 ├── services/
 │   ├── opencode/    # config, catalog, auth, connect, protocol bridge
 │   └── openhop/     # embedded egress gateway
-├── commands/        # /connect, /disconnect, /yolo
+├── commands/        # /connect, /disconnect, /yolo, /openhop-stats
 ├── tools/           # WebSearch and friends
 └── utils/model/     # model defaults and picker
 scripts/

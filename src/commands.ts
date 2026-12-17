@@ -125,6 +125,7 @@ import thinkbackPlay from './commands/thinkback-play/index.js'
 import permissions from './commands/permissions/index.js'
 import plan from './commands/plan/index.js'
 import yolo from './commands/yolo/index.js'
+import openhopStats from './commands/openhop-stats/index.js'
 import fast from './commands/fast/index.js'
 import privacySettings from './commands/privacy-settings/index.js'
 import hooks from './commands/hooks/index.js'
@@ -303,6 +304,7 @@ const COMMANDS = memoize((): Command[] => [
   permissions,
   plan,
   yolo,
+  openhopStats,
   privacySettings,
   hooks,
   exportCommand,

@@ -1,13 +1,82 @@
 import { createServer, request as httpRequest, type Server } from 'node:http'
 import net from 'node:net'
 import { fetch as undiciFetch, ProxyAgent, type Dispatcher } from 'undici'
-import { hopWarpOnce } from './warp.js'
-import { hopTorOnce, parseHostPort } from './tor.js'
+import { findWarpCli, hopWarpOnce } from './warp.js'
+import { hopTorOnce, parseHostPort, torControlAddress } from './tor.js'
 
 const DEFAULT_WARP_SOCKS = '127.0.0.1:40000'
 const DEFAULT_TOR_SOCKS = '127.0.0.1:9050'
 const WARP_RECHECK_MS = 30_000
 const DEFAULT_MAX_FREE_LIMIT_ROTATIONS = 6
+const RECENT_EVENT_LIMIT = 12
+
+export type OpenHopEventKind = 'gateway' | 'proxy' | 'limit' | 'rotation' | 'error'
+
+export interface OpenHopEvent {
+  at: number
+  kind: OpenHopEventKind
+  message: string
+}
+
+export interface OpenHopStats {
+  enabled: boolean
+  gatewayUrl?: string
+  gatewayPort?: number
+  startedAt: number
+  rotationMode: 'warp' | 'tor' | 'none'
+  proxyAddress?: string
+  proxyAvailable: boolean | undefined
+  warpCliFound: boolean
+  torControlAddress: string
+  fetchRequests: number
+  gatewayRequests: number
+  tunnelConnections: number
+  gatewayErrors: number
+  proxyConnections: number
+  directConnections: number
+  proxyFailures: number
+  freeLimitHits: number
+  retries: number
+  rotationsSucceeded: number
+  rotationsFailed: number
+  lastRequestAt?: number
+  lastLimitAt?: number
+  lastRotationAt?: number
+  lastRotationError?: string
+  bytesUp: number
+  bytesDown: number
+  recent: OpenHopEvent[]
+}
+
+const moduleStartedAt = Date.now()
+let gatewayStartedAt: number | undefined
+
+const hopStats = {
+  fetchRequests: 0,
+  gatewayRequests: 0,
+  tunnelConnections: 0,
+  gatewayErrors: 0,
+  proxyConnections: 0,
+  directConnections: 0,
+  proxyFailures: 0,
+  freeLimitHits: 0,
+  retries: 0,
+  rotationsSucceeded: 0,
+  rotationsFailed: 0,
+  lastRequestAt: undefined as number | undefined,
+  lastLimitAt: undefined as number | undefined,
+  lastRotationAt: undefined as number | undefined,
+  bytesUp: 0,
+  bytesDown: 0,
+  recent: [] as OpenHopEvent[],
+}
+
+function recordEvent(kind: OpenHopEventKind, message: string): void {
+  hopStats.recent.push({ at: Date.now(), kind, message })
+  if (hopStats.recent.length > RECENT_EVENT_LIMIT) {
+    hopStats.recent.splice(0, hopStats.recent.length - RECENT_EVENT_LIMIT)
+  }
+}
 
 let gatewayServer: Server | undefined
 let gatewayPort = 0
@@ -315,17 +384,23 @@ async function connectEgress(
   const proxyAddress = resolveEgressProxyAddress()
   if (!isOpenHopDisabled() && (await warpIsAvailable(proxyAddress, signal))) {
     try {
-      return await connectViaSocks5(proxyAddress, host, port, signal)
+      const socket = await connectViaSocks5(proxyAddress, host, port, signal)
+      hopStats.proxyConnections += 1
+      return socket
     } catch (error) {
       if (signal?.aborted) throw error
       // WARP/Tor can be installed but disconnected; direct egress keeps the CLI usable.
       warpAvailable = false
       warpCheckedAt = Date.now()
       warpCheckedAddress = proxyAddress
+      hopStats.proxyFailures += 1
+      recordEvent('proxy', `Proxy ${proxyAddress} unreachable — using direct egress`)
     }
   }
   throwIfAborted(signal)
-  return await connectDirect(host, port, signal)
+  const socket = await connectDirect(host, port, signal)
+  hopStats.directConnections += 1
+  return socket
 }
 
 function parseConnectTarget(url: string): { host: string; port: number } {
@@ -350,6 +425,7 @@ async function startGatewayServer(): Promise<number> {
   const requestedPort = Number(process.env.VAPECODE_OPENHOP_PORT)
   const port = Number.isFinite(requestedPort) && requestedPort >= 0 ? requestedPort : 0
   const server = createServer((request, response) => {
+    hopStats.gatewayRequests += 1
     let target: URL
     try {
       target = new URL(request.url ?? '')
@@ -381,18 +457,26 @@ async function startGatewayServer(): Promise<number> {
               upstreamResponse.statusCode ?? 502,
               upstreamResponse.headers,
             )
+            upstreamResponse.on('data', chunk => {
+              hopStats.bytesDown += chunk.length
+            })
             upstreamResponse.pipe(response)
           },
         )
         upstream.on('error', error => {
+          hopStats.gatewayErrors += 1
           if (!response.headersSent) {
             response.writeHead(502, { 'content-type': 'text/plain' })
           }
           response.end(`OpenHop gateway error: ${error.message}`)
         })
+        request.on('data', chunk => {
+          hopStats.bytesUp += chunk.length
+        })
         request.pipe(upstream)
       })
       .catch(error => {
+        hopStats.gatewayErrors += 1
         if (!response.headersSent) {
           response.writeHead(502, { 'content-type': 'text/plain' })
         }
@@ -400,6 +484,8 @@ async function startGatewayServer(): Promise<number> {
       })
   })
   server.on('connect', (request, clientSocket, head) => {
+    hopStats.gatewayRequests += 1
+    hopStats.tunnelConnections += 1
     let target: { host: string; port: number }
     try {
       target = parseConnectTarget(request.url ?? '')
@@ -460,6 +546,12 @@ async function startGatewayServer(): Promise<number> {
           upstream.destroy()
           if (!clientSocket.destroyed) clientSocket.destroy()
         }
+        upstream.on('data', chunk => {
+          hopStats.bytesDown += chunk.length
+        })
+        clientSocket.on('data', chunk => {
+          hopStats.bytesUp += chunk.length
+        })
         upstream.on('error', destroyBoth)
         clientSocket.on('error', destroyBoth)
         upstream.on('close', () => {
@@ -478,6 +570,7 @@ async function startGatewayServer(): Promise<number> {
         upstream.resume()
       })
       .catch(() => {
+        hopStats.gatewayErrors += 1
         if (!clientClosed && !clientSocket.destroyed) {
           cleanupPreTunnelListeners()
           clientSocket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n')
@@ -499,6 +592,8 @@ async function startGatewayServer(): Promise<number> {
   server.unref()
   gatewayServer = server
   gatewayPort = address.port
+  gatewayStartedAt = Date.now()
+  recordEvent('gateway', `Gateway listening on 127.0.0.1:${gatewayPort}`)
   return gatewayPort
 }
 
@@ -563,6 +658,8 @@ async function rotateForFreeLimit(): Promise<boolean> {
         const result = mode === 'tor' ? await hopTorOnce() : await hopWarpOnce()
         if (!result.ok) {
           lastRotationError = result.output
+          hopStats.rotationsFailed += 1
+          recordEvent('error', `Rotation failed (${mode}): ${result.output.slice(0, 120)}`)
           return false
         }
         const previous = gatewayDispatcher
@@ -581,15 +678,22 @@ async function rotateForFreeLimit(): Promise<boolean> {
         const ready = await waitForEgressProxy(proxyAddress)
         if (!ready) {
           lastRotationError = `egress proxy (${proxyAddress}) is not accepting connections`
+          hopStats.rotationsFailed += 1
+          recordEvent('error', `Rotation failed: ${lastRotationError}`)
           return false
         }
         warpAvailable = true
         warpCheckedAt = Date.now()
         warpCheckedAddress = proxyAddress
         lastRotationError = undefined
+        hopStats.rotationsSucceeded += 1
+        hopStats.lastRotationAt = Date.now()
+        recordEvent('rotation', `Rotated egress via ${mode}`)
         return true
       } catch (error: any) {
         lastRotationError = error?.message ?? String(error)
+        hopStats.rotationsFailed += 1
+        recordEvent('error', `Rotation failed: ${lastRotationError.slice(0, 120)}`)
         return false
       }
     })().finally(() => {
@@ -715,6 +819,8 @@ export async function openHopFetch(
   const maxRotations = maxFreeLimitRotations()
   for (let rotations = 0; ; rotations++) {
     throwIfAborted(signal)
+    hopStats.fetchRequests += 1
+    hopStats.lastRequestAt = Date.now()
     const dispatcher = await raceWithAbort(getOpenHopDispatcher(), signal)
     throwIfAborted(signal)
     const response = (await undiciFetch(prepared.input as any, {
@@ -736,11 +842,15 @@ export async function openHopFetch(
         headers,
       })
     }
+    hopStats.freeLimitHits += 1
+    hopStats.lastLimitAt = Date.now()
+    recordEvent('limit', `Free usage limit hit (HTTP ${response.status})`)
     if (!isReplayableInput(input, init)) {
       throw new TypeError('OpenHop cannot retry a request with a non-replayable body')
     }
     throwIfAborted(signal)
     const rotated = await raceWithAbort(rotateForFreeLimit(), signal)
+    if (rotated) hopStats.retries += 1
     if (!rotated) {
       return new Response(text, {
         status: response.status,
@@ -765,5 +875,38 @@ export function getOpenHopStatus(): {
     warpConfigured: Boolean(resolveEgressProxyAddress()),
     warpAvailable,
     lastRotationError,
+  }
+}
+
+export function getOpenHopStats(): OpenHopStats {
+  const mode = isOpenHopDisabled() ? 'none' : rotationMode()
+  return {
+    enabled: !isOpenHopDisabled(),
+    gatewayUrl: gatewayPort ? `http://127.0.0.1:${gatewayPort}` : undefined,
+    gatewayPort: gatewayPort || undefined,
+    startedAt: gatewayStartedAt ?? moduleStartedAt,
+    rotationMode: mode,
+    proxyAddress: isOpenHopDisabled() ? undefined : resolveEgressProxyAddress(),
+    proxyAvailable: warpAvailable,
+    warpCliFound: Boolean(findWarpCli()),
+    torControlAddress: torControlAddress(),
+    fetchRequests: hopStats.fetchRequests,
+    gatewayRequests: hopStats.gatewayRequests,
+    tunnelConnections: hopStats.tunnelConnections,
+    gatewayErrors: hopStats.gatewayErrors,
+    proxyConnections: hopStats.proxyConnections,
+    directConnections: hopStats.directConnections,
+    proxyFailures: hopStats.proxyFailures,
+    freeLimitHits: hopStats.freeLimitHits,
+    retries: hopStats.retries,
+    rotationsSucceeded: hopStats.rotationsSucceeded,
+    rotationsFailed: hopStats.rotationsFailed,
+    lastRequestAt: hopStats.lastRequestAt,
+    lastLimitAt: hopStats.lastLimitAt,
+    lastRotationAt: hopStats.lastRotationAt,
+    lastRotationError,
+    bytesUp: hopStats.bytesUp,
+    bytesDown: hopStats.bytesDown,
+    recent: hopStats.recent.slice(),
   }
 }
