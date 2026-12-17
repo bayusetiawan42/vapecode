@@ -1,4 +1,5 @@
 import { installVapecode } from '../services/release/install.js';
+import { createProgressReporter } from '../services/release/progress.js';
 import { writeToStdout } from '../utils/process.js';
 
 export async function update() {
@@ -6,11 +7,17 @@ export async function update() {
   writeToStdout(`Current version: ${current}\n`);
   writeToStdout('Checking for the latest Vapecode release...\n');
 
+  const reporter = createProgressReporter(text => writeToStdout(text));
   const result = await installVapecode({
     force: true,
     currentVersion: current,
-    log: message => writeToStdout(`${message}\n`),
+    log: message => {
+      reporter.finish();
+      writeToStdout(`${message}\n`);
+    },
+    onProgress: reporter,
   });
+  reporter.finish();
 
   for (const message of result.messages) {
     writeToStdout(`${message}\n`);
@@ -30,5 +37,10 @@ export async function update() {
     writeToStdout(`Vapecode is up to date (${result.version ?? current})\n`);
   }
   writeToStdout(`Launcher: ${result.launcher}\n`);
+  if (process.platform === 'win32') {
+    writeToStdout(
+      'Notice: close and reopen your terminal so the updated "vapecode" command works.\n',
+    );
+  }
   process.exit(0);
 }

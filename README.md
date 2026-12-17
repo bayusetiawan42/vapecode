@@ -40,7 +40,11 @@ vapecode
 
 The installer downloads the native `vapecode` binary for your OS/arch into
 `~/.vapecode`, adds `vapecode` to your `PATH`, and falls back to a single-file
-Node bundle (Node.js 22.5+) if no native build exists for your platform.
+Node bundle (Node.js 22.5+) if no native build exists for your platform. It also
+installs and configures Cloudflare WARP in proxy mode when available (skip with
+`VAPECODE_SKIP_WARP=1`) so free-model egress rotation works out of the box. On
+Windows, close and reopen your terminal after installing so the new `vapecode`
+command is picked up.
 
 ## Features
 

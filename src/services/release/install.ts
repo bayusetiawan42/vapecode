@@ -3,6 +3,7 @@
 // Mirrors install.sh / install.ps1 in TypeScript so `vapecode install` and
 // `vapecode update` work identically without shell scripts.
 import { execFile } from 'node:child_process';
+import { createWriteStream } from 'node:fs';
 import {
   appendFile,
   chmod,
@@ -16,9 +17,11 @@ import {
 } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
-import { Readable } from 'node:stream';
+import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
+import type { VapecodeProgress } from './progress.js';
+import { ensureWarp, isWarpSetupSkipped } from './warpSetup.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -42,6 +45,7 @@ export interface VapecodeInstallOptions {
   // copy is already at least this version, `install` short-circuits.
   currentVersion?: string;
   log?: (message: string) => void;
+  onProgress?: (progress: VapecodeProgress) => void;
 }
 
 export function getInstallRoot(): string {
@@ -102,7 +106,11 @@ async function pathExists(p: string): Promise<boolean> {
   return !!(await stat(p).catch(() => undefined));
 }
 
-async function downloadFile(url: string, dest: string): Promise<boolean> {
+async function downloadFile(
+  url: string,
+  dest: string,
+  onProgress?: (ratio: number) => void,
+): Promise<boolean> {
   try {
     const response = await fetch(url, {
       redirect: 'follow',
@@ -112,10 +120,17 @@ async function downloadFile(url: string, dest: string): Promise<boolean> {
       await rm(dest, { force: true }).catch(() => {});
       return false;
     }
-    await pipeline(
-      Readable.fromWeb(response.body as any),
-      (await import('node:fs')).createWriteStream(dest),
-    );
+    const total = Number(response.headers.get('content-length') ?? 0);
+    let received = 0;
+    const counter = new Transform({
+      transform(chunk: Buffer, _encoding, callback) {
+        received += chunk.length;
+        if (total > 0) onProgress?.(Math.min(1, received / total));
+        callback(null, chunk);
+      },
+    });
+    await pipeline(Readable.fromWeb(response.body as any), counter, createWriteStream(dest));
+    onProgress?.(1);
     return true;
   } catch {
     await rm(dest, { force: true }).catch(() => {});
@@ -259,10 +274,28 @@ async function ensurePath(binDir: string, messages: string[]): Promise<void> {
   }
 }
 
+// Best-effort WARP setup after the binary is installed; failures never fail
+// the install because direct egress still works.
+async function setupWarp(
+  log: (message: string) => void,
+  messages: string[],
+): Promise<void> {
+  if (isWarpSetupSkipped()) return;
+  try {
+    const result = await ensureWarp(log);
+    if (!result.ok && result.message) messages.push(result.message);
+  } catch {
+    // WARP is optional; ignore unexpected failures.
+  }
+}
+
 export async function installVapecode(
   options: VapecodeInstallOptions = {},
 ): Promise<VapecodeInstallResult> {
   const log = options.log ?? (() => {});
+  const reportProgress = options.onProgress;
+  const progress = (percent: number, label = 'vapecode') =>
+    reportProgress?.({ label, percent });
   const installDir = getInstallRoot();
   const binDir = getBinDir();
   const isWindows = process.platform === 'win32';
@@ -298,7 +331,13 @@ export async function installVapecode(
       nativeOk = true;
     } else {
       log(`Downloading ${assetName} ...`);
-      nativeOk = await downloadFile(`${releaseUrl}/${assetName}`, staged);
+      progress(0);
+      nativeOk = await downloadFile(
+        `${releaseUrl}/${assetName}`,
+        staged,
+        ratio => progress(Math.round(ratio * 85)),
+      );
+      if (nativeOk) progress(85);
     }
 
     if (nativeOk) {
@@ -315,8 +354,10 @@ export async function installVapecode(
           (await pathExists(join(binDir, isWindows ? 'vapecode.cmd' : 'vapecode')))
         ) {
           await rm(staged, { force: true }).catch(() => {});
+          progress(100);
           const launcher = await writeLaunchers(binDir, nativeDest, false, isWindows);
           await ensurePath(binDir, messages);
+          await setupWarp(log, messages);
           return {
             ok: true,
             version: options.currentVersion,
@@ -326,9 +367,13 @@ export async function installVapecode(
             messages,
           };
         }
+        progress(90);
         await replaceFile(staged, nativeDest);
+        progress(95);
         const launcher = await writeLaunchers(binDir, nativeDest, false, isWindows);
         await ensurePath(binDir, messages);
+        progress(100);
+        await setupWarp(log, messages);
         return {
           ok: true,
           version,
@@ -364,7 +409,11 @@ export async function installVapecode(
     bundleOk = true;
   } else {
     log('Downloading vapecode.mjs ...');
-    bundleOk = await downloadFile(`${releaseUrl}/vapecode.mjs`, stagedBundle);
+    progress(0);
+    bundleOk = await downloadFile(`${releaseUrl}/vapecode.mjs`, stagedBundle, ratio =>
+      progress(Math.round(ratio * 85)),
+    );
+    if (bundleOk) progress(85);
   }
 
   if (!bundleOk) {
@@ -399,7 +448,9 @@ export async function installVapecode(
     (await pathExists(join(binDir, isWindows ? 'vapecode.cmd' : 'vapecode')))
   ) {
     await rm(stagedBundle, { force: true }).catch(() => {});
+    progress(100);
     await ensurePath(binDir, messages);
+    await setupWarp(log, messages);
     return {
       ok: true,
       version: options.currentVersion,
@@ -410,9 +461,13 @@ export async function installVapecode(
     };
   }
 
+  progress(90);
   await replaceFile(stagedBundle, bundleDest);
+  progress(95);
   const launcher = await writeLaunchers(binDir, bundleDest, true, isWindows);
   await ensurePath(binDir, messages);
+  progress(100);
+  await setupWarp(log, messages);
   return {
     ok: true,
     version,
