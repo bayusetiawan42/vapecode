@@ -4,16 +4,25 @@
 
 # 🚀 Vapecode
 
-**Claude Code's agent experience, re-plugged into OpenCode.**
-Free models out of the box — no Anthropic account, no API key, no sign-in.
+### Unlimited Claude Code.
+
+**The Claude Code agent experience — re-plugged onto OpenCode.**
+Free models out of the box. No Anthropic account. No API key. No sign-in. No bill.
 
 [![Release](https://img.shields.io/github/v/release/bayusetiawan42/vapecode?color=6E56CF)](https://github.com/bayusetiawan42/vapecode/releases/latest)
 [![Node.js](https://img.shields.io/badge/Node.js-22.5%2B-339933?logo=node.js&logoColor=white)](https://nodejs.org)
 [![Platform](https://img.shields.io/badge/OS-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey)](#-install)
+[![Price](https://img.shields.io/badge/price-%240%20to%20start-6E56CF)](#-free-vs-paid-models)
 
 </div>
 
 ---
+
+> **The workflow you already love, minus the invoice.**
+> Vapecode keeps the terminal agent you know — the TUI, the tools, the skills,
+> the prompts, the permission modes — and points it at OpenCode's model backend.
+> You get the full Claude Code *experience* from the first keystroke, on models
+> that don't ask for a credit card.
 
 ## ⚡ Quick Install
 
@@ -44,11 +53,13 @@ vapecode
 
 ## ✨ Why Vapecode?
 
-- 🆓 **Free models by default** — start chatting instantly with `opencode/deepseek-v4.1-flash-free`.
-- 🔌 **Bring your own provider** — OpenRouter, Ollama, LM Studio, or any OpenAI-compatible endpoint.
-- 🧠 **Built-in WebSearch** — keyless local web search on every model.
-- 🛡️ **YOLO mode** — auto-approve everything with `/yolo` or `Shift+Tab`.
-- 📦 **Truly standalone** — agent loop, TUI, skills, tools, and prompts all bundled into one `vapecode` binary.
+- 🆓 **Free to start, free to stay** — chat instantly with `opencode/deepseek-v4.1-flash-free`. No key, no trial clock, no "upgrade to continue".
+- ♾️ **Unlimited by design** — swap models on a whim, add providers, run as many sessions as your machine can hold. No usage dashboard to watch.
+- 🔌 **Bring your own provider** — OpenRouter, Ollama, LM Studio, or any OpenAI-compatible endpoint. Your keys, your rules.
+- 🧠 **Built-in WebSearch** — keyless local web search on every model, no extra service to wire up.
+- 🛡️ **YOLO mode** — auto-approve everything with `/yolo` or `Shift+Tab`, for when you trust the agent more than your typing speed.
+- 📦 **Truly standalone** — agent loop, TUI, skills, tools, and prompts all bundled into one `vapecode` binary. Nothing else to install.
+- 🩺 **Live gateway stats** — `/openhop-stats` shows requests, rotations, and traffic in real time.
 
 ## 🚀 Usage
 
@@ -94,6 +105,22 @@ Models resolve in this order:
 
 Any `provider/model` works, e.g. `openrouter/...`, `ollama/...`, or a custom
 provider defined in `opencode.json`.
+
+## ❓ FAQ
+
+**Do I need an Anthropic account?**
+No. Vapecode runs on OpenCode's model backend — free models work instantly, and
+you can bring your own provider for more.
+
+**Is it really unlimited?**
+The default models are free and unlimited to use. Paid providers are optional —
+`/connect` adds them when you want them, never before.
+
+**Does it work offline?**
+Point it at a local provider like Ollama or LM Studio and it's yours, on-device.
+
+**Windows without Git Bash?**
+Use the PowerShell one-liner above. It sets up the native binary and `PATH` for you.
 
 ## 🛠️ Build from Source
 
@@ -141,8 +168,8 @@ scripts/
 
 Experimental build reconstructed from source maps — some modules are stubs and
 it is not production-ready. This is not an official Anthropic build and is not
-redistributable. The `references/` directory is local research only and not
-part of the runtime.
+redistributable. The `references/` directory is local research only and not part
+of the runtime.
 
 ---
 
