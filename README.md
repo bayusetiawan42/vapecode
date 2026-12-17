@@ -2,8 +2,6 @@
 
 <img src="assets/Vaping_Claude.png" alt="Vapecode mascot" width="160" />
 
-<img src="assets/preview.png" alt="Vapecode preview" width="100%" />
-
 # Vapecode
 
 **Unlimited Claude Code.**
@@ -16,8 +14,9 @@ Free models out of the box. No Anthropic account, no API key, no sign-in, no bil
 [![Platform](https://img.shields.io/badge/OS-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey)](#quick-install)
 [![Price](https://img.shields.io/badge/price-%240%20to%20start-6E56CF)](#free-vs-paid-models)
 [![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
-
 [Install](#quick-install) · [Why Vapecode](#why-vapecode) · [Usage](#usage) · [Models](#free-vs-paid-models) · [FAQ](#faq) · [Build](#build-from-source)
+
+<img src="assets/preview.png" alt="Vapecode preview" width="100%" />
 
 </div>
 
