@@ -1,0 +1,59 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## Overview
+
+Vapecode is a standalone CLI coding agent: a partially reconstructed Claude Code codebase (from leaked source maps — many modules are stubs, some files carry inline base64 sourcemaps and are huge single-line blobs) re-plugged onto an OpenCode model backend. No Anthropic account or API key required; free models work out of the box. Product name/version `0.1.0-opencode` lives in `MACRO` (`scripts/text-hooks.mjs` for dev, `scripts/build-standalone.mjs` banner for bundles) and is printed with a ` (Vapecode)` suffix by `--version`.
+
+## Commands
+
+```sh
+npm run dev                      # run CLI via tsx + text-hooks: node --import tsx --import ./scripts/text-hooks.mjs src/entrypoints/cli.tsx
+npm run typecheck                # tsc --noEmit (currently fails on tsconfig TS5090; not a reliable gate)
+npm run test:bridge              # protocol translation + streaming + tools
+npm run test:connect             # device OAuth, refresh, revoke
+npm run test:openhop             # gateway routing + SOCKS5
+npm run test:e2e                 # full CLI loop against a local mock upstream (scripts/test-cli-mock.mjs)
+npm run build:standalone         # dist/vapecode.mjs single-file bundle (Node 22.5+)
+npm run build:sea                # dist/vapecode(.exe) native SEA binary (requires Node 26+)
+npm run build:exe                # standalone + SEA
+npm run scan                     # scripts/scan-imports.mjs src (unresolved import report)
+```
+
+Each test is a standalone script; run one directly with `node --import tsx scripts/<name>.mts` (or `node scripts/test-cli-mock.mjs` for e2e). Tests use local mock servers, no network/credentials. Test env overrides: `OPENCODE_BASE_URL`, `OPENCODE_API_KEY`, `OPENCODE_MODEL`, `VAPECODE_OPENHOP_DISABLE=1`.
+
+Other scripts: `scripts/check-missing.mjs`, `scripts/check-packages.mjs` (stub/package auditing), `scripts/gen-stubs.mjs`, `scripts/gen-catalog.mjs`.
+
+## Architecture
+
+**Bootstrap / runtime shims**
+- `src/entrypoints/cli.tsx` — bootstrap entrypoint with zero-import fast paths for `--version` and other special flags, then dynamic-imports `src/main.tsx` (the Commander CLI, a very large reconstructed file).
+- `scripts/text-hooks.mjs` — Node module hooks needed to run the reconstructed source under tsx: defines `globalThis.MACRO`, loads `.md`/`.txt` as default-export string modules, aliases `unicorn-magic` and `@alcalzone/ansi-tokenize`, injects `createRequire` when `require()` is undeclared.
+- `tsconfig.json` `paths` maps native/optional deps (`bun:bundle`, `color-diff-napi`, `@ant/*`, etc.) to `src/vendor-stubs/*` and `src/native-ts/*`. `src/bun-bundle.ts` implements the `feature()` gate (returns false in external builds).
+- `scripts/build-standalone.mjs` bundles via esbuild into one ESM file; patches esbuild's throwing `__require` helper into a tolerant `createRequire` wrapper. `scripts/build-sea.mjs` wraps that bundle with Node 26 `--build-sea`.
+
+**OpenCode backend** (`src/services/opencode/`)
+- `config.ts` — reads user's `opencode.json` / config+data dirs, provider/model catalog, model resolution. Default model `opencode/deepseek-v4.1-flash-free`.
+- `catalog.ts` — bundled free/paid model catalog (`OPENCODE_FREE_MODELS`, `OPENCODE_MODELS`).
+- `bridge.ts` — `createOpenCodeFetch()`: Anthropic Messages API ↔ OpenAI chat/responses translation, streaming, tool-call mapping, OpenCode-shaped session IDs and headers. Injected as the HTTP `fetch` in `src/services/api/client.ts:116`.
+- `auth.ts`, `connect.ts`, `constants.ts` — `/connect` device OAuth with local credential file `vapecode-auth.json` (`OPENCODE_CONNECT_FILE`), refresh/revoke; paid models gated on resolved credential.
+- Free-model requests route through `src/services/openhop/egress.ts`.
+
+**Embedded egress gateway** (`src/services/openhop/`)
+- `openHopFetch` spins up an in-process local HTTP gateway forwarding via optional SOCKS5 proxies and rotating egress (WARP `127.0.0.1:40000`, Tor `127.0.0.1:9050`) when the free gateway rate-limits. Env: `VAPECODE_OPENHOP_DISABLE`, `VAPECODE_OPENHOP_SOCKS`, `VAPECODE_OPENHOP_ROTATION`.
+
+**Model selection** resolves in order: `--model provider/model` → `OPENCODE_MODEL`/`VAPECODE_MODEL` → `"model"` in OpenCode config → `opencode/deepseek-v4.1-flash-free` (`src/utils/model/model.ts`, `modelOptions.ts`).
+
+**Vapecode-specific features**
+- Branding: `src/components/LogoV2/WelcomeV2.tsx` ("Welcome to Vapecode").
+- `/yolo` command (`src/commands/yolo/`) + YOLO entry in the permission-mode Shift+Tab cycle (`getNextPermissionMode.ts`).
+- Local keyless WebSearch fallback (`src/tools/WebSearchTool/`).
+- Standalone installer/updater: `src/services/release/install.ts` downloads release assets from `https://github.com/bayusetiawan42/vapecode/releases/latest/download` (`vapecode-<os>-<arch>[.exe]`, fallback `vapecode.mjs` requiring Node 22.5+) into `~/.vapecode` with launcher in `~/.local/bin`; optional PATH update. Wired via `vapecode install` → `src/cli/handlers/vapecodeInstall.ts` and `vapecode update|upgrade` → `src/cli/update.ts`. Env overrides for testing: `VAPECODE_INSTALL_DIR`, `VAPECODE_BIN_DIR` (setting it disables PATH modification), `VAPECODE_RELEASE_URL`, `VAPECODE_NATIVE_BIN`, `VAPECODE_BUNDLE`. `install.sh` / `install.ps1` mirror the same behavior for one-liner installs; `.github/workflows/release.yml` builds the cross-OS release matrix.
+
+## Notes
+
+- Legacy Claude Code installer code (`src/commands/install.tsx`, `src/utils/nativeInstaller/*`, `src/cli/handlers/util.tsx`'s `installHandler`) still exists and is referenced by other handlers/doctor; do not wire `vapecode install`/`update` back to it.
+- `references/` is local research material, not part of the runtime; `src/README.md` is the leaked-source archive README.
+- Many source files are reconstructed from source maps: keep edits narrowly scoped, verify imports resolve with `npm run scan` if adding files, and prefer `.js` extension in relative imports of TS modules (matches existing convention).
+- Release publishing of the workflow requires gh CLI with `workflow` scope (`gh auth refresh -s workflow`).
