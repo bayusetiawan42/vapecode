@@ -12,8 +12,6 @@ import {
 import {
   getOpenCodeModels,
   getProviderCatalogModels,
-  getProviderModelMetadata,
-  listCatalogProviders,
   type OpenCodeCatalogModel,
 } from '../../services/provider/catalogSync.js'
 import {
@@ -43,6 +41,35 @@ export function getDefaultOptionForUser(): ModelOption {
       ? `Use the selected OpenCode model (currently ${current})`
       : `Free models are unlimited through the embedded OpenHop gateway (currently ${current}). Run /connect to unlock paid models.`,
     descriptionForModel: `Default model (currently ${current})`,
+  }
+}
+
+function isZeroCostEntry(entry: any): boolean {
+  return (
+    entry !== null &&
+    typeof entry === 'object' &&
+    typeof entry.input === 'number' &&
+    typeof entry.output === 'number' &&
+    entry.input === 0 &&
+    entry.output === 0
+  )
+}
+
+function isZeroCostConfiguredModel(modelConfig: any): boolean {
+  const cost = modelConfig?.cost
+  if (cost && typeof cost === 'object' && !Array.isArray(cost)) {
+    if ('input' in cost || 'output' in cost) return isZeroCostEntry(cost)
+  } else if (Array.isArray(cost) && cost.length > 0) {
+    return cost.every(isZeroCostEntry)
+  }
+  return cost?.text?.input?.price === 0 && cost?.text?.output?.price === 0
+}
+
+function isLocalResolvedModel(model: string): boolean {
+  try {
+    return isLocalOpenCodeUrl(resolveOpenCodeModel(model).baseURL)
+  } catch {
+    return false
   }
 }
 
@@ -103,10 +130,16 @@ function addProviderModelOptions(
   catalogModels: Record<string, OpenCodeCatalogModel>,
   configuredModels: Record<string, any> | undefined,
 ): void {
+  // One credential check per provider, never per model: the sync checks read
+  // the OpenCode DB and auth files, so scanning the whole catalog would freeze
+  // the picker.
   const paidAccess =
     providerID === OPENCODE_DEFAULT_PROVIDER
       ? hasOpenCodePaidAccess()
-      : hasOpenCodeModelAccessSync({ providerID })
+      : hasOpenCodeModelAccessSync({
+          providerID,
+          provider: loadOpenCodeConfig().providers[providerID],
+        })
   const free: ModelOption[] = []
   const paid: ModelOption[] = []
   const seen = new Set<string>()
@@ -116,7 +149,7 @@ function addProviderModelOptions(
     seen.add(value)
     if (model.free) {
       free.push(describeCatalogModel(providerID, model.id, model))
-    } else if (paidAccess || isResolvedModelAvailable(value)) {
+    } else if (paidAccess) {
       paid.push(describeCatalogModel(providerID, model.id, model))
     }
   }
@@ -124,7 +157,13 @@ function addProviderModelOptions(
     const value = `${providerID}/${modelID}`
     if (seen.has(value)) continue
     seen.add(value)
-    if (!isResolvedModelAvailable(value)) continue
+    if (
+      !paidAccess &&
+      !isZeroCostConfiguredModel(configuredModels?.[modelID]) &&
+      !isLocalResolvedModel(value)
+    ) {
+      continue
+    }
     paid.push({
       value,
       label: modelID,
@@ -144,14 +183,13 @@ function orderedProviderIDs(): string[] {
   const push = (id: string) => {
     if (!result.includes(id)) result.push(id)
   }
+  // Popular providers only (catalog has hundreds); configured providers are
+  // always shown, plus any provider explicitly listed in opencode.json.
   for (const id of PREFERRED_PROVIDER_ORDER) {
     if (id === OPENCODE_DEFAULT_PROVIDER) continue
     if (config.providers[id] || Object.keys(getProviderCatalogModels(id)).length > 0) {
       push(id)
     }
-  }
-  for (const provider of listCatalogProviders()) {
-    push(provider.id)
   }
   for (const id of Object.keys(config.providers)) {
     push(id)

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -427,6 +427,54 @@ try {
   assert(options.some((option: any) => option.value === 'openai/gpt-4.1'))
   assert(options.some((option: any) => option.value === 'opencode/deepseek-v4.1-flash-free'))
   console.log('PASS provider-grouped model picker options')
+}
+
+// 6. Large catalogs must not freeze the picker: getModelOptions only lists
+// popular/configured/opencode providers instead of iterating all of models.dev.
+{
+  mkdirSync(tempRoot, { recursive: true })
+  const hugePath = join(tempRoot, 'huge-catalog.json')
+  const fixturePath = join(process.cwd(), 'scripts', 'fixtures', 'models-catalog.json')
+  const providers: Record<string, any> = JSON.parse(readFileSync(fixturePath, 'utf8'))
+  for (let i = 0; i < 300; i++) {
+    const models: Record<string, any> = {}
+    for (let j = 0; j < 30; j++) {
+      models[`model-${j}`] = {
+        id: `model-${j}`,
+        name: `Model ${j}`,
+        type: 'chat',
+        limit: { context: 128000, output: 8192 },
+        cost: { text: { input: { price: 1 }, output: { price: 2 } } },
+        api: {
+          'chat-completions': {
+            base_url: `https://provider-${i}.example/v1`,
+            sdk: { aisdk: '@ai-sdk/openai-compatible' },
+          },
+        },
+      }
+    }
+    providers[`provider-${i}`] = {
+      id: `provider-${i}`,
+      name: `Provider ${i}`,
+      env: [],
+      models,
+    }
+  }
+  writeFileSync(hugePath, JSON.stringify(providers))
+  process.env.VAPECODE_MODELS_PATH = hugePath
+  catalog.resetCatalogState()
+  const startedAt = Date.now()
+  const options = modelOptions.getModelOptions()
+  const elapsed = Date.now() - startedAt
+  assert(elapsed < 2000, `getModelOptions took ${elapsed}ms on a 300-provider catalog`)
+  assert(
+    !options.some((option: any) => typeof option.value === 'string' && option.value.startsWith('provider-')),
+    'unlisted catalog providers stay out of the picker',
+  )
+  assert(options.some((option: any) => option.value === 'opencode/deepseek-v4.1-flash-free'))
+  process.env.VAPECODE_MODELS_PATH = join(process.cwd(), 'scripts', 'fixtures', 'models-catalog.json')
+  catalog.resetCatalogState()
+  console.log(`PASS picker skips huge catalog (${elapsed}ms, ${options.length} options)`)
 }
 
 console.log('All provider tests passed')
