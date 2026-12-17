@@ -13,6 +13,7 @@ import { jsonParse, jsonStringify } from "../../utils/slowOperations.js";
 import { asSystemPrompt } from "../../utils/systemPromptType.js";
 import { getWebSearchPrompt, WEB_SEARCH_TOOL_NAME } from "./prompt.js";
 import { getToolUseSummary, renderToolResultMessage, renderToolUseMessage, renderToolUseProgressMessage } from "./UI.js";
+import { localWebSearch } from "./localSearch.js";
 
 const inputSchema = lazySchema(() =>
 	z.strictObject({
@@ -29,6 +30,7 @@ const searchResultSchema = lazySchema(() => {
 	const searchHitSchema = z.object({
 		title: z.string().describe("The title of the search result"),
 		url: z.string().describe("The URL of the search result"),
+		snippet: z.string().optional().describe("A short excerpt from the search result"),
 	});
 
 	return z.object({
@@ -144,16 +146,25 @@ export const WebSearchTool = buildTool({
 		return summary ? `Searching for ${summary}` : "Searching the web";
 	},
 	isEnabled() {
-		// Anthropic server-side web search only exists on the Messages wire
-		// format. OpenAI Chat Completions models cannot execute this tool.
-		try {
-			const models = [getMainLoopModel(), getSmallFastModel()];
-			return models.every(
-				model => resolveOpenCodeModel(model).api === "anthropic-messages",
-			);
-		} catch {
+		// Vapecode: when the backend does not support Anthropic server-side
+		// web search (e.g. OpenCode OpenAI Chat Completions), fall back to the
+		// local keyless search provider so this tool stays available.
+		if (process.env.VAPECODE_DISABLE_WEB_SEARCH === "1") {
 			return false;
 		}
+		try {
+			const models = [getMainLoopModel(), getSmallFastModel()];
+			if (
+				models.every(
+					model => resolveOpenCodeModel(model).api === "anthropic-messages",
+				)
+			) {
+				return true;
+			}
+		} catch {
+			// Fall through to local search.
+		}
+		return true;
 	},
 	get inputSchema(): InputSchema {
 		return inputSchema();
@@ -217,6 +228,32 @@ export const WebSearchTool = buildTool({
 	async call(input, context, _canUseTool, _parentMessage, onProgress) {
 		const startTime = performance.now();
 		const { query } = input;
+
+		// Vapecode: non-Anthropic OpenCode models cannot execute the hosted
+		// web_search tool, so use the local keyless search provider instead.
+		let useHostedSearch = false;
+		try {
+			const models = [getMainLoopModel(), getSmallFastModel()];
+			useHostedSearch = models.every(
+				model => resolveOpenCodeModel(model).api === "anthropic-messages",
+			);
+		} catch {
+			useHostedSearch = false;
+		}
+		if (!useHostedSearch) {
+			return {
+				data: await localWebSearch({
+					query,
+					allowed_domains: input.allowed_domains,
+					blocked_domains: input.blocked_domains,
+					abortSignal: context.abortController.signal,
+					onProgress: onProgress as any,
+				}),
+			};
+		}
+		// Unreachable when hosted search is unavailable; kept for the
+		// Anthropic-messages backend path below.
+
 		const userMessage = createUserMessage({
 			content: "Perform a web search for the query: " + query,
 		});
@@ -354,6 +391,13 @@ export const WebSearchTool = buildTool({
 				// Search result with links
 				if (result.content?.length > 0) {
 					formattedOutput += `Links: ${jsonStringify(result.content)}\n\n`;
+					const snippets = result.content
+						.filter((hit: any) => typeof hit.snippet === "string" && hit.snippet.trim())
+						.map((hit: any) => `- ${hit.title}: ${hit.snippet}`)
+						.join("\n");
+					if (snippets) {
+						formattedOutput += `Excerpts:\n${snippets}\n\n`;
+					}
 				} else {
 					formattedOutput += "No links found.\n\n";
 				}
