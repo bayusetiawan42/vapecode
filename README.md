@@ -16,6 +16,10 @@ OpenCode. Free models out of the box, for free.
 
 <img src="assets/preview.png" alt="Vapecode preview" width="100%" />
 
+<img src="assets/fucked%20agents.png" alt="10 subagents spawned at once in Vapecode" width="100%" />
+
+<p><em>10 subagents spawned at once in Vapecode</em></p>
+
 </div>
 
 ## Install
