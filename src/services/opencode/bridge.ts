@@ -6,7 +6,7 @@ import {
   type ResolvedOpenCodeModel,
 } from './config.js'
 import { OpenCodeAuthError, resolveOpenCodeCredential } from './auth.js'
-import { openHopFetch } from '../openhop/egress.js'
+import { getEgressRotationEpoch, openHopFetch, type OpenHopFetchInit } from '../openhop/egress.js'
 import { getSessionId } from '../../bootstrap/state.js'
 import { OPENCODE_USER_AGENT } from './constants.js'
 
@@ -23,7 +23,7 @@ type ToolCompat = {
 const OPENCODE_ID_CHARS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'
 let lastOpenCodeTimestamp = 0
 let openCodeIdCounter = 0
-let cachedOpenCodeSession: { source: string; id: string } | undefined
+let cachedOpenCodeSession: { source: string; epoch: number; id: string } | undefined
 
 function createOpenCodeSessionId(): string {
   const timestamp = Date.now()
@@ -49,10 +49,26 @@ function openCodeSessionId(): string {
   const override = process.env.VAPECODE_OPENCODE_SESSION_ID?.trim()
   if (override) return override
   const source = getSessionId()
-  if (cachedOpenCodeSession?.source !== source) {
-    cachedOpenCodeSession = { source, id: createOpenCodeSessionId() }
+  const epoch = getEgressRotationEpoch()
+  if (
+    cachedOpenCodeSession?.source !== source ||
+    cachedOpenCodeSession.epoch !== epoch
+  ) {
+    cachedOpenCodeSession = { source, epoch, id: createOpenCodeSessionId() }
   }
   return cachedOpenCodeSession.id
+}
+
+function openHopFetchFor(
+  resolved: ResolvedOpenCodeModel,
+  url: string,
+  init: OpenHopFetchInit,
+): Promise<Response> {
+  if (!resolved.free) return fetch(url, init)
+  return openHopFetch(url, {
+    ...init,
+    refreshHeaders: headers => setOpenCodeSessionHeaders(headers),
+  })
 }
 
 function setOpenCodeSessionHeaders(headers: Headers): void {
@@ -2943,7 +2959,14 @@ function mapErrorType(status: number, upstreamType?: unknown): string {
   return 'api_error'
 }
 
-function anthropicErrorResponse(status: number, message: string, type?: string): Response {
+function anthropicErrorResponse(
+  status: number,
+  message: string,
+  type?: string,
+  extraHeaders?: HeadersInit,
+): Response {
+  const headers = new Headers(extraHeaders)
+  headers.set('content-type', 'application/json')
   return new Response(
     JSON.stringify({
       type: 'error',
@@ -2954,7 +2977,7 @@ function anthropicErrorResponse(status: number, message: string, type?: string):
     }),
     {
       status,
-      headers: { 'content-type': 'application/json' },
+      headers,
     },
   )
 }
@@ -2974,7 +2997,12 @@ async function translateUpstreamError(response: Response): Promise<Response> {
     (text && text.trim().slice(0, 2000)) ||
     `Upstream request failed with HTTP ${response.status}`
   const type = mapErrorType(response.status, error?.type)
-  return anthropicErrorResponse(response.status, message, type)
+  const preserved = new Headers()
+  for (const name of ['x-should-retry', 'retry-after']) {
+    const value = response.headers.get(name)
+    if (value) preserved.set(name, value)
+  }
+  return anthropicErrorResponse(response.status, message, type, preserved)
 }
 
 function getHeader(headers: HeadersInit | undefined, name: string): string | undefined {
@@ -3085,7 +3113,6 @@ async function handleMessagesRequest(
   }
 
   if (resolved.api === 'anthropic-messages') {
-    const fetchImpl = resolved.free ? openHopFetch : fetch
     const headers = new Headers()
     headers.set('content-type', 'application/json')
     headers.set(
@@ -3105,7 +3132,7 @@ async function handleMessagesRequest(
       model: resolved.wireModelID,
     }
     try {
-      const upstream = await fetchImpl(resolved.baseURL, {
+      const upstream = await openHopFetchFor(resolved, resolved.baseURL, {
         method: 'POST',
         headers,
         body: JSON.stringify(upstreamBody),
@@ -3145,9 +3172,8 @@ async function postProtocolRequest(
   signal: AbortSignal | undefined,
 ): Promise<Response> {
   const headers = buildProtocolHeaders(undefined, resolved, token)
-  const fetchImpl = resolved.free ? openHopFetch : fetch
   try {
-    return await fetchImpl(resolved.baseURL, {
+    return await openHopFetchFor(resolved, resolved.baseURL, {
       method: 'POST',
       headers,
       body: JSON.stringify(payload),
@@ -3634,8 +3660,7 @@ async function handleOpenAIChatRequest(
   const { openaiBody, toolCompat } = buildOpenAIRequest(body, resolved)
   let upstream: Response
   try {
-    const fetchImpl = resolved.free ? openHopFetch : fetch
-    upstream = await fetchImpl(resolved.baseURL, {
+    upstream = await openHopFetchFor(resolved, resolved.baseURL, {
       method: 'POST',
       headers,
       body: JSON.stringify(openaiBody),

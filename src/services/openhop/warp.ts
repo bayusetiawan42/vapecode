@@ -258,7 +258,7 @@ async function waitForConnected(warpBin: string): Promise<boolean> {
   while (Date.now() < deadline) {
     const status = await readWarpStatus(warpBin)
     if (status.connected) return true
-    await sleep(1000)
+    await sleep(300)
   }
   return false
 }

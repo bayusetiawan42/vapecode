@@ -8,6 +8,7 @@ const DEFAULT_WARP_SOCKS = '127.0.0.1:40000'
 const DEFAULT_TOR_SOCKS = '127.0.0.1:9050'
 const WARP_RECHECK_MS = 30_000
 const DEFAULT_MAX_FREE_LIMIT_ROTATIONS = 6
+const DEFAULT_PROXY_WAIT_MS = 6_000
 const RECENT_EVENT_LIMIT = 12
 
 export type OpenHopEventKind = 'gateway' | 'proxy' | 'limit' | 'rotation' | 'error'
@@ -83,9 +84,10 @@ let gatewayPort = 0
 let gatewayStartPromise: Promise<number> | undefined
 let gatewayDispatcher: Dispatcher | undefined
 let dispatcherPromise: Promise<Dispatcher> | undefined
-let warpAvailable: boolean | undefined
-let warpCheckedAt = 0
-let warpCheckedAddress: string | undefined
+const proxyAvailability = new Map<string, { available: boolean; checkedAt: number }>()
+let proxyRoundRobin = 0
+let rotationEpoch = 0
+let activeFetches = 0
 let rotationPromise: Promise<boolean> | undefined
 let lastRotationError: string | undefined
 
@@ -104,10 +106,33 @@ function explicitRotationMode(): 'warp' | 'tor' | 'none' | undefined {
   return undefined
 }
 
+export function resolveEgressProxyAddresses(): string[] {
+  const explicit = explicitProxyAddress()
+  if (explicit) {
+    const list = explicit
+      .split(',')
+      .map(entry => entry.trim())
+      .filter(Boolean)
+    if (list.length > 0) return list
+  }
+  return [rotationMode() === 'tor' ? DEFAULT_TOR_SOCKS : DEFAULT_WARP_SOCKS]
+}
+
 export function resolveEgressProxyAddress(): string {
-  const explicitAddress = explicitProxyAddress()
-  if (explicitAddress) return explicitAddress
-  return rotationMode() === 'tor' ? DEFAULT_TOR_SOCKS : DEFAULT_WARP_SOCKS
+  return resolveEgressProxyAddresses()[0]
+}
+
+function selectedProxyAddress(): string {
+  const list = resolveEgressProxyAddresses()
+  return list[proxyRoundRobin % list.length]
+}
+
+function getProxyAvailable(): boolean | undefined {
+  return proxyAvailability.get(selectedProxyAddress())?.available
+}
+
+export function getEgressRotationEpoch(): number {
+  return rotationEpoch
 }
 
 function isOpenHopDisabled(): boolean {
@@ -349,30 +374,27 @@ async function connectViaSocks5(
 }
 
 async function warpIsAvailable(
-  proxyAddress: string = resolveEgressProxyAddress(),
+  proxyAddress: string = selectedProxyAddress(),
   signal?: AbortSignal,
 ): Promise<boolean> {
   throwIfAborted(signal)
   const now = Date.now()
-  if (
-    warpAvailable !== undefined &&
-    warpCheckedAddress === proxyAddress &&
-    now - warpCheckedAt < WARP_RECHECK_MS
-  ) {
-    return warpAvailable
+  const cached = proxyAvailability.get(proxyAddress)
+  if (cached && now - cached.checkedAt < WARP_RECHECK_MS) {
+    return cached.available
   }
   const address = parseHostPort(proxyAddress, 40000)
+  let available: boolean
   try {
     const socket = await connectDirect(address.host, address.port, signal)
     socket.destroy()
-    warpAvailable = true
+    available = true
   } catch (error) {
     if (signal?.aborted) throw error
-    warpAvailable = false
+    available = false
   }
-  warpCheckedAt = now
-  warpCheckedAddress = proxyAddress
-  return warpAvailable
+  proxyAvailability.set(proxyAddress, { available, checkedAt: now })
+  return available
 }
 
 async function connectEgress(
@@ -381,7 +403,7 @@ async function connectEgress(
   signal?: AbortSignal,
 ): Promise<net.Socket> {
   throwIfAborted(signal)
-  const proxyAddress = resolveEgressProxyAddress()
+  const proxyAddress = selectedProxyAddress()
   if (!isOpenHopDisabled() && (await warpIsAvailable(proxyAddress, signal))) {
     try {
       const socket = await connectViaSocks5(proxyAddress, host, port, signal)
@@ -390,9 +412,7 @@ async function connectEgress(
     } catch (error) {
       if (signal?.aborted) throw error
       // WARP/Tor can be installed but disconnected; direct egress keeps the CLI usable.
-      warpAvailable = false
-      warpCheckedAt = Date.now()
-      warpCheckedAddress = proxyAddress
+      proxyAvailability.set(proxyAddress, { available: false, checkedAt: Date.now() })
       hopStats.proxyFailures += 1
       recordEvent('proxy', `Proxy ${proxyAddress} unreachable — using direct egress`)
     }
@@ -617,18 +637,23 @@ async function getOpenHopDispatcher(): Promise<Dispatcher> {
   return await dispatcherPromise
 }
 
+function proxyWaitMs(): number {
+  const raw = Number(process.env.VAPECODE_OPENHOP_PROXY_WAIT_MS)
+  return Number.isFinite(raw) && raw >= 0 ? raw : DEFAULT_PROXY_WAIT_MS
+}
+
 async function waitForEgressProxy(
-  proxyAddress: string = resolveEgressProxyAddress(),
+  proxyAddress: string = selectedProxyAddress(),
 ): Promise<boolean> {
   const address = parseHostPort(proxyAddress, 40000)
-  const deadline = Date.now() + 12_000
+  const deadline = Date.now() + proxyWaitMs()
   while (Date.now() < deadline) {
     try {
       const socket = await connectDirect(address.host, address.port)
       socket.destroy()
       return true
     } catch {
-      await new Promise(resolve => setTimeout(resolve, 500))
+      await new Promise(resolve => setTimeout(resolve, 250))
     }
   }
   return false
@@ -665,16 +690,16 @@ async function rotateForFreeLimit(): Promise<boolean> {
         const previous = gatewayDispatcher
         gatewayDispatcher = undefined
         if (previous) {
-          try {
-            await previous.destroy()
-          } catch {
+          // Close without awaiting so in-flight streams on the old dispatcher
+          // can finish draining instead of being torn down mid-response.
+          void previous.close().catch(() => {
             // Already closed.
-          }
+          })
         }
-        warpAvailable = undefined
-        warpCheckedAt = 0
-        warpCheckedAddress = undefined
-        const proxyAddress = resolveEgressProxyAddress()
+        proxyAvailability.clear()
+        const proxyList = resolveEgressProxyAddresses()
+        proxyRoundRobin = proxyList.length > 1 ? (proxyRoundRobin + 1) % proxyList.length : 0
+        const proxyAddress = selectedProxyAddress()
         const ready = await waitForEgressProxy(proxyAddress)
         if (!ready) {
           lastRotationError = `egress proxy (${proxyAddress}) is not accepting connections`
@@ -682,9 +707,8 @@ async function rotateForFreeLimit(): Promise<boolean> {
           recordEvent('error', `Rotation failed: ${lastRotationError}`)
           return false
         }
-        warpAvailable = true
-        warpCheckedAt = Date.now()
-        warpCheckedAddress = proxyAddress
+        proxyAvailability.set(proxyAddress, { available: true, checkedAt: Date.now() })
+        rotationEpoch += 1
         lastRotationError = undefined
         hopStats.rotationsSucceeded += 1
         hopStats.lastRotationAt = Date.now()
@@ -703,10 +727,14 @@ async function rotateForFreeLimit(): Promise<boolean> {
   return await rotationPromise
 }
 
-function isFreeLimitResponse(status: number, text: string): boolean {
-  if (status !== 429 && status !== 402) return false
+function isFreeLimitResponse(
+  status: number,
+  text: string,
+  headers?: Headers,
+): boolean {
+  if (status !== 429 && status !== 402 && status !== 403) return false
   const lower = text.toLowerCase()
-  return (
+  const matched =
     lower.includes('free-limit') ||
     lower.includes('freeusagelimiterror') ||
     lower.includes('free usage limit') ||
@@ -718,7 +746,11 @@ function isFreeLimitResponse(status: number, text: string): boolean {
     lower.includes('quotaexceeded') ||
     lower.includes('quota exceeded') ||
     lower.includes('usage limit reached')
-  )
+  if (matched) return true
+  // A plain 429 with no Retry-After is the free-tier limit rather than a
+  // transient per-minute throttle (which carries Retry-After).
+  if (status === 429 && !headers?.get('retry-after')) return true
+  return false
 }
 
 function maxFreeLimitRotations(): number {
@@ -808,15 +840,98 @@ function normalizeFetchInput(
   return { input: input.url, init: merged }
 }
 
+export interface OpenHopFetchInit extends RequestInit {
+  /** Invoked after a successful egress rotation so callers can refresh
+   * identity headers (e.g. OpenCode session IDs) on the retried request. */
+  refreshHeaders?: (headers: Headers) => void
+}
+
+function proactiveRotationMs(): number {
+  const raw = Number(process.env.VAPECODE_OPENHOP_PROACTIVE_MS)
+  return Number.isFinite(raw) && raw > 0 ? raw : 0
+}
+
+function maybeProactiveRotate(): Promise<boolean> | undefined {
+  const interval = proactiveRotationMs()
+  if (interval <= 0 || activeFetches > 0) return undefined
+  if (rotationMode() === 'none') return undefined
+  if (rotationMode() === 'warp' && !findWarpCli()) return undefined
+  const last = hopStats.lastRotationAt
+  if (last !== undefined && Date.now() - last < interval) return undefined
+  return rotateForFreeLimit()
+}
+
+function trackActiveResponse(response: Response): Response {
+  const contentType = response.headers.get('content-type') ?? ''
+  if (!contentType.includes('text/event-stream')) {
+    return response
+  }
+  activeFetches += 1
+  let released = false
+  const release = () => {
+    if (released) return
+    released = true
+    activeFetches = Math.max(0, activeFetches - 1)
+  }
+  if (!response.body) {
+    release()
+    return response
+  }
+  const reader = response.body.getReader()
+  const tracked = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const { done, value } = await reader.read()
+        if (done) {
+          release()
+          controller.close()
+          return
+        }
+        controller.enqueue(value)
+      } catch (error) {
+        release()
+        controller.error(error)
+      }
+    },
+    async cancel(reason) {
+      release()
+      await reader.cancel(reason).catch(() => undefined)
+    },
+  })
+  return new Response(tracked, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: response.headers,
+  })
+}
+
+function applyRefreshedHeaders(
+  init: RequestInit | undefined,
+  refresh: ((headers: Headers) => void) | undefined,
+): RequestInit | undefined {
+  if (!refresh || !init) return init
+  const headers = new Headers(init.headers)
+  refresh(headers)
+  return { ...init, headers }
+}
+
 export async function openHopFetch(
   input: string | URL | Request,
-  init?: RequestInit,
+  init?: OpenHopFetchInit,
 ): Promise<Response> {
-  if (isOpenHopDisabled()) return fetch(input, init)
+  if (isOpenHopDisabled()) {
+    const { refreshHeaders: _ignored, ...rest } = init ?? {}
+    return fetch(input, rest)
+  }
   const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined)
+  const refreshHeaders = init?.refreshHeaders
   throwIfAborted(signal)
   const prepared = normalizeFetchInput(input, init)
   const maxRotations = maxFreeLimitRotations()
+  const proactive = maybeProactiveRotate()
+  if (proactive) {
+    await raceWithAbort(proactive, signal).catch(() => false)
+  }
   for (let rotations = 0; ; rotations++) {
     throwIfAborted(signal)
     hopStats.fetchRequests += 1
@@ -828,23 +943,36 @@ export async function openHopFetch(
       dispatcher,
     })) as unknown as Response
     if (
-      rotations >= maxRotations ||
-      (response.status !== 429 && response.status !== 402)
+      response.status !== 429 &&
+      response.status !== 402 &&
+      response.status !== 403
     ) {
-      return response
+      return trackActiveResponse(response)
     }
     const text = await raceWithAbort(response.text(), signal)
     const headers = new Headers(response.headers)
-    if (!isFreeLimitResponse(response.status, text)) {
-      return new Response(text, {
-        status: response.status,
-        statusText: response.statusText,
-        headers,
-      })
+    if (!isFreeLimitResponse(response.status, text, headers)) {
+      return trackActiveResponse(
+        new Response(text, {
+          status: response.status,
+          statusText: response.statusText,
+          headers,
+        }),
+      )
     }
     hopStats.freeLimitHits += 1
     hopStats.lastLimitAt = Date.now()
     recordEvent('limit', `Free usage limit hit (HTTP ${response.status})`)
+    if (rotations >= maxRotations) {
+      headers.set('x-should-retry', 'false')
+      return trackActiveResponse(
+        new Response(text, {
+          status: response.status,
+          statusText: response.statusText,
+          headers,
+        }),
+      )
+    }
     if (!isReplayableInput(input, init)) {
       throw new TypeError('OpenHop cannot retry a request with a non-replayable body')
     }
@@ -852,12 +980,16 @@ export async function openHopFetch(
     const rotated = await raceWithAbort(rotateForFreeLimit(), signal)
     if (rotated) hopStats.retries += 1
     if (!rotated) {
-      return new Response(text, {
-        status: response.status,
-        statusText: response.statusText,
-        headers,
-      })
+      headers.set('x-should-retry', 'false')
+      return trackActiveResponse(
+        new Response(text, {
+          status: response.status,
+          statusText: response.statusText,
+          headers,
+        }),
+      )
     }
+    prepared.init = applyRefreshedHeaders(prepared.init, refreshHeaders)
     throwIfAborted(signal)
   }
 }
@@ -873,7 +1005,7 @@ export function getOpenHopStatus(): {
     enabled: !isOpenHopDisabled(),
     gatewayUrl: gatewayPort ? `http://127.0.0.1:${gatewayPort}` : undefined,
     warpConfigured: Boolean(resolveEgressProxyAddress()),
-    warpAvailable,
+    warpAvailable: getProxyAvailable(),
     lastRotationError,
   }
 }
@@ -887,7 +1019,7 @@ export function getOpenHopStats(): OpenHopStats {
     startedAt: gatewayStartedAt ?? moduleStartedAt,
     rotationMode: mode,
     proxyAddress: isOpenHopDisabled() ? undefined : resolveEgressProxyAddress(),
-    proxyAvailable: warpAvailable,
+    proxyAvailable: getProxyAvailable(),
     warpCliFound: Boolean(findWarpCli()),
     torControlAddress: torControlAddress(),
     fetchRequests: hopStats.fetchRequests,

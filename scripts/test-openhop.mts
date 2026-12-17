@@ -55,6 +55,7 @@ if (process.platform === 'win32') {
 let freeLimitHits = 0
 let torFreeLimitHits = 0
 let directReplayHits = 0
+let plain429Hits = 0
 let torControlCommands = ''
 
 function readBody(req: any): Promise<string> {
@@ -67,7 +68,12 @@ function readBody(req: any): Promise<string> {
 
 let ipv6UpstreamServer: ReturnType<typeof createHttpServer> | undefined
 
-const upstreamRequests: Array<{ url: string; authorization?: string; body: any }> = []
+const upstreamRequests: Array<{
+  url: string
+  authorization?: string
+  sessionId?: string
+  body: any
+}> = []
 
 const upstreamServer = createHttpServer(async (req, res) => {
   const raw = await readBody(req)
@@ -80,9 +86,24 @@ const upstreamServer = createHttpServer(async (req, res) => {
   upstreamRequests.push({
     url: req.url ?? '',
     authorization: req.headers.authorization as string | undefined,
+    sessionId: req.headers['x-opencode-session-id'] as string | undefined,
     body,
   })
   const bodyText = JSON.stringify(body)
+  if (bodyText.includes('plain 429') && plain429Hits === 0) {
+    plain429Hits += 1
+    res.writeHead(429, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({ error: { message: 'Too Many Requests' } }))
+    return
+  }
+  if (bodyText.includes('throttle with retry-after')) {
+    res.writeHead(429, {
+      'content-type': 'application/json',
+      'retry-after': '30',
+    })
+    res.end(JSON.stringify({ error: { message: 'Too Many Requests' } }))
+    return
+  }
   if (
     bodyText.includes('always limit') ||
     bodyText.includes('non-replayable')
@@ -809,6 +830,90 @@ process.env.OPENCODE_DATA_DIR = join(tempRoot, 'data')
   } finally {
     socksReplyDelayMs = 0
   }
+
+  // 16b. A plain 429 without Retry-After rotates; one with Retry-After does not.
+  process.env.VAPECODE_OPENHOP_ROTATION = 'warp'
+  const warpLogBeforePlain = readFileSync(fakeWarpLog, 'utf8').split('\n').filter(Boolean).length
+  response = await egress.openHopFetch(directUrl, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ message: 'plain 429' }),
+  })
+  assert.equal(response.status, 200)
+  assert.equal(plain429Hits, 1)
+  const warpLogAfterPlain = readFileSync(fakeWarpLog, 'utf8').split('\n').filter(Boolean).length
+  assert(warpLogAfterPlain > warpLogBeforePlain)
+  const warpLogBeforeThrottle = warpLogAfterPlain
+  response = await egress.openHopFetch(directUrl, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ message: 'throttle with retry-after' }),
+  })
+  assert.equal(response.status, 429)
+  assert.equal(response.headers.get('retry-after'), '30')
+  const warpLogAfterThrottle = readFileSync(fakeWarpLog, 'utf8').split('\n').filter(Boolean).length
+  assert.equal(warpLogAfterThrottle, warpLogBeforeThrottle)
+  console.log('PASS plain 429 rotates while Retry-After 429 is passed through')
+
+  // 16c. Exhausted rotations return 429 with x-should-retry:false.
+  process.env.VAPECODE_OPENHOP_MAX_ROTATIONS = '0'
+  response = await egress.openHopFetch(directUrl, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ message: 'always limit' }),
+  })
+  assert.equal(response.status, 429)
+  assert.equal(response.headers.get('x-should-retry'), 'false')
+  process.env.VAPECODE_OPENHOP_MAX_ROTATIONS = '2'
+  console.log('PASS exhausted rotation sets x-should-retry:false')
+
+  // 16d. Rotation advances the egress epoch and refreshes identity headers on retry.
+  const epochBefore = egress.getEgressRotationEpoch()
+  let refreshCalls = 0
+  directReplayHits = 0
+  response = await egress.openHopFetch(directUrl, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ message: 'direct replay' }),
+    refreshHeaders: headers => {
+      refreshCalls += 1
+      headers.set('x-opencode-session-id', 'ses_refreshed')
+    },
+  })
+  assert.equal(response.status, 200)
+  assert(refreshCalls >= 1)
+  assert(egress.getEgressRotationEpoch() > epochBefore)
+  assert.equal(upstreamRequests[upstreamRequests.length - 1].sessionId, 'ses_refreshed')
+  console.log('PASS rotation advances egress epoch and refreshes headers on retry')
+
+  // 16e. Proactive rotation is opt-in and respects active streams.
+  process.env.VAPECODE_OPENHOP_PROACTIVE_MS = '1'
+  const warpLogBeforeProactive = readFileSync(fakeWarpLog, 'utf8').split('\n').filter(Boolean).length
+  await new Promise(resolve => setTimeout(resolve, 5))
+  response = await egress.openHopFetch(directUrl, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ message: 'proactive check' }),
+  })
+  assert.equal(response.status, 200)
+  await response.text()
+  const warpLogAfterProactive = readFileSync(fakeWarpLog, 'utf8').split('\n').filter(Boolean).length
+  assert(warpLogAfterProactive > warpLogBeforeProactive)
+  delete process.env.VAPECODE_OPENHOP_PROACTIVE_MS
+  console.log('PASS proactive rotation triggers before a request when configured')
+
+  // 16f. Multi-egress proxy list parsing and round-robin selection.
+  const savedSocksMulti = process.env.VAPECODE_OPENHOP_SOCKS
+  try {
+    process.env.VAPECODE_OPENHOP_SOCKS = `127.0.0.1:${socksPort}, 127.0.0.1:${socksPort + 1}`
+    const list = egress.resolveEgressProxyAddresses()
+    assert.equal(list.length, 2)
+    assert.equal(egress.resolveEgressProxyAddress(), list[0])
+  } finally {
+    if (savedSocksMulti === undefined) delete process.env.VAPECODE_OPENHOP_SOCKS
+    else process.env.VAPECODE_OPENHOP_SOCKS = savedSocksMulti
+  }
+  console.log('PASS multi-egress proxy list parsing')
 
   // 16. WARP command timeout kills the whole process tree and resolves with bounded wait.
   const warpModule = await import('../src/services/openhop/warp.ts')

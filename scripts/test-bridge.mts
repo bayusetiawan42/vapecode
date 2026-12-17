@@ -492,6 +492,31 @@ try {
   assert.match(error.error.message, /Free usage limit reached/)
   console.log('PASS upstream error translation')
 
+  // 5b. Upstream x-should-retry and retry-after headers survive translation.
+  respondWith = (_req, res) => {
+    res.writeHead(429, {
+      'content-type': 'application/json',
+      'x-should-retry': 'false',
+      'retry-after': '12',
+    })
+    res.end(
+      JSON.stringify({
+        type: 'error',
+        error: { type: 'FreeUsageLimitError', message: 'Free usage limit reached.' },
+      }),
+    )
+  }
+  res = await call({
+    model: 'opencode/deepseek-v4.1-flash-free',
+    max_tokens: 16,
+    messages: [{ role: 'user', content: 'hi' }],
+    stream: true,
+  })
+  assert.equal(res.status, 429)
+  assert.equal(res.headers.get('x-should-retry'), 'false')
+  assert.equal(res.headers.get('retry-after'), '12')
+  console.log('PASS upstream retry headers preserved on translated error')
+
   // 6. Inference root env URLs strip API variant suffixes before appending.
   const originalBaseUrl = `http://127.0.0.1:${port}/inference`
   respondWith = (_req, res) => {

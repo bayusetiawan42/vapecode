@@ -268,7 +268,8 @@ export async function* withRetry<T>(
         wasFastModeActive &&
         !isPersistentRetryEnabled() &&
         error instanceof APIError &&
-        (error.status === 429 || is529Error(error))
+        (error.status === 429 || is529Error(error)) &&
+        error.headers?.get('x-should-retry') !== 'false'
       ) {
         // If the 429 is specifically because extra usage (overage) is not
         // available, permanently disable fast mode with a specific message.
@@ -696,6 +697,15 @@ function handleGcpCredentialError(error: unknown): boolean {
 function shouldRetry(error: APIError): boolean {
   // Never retry mock errors - they're from /mock-limits command for testing
   if (isMockRateLimitError(error)) {
+    return false
+  }
+
+  // A server that says "don't retry" (e.g. the OpenCode bridge after OpenHop
+  // exhausted its egress rotations) must be honored even in persistent mode.
+  if (
+    error.headers?.get('x-should-retry') === 'false' &&
+    !(error.status !== undefined && error.status >= 500)
+  ) {
     return false
   }
 
