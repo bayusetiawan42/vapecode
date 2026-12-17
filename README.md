@@ -13,6 +13,7 @@ Free models out of the box. No Anthropic account, no API key, no sign-in, no bil
 [![Node.js](https://img.shields.io/badge/Node.js-22.5%2B-339933?logo=node.js&logoColor=white)](https://nodejs.org)
 [![Platform](https://img.shields.io/badge/OS-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey)](#quick-install)
 [![Price](https://img.shields.io/badge/price-%240%20to%20start-6E56CF)](#free-vs-paid-models)
+[![License](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 [Install](#quick-install) · [Why Vapecode](#why-vapecode) · [Usage](#usage) · [Models](#free-vs-paid-models) · [FAQ](#faq) · [Build](#build-from-source)
 
