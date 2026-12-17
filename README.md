@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="preview.png" alt="Vapecode preview" width="100%" />
+<img src="assets/preview.png" alt="Vapecode preview" width="100%" />
 
 # Vapecode
 
