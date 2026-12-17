@@ -3,7 +3,17 @@
 // Mirrors install.sh / install.ps1 in TypeScript so `vapecode install` and
 // `vapecode update` work identically without shell scripts.
 import { execFile } from 'node:child_process';
-import { appendFile, chmod, copyFile, mkdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import {
+  appendFile,
+  chmod,
+  copyFile,
+  mkdir,
+  readFile,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import { Readable } from 'node:stream';
@@ -28,6 +38,9 @@ export interface VapecodeInstallResult {
 
 export interface VapecodeInstallOptions {
   force?: boolean;
+  // Version of the currently running build. When provided and the installed
+  // copy is already at least this version, `install` short-circuits.
+  currentVersion?: string;
   log?: (message: string) => void;
 }
 
@@ -68,6 +81,27 @@ function isNodeVersionSupported(): boolean {
   return major > 22 || (major === 22 && minor >= 5);
 }
 
+function parseVersion(value: string | undefined): number[] | undefined {
+  const match = value?.match(/(\d+)\.(\d+)\.(\d+)/);
+  return match ? [Number(match[1]), Number(match[2]), Number(match[3])] : undefined;
+}
+
+// True when `candidate` is strictly newer than `baseline`; undefined when
+// either version can't be parsed (caller then treats it as "update needed").
+function isNewerVersion(candidate: string | undefined, baseline: string | undefined): boolean | undefined {
+  const a = parseVersion(candidate);
+  const b = parseVersion(baseline);
+  if (!a || !b) return undefined;
+  for (let i = 0; i < 3; i++) {
+    if (a[i] !== b[i]) return a[i] > b[i];
+  }
+  return false;
+}
+
+async function pathExists(p: string): Promise<boolean> {
+  return !!(await stat(p).catch(() => undefined));
+}
+
 async function downloadFile(url: string, dest: string): Promise<boolean> {
   try {
     const response = await fetch(url, {
@@ -75,6 +109,7 @@ async function downloadFile(url: string, dest: string): Promise<boolean> {
       signal: AbortSignal.timeout(10 * 60 * 1000),
     });
     if (!response.ok || !response.body) {
+      await rm(dest, { force: true }).catch(() => {});
       return false;
     }
     await pipeline(
@@ -86,6 +121,28 @@ async function downloadFile(url: string, dest: string): Promise<boolean> {
     await rm(dest, { force: true }).catch(() => {});
     return false;
   }
+}
+
+// Replace `dest` with `src`, working around the Windows lock on a running
+// executable: a live process holds the file, but it may be renamed. Try a
+// direct overwrite first, then swap via a `.old` name we delete on next run.
+async function replaceFile(src: string, dest: string): Promise<void> {
+  try {
+    await rename(src, dest);
+    return;
+  } catch {
+    // EEXIST/EPERM/EBUSY on Windows; fall through to the swap dance.
+  }
+  const old = `${dest}.old`;
+  await rm(old, { force: true }).catch(() => {});
+  try {
+    await rename(dest, old);
+    await rename(src, dest);
+  } catch (error) {
+    await rm(src, { force: true }).catch(() => {});
+    throw error;
+  }
+  await rm(old, { force: true }).catch(() => {});
 }
 
 async function runVersion(command: string, args: string[]): Promise<string | undefined> {
@@ -107,30 +164,22 @@ async function writeLaunchers(
   useNode: boolean,
   isWindows: boolean,
 ): Promise<string> {
-  const launcher = join(binDir, isWindows ? 'vapecode.cmd' : 'vapecode');
-  if (useNode) {
-    const sh = `#!/bin/sh\nexec node "${targetPath}" "$@"\n`;
-    const cmd = `@echo off\r\nnode "${targetPath}" %*\r\n`;
-    if (isWindows) {
-      await writeFile(launcher, cmd, 'ascii');
-      await writeFile(join(binDir, 'vapecode'), sh, 'utf8');
-      await chmod(join(binDir, 'vapecode'), 0o755).catch(() => {});
-    } else {
-      await writeFile(launcher, sh, 'utf8');
-      await chmod(launcher, 0o755).catch(() => {});
-    }
-  } else {
-    const sh = `#!/bin/sh\nexec "${targetPath}" "$@"\n`;
-    const cmd = `@echo off\r\n"${targetPath}" %*\r\n`;
-    if (isWindows) {
-      await writeFile(launcher, cmd, 'ascii');
-      await writeFile(join(binDir, 'vapecode'), sh, 'utf8');
-      await chmod(join(binDir, 'vapecode'), 0o755).catch(() => {});
-    } else {
-      await writeFile(launcher, sh, 'utf8');
-      await chmod(launcher, 0o755).catch(() => {});
-    }
+  const target = useNode ? `node "${targetPath}"` : `"${targetPath}"`;
+  // POSIX shell launchers can't use Windows backslash paths; use C:/... form.
+  const shTarget = isWindows ? target.replace(/\\/g, '/') : target;
+  const shLine = `#!/bin/sh\nexec ${shTarget} "$@"\n`;
+  if (!isWindows) {
+    const launcher = join(binDir, 'vapecode');
+    await writeFile(launcher, shLine, 'utf8');
+    await chmod(launcher, 0o755).catch(() => {});
+    return launcher;
   }
+  const launcher = join(binDir, 'vapecode.cmd');
+  const cmd = `@echo off\r\n${target} %*\r\n`;
+  await writeFile(launcher, cmd, 'utf8');
+  const shLauncher = join(binDir, 'vapecode');
+  await writeFile(shLauncher, shLine, 'utf8');
+  await chmod(shLauncher, 0o755).catch(() => {});
   return launcher;
 }
 
@@ -198,7 +247,7 @@ async function ensurePath(binDir: string, messages: string[]): Promise<void> {
     } catch {
       existing = '';
     }
-    if (!existing.includes(binDir)) {
+    if (!existing.split(/\r?\n/).some(line => line.includes(binDir))) {
       const prefix = existing.length > 0 && !existing.endsWith('\n') ? '\n' : '';
       await appendFile(configFile, `${prefix}${line}\n`, 'utf8');
       messages.push(`Added ${binDir} to PATH in ${configFile} (restart your shell to pick it up).`);
@@ -219,10 +268,17 @@ export async function installVapecode(
   const isWindows = process.platform === 'win32';
   const messages: string[] = [];
   const releaseUrl = getReleaseUrl();
+  const force = options.force ?? false;
 
   log(`Installing Vapecode into ${installDir} ...`);
   await mkdir(installDir, { recursive: true });
   await mkdir(binDir, { recursive: true });
+
+  // Clean up leftovers from an interrupted Windows self-update swap.
+  await rm(join(installDir, 'vapecode.exe.old'), { force: true }).catch(() => {});
+  await rm(join(installDir, 'vapecode.old'), { force: true }).catch(() => {});
+  await rm(join(installDir, 'vapecode-new.exe'), { force: true }).catch(() => {});
+  await rm(join(installDir, 'vapecode-new.mjs'), { force: true }).catch(() => {});
 
   // 1) Native binary for this OS/arch
   const target = getPlatformTarget();
@@ -230,23 +286,47 @@ export async function installVapecode(
     const ext = target.os === 'windows' ? '.exe' : '';
     const assetName = `vapecode-${target.os}-${target.arch}${ext}`;
     const nativeDest = join(installDir, `vapecode${ext}`);
+    // Stage next to the destination so the final move stays on one volume,
+    // then swap in so a running binary (Windows) can be replaced. Keep the
+    // real extension so the staged file can still be executed for the probe.
+    const staged = join(installDir, `vapecode-new${ext}`);
     let nativeOk = false;
 
     const localNative = process.env.VAPECODE_NATIVE_BIN;
     if (localNative && (await stat(localNative).catch(() => undefined))) {
-      await copyFile(localNative, nativeDest);
+      await copyFile(localNative, staged);
       nativeOk = true;
     } else {
       log(`Downloading ${assetName} ...`);
-      nativeOk = await downloadFile(`${releaseUrl}/${assetName}`, nativeDest);
+      nativeOk = await downloadFile(`${releaseUrl}/${assetName}`, staged);
     }
 
     if (nativeOk) {
       if (!isWindows) {
-        await chmod(nativeDest, 0o755).catch(() => {});
+        await chmod(staged, 0o755).catch(() => {});
       }
-      const version = await runVersion(nativeDest, ['--version']);
+      const version = await runVersion(staged, ['--version']);
       if (version) {
+        if (
+          !force &&
+          options.currentVersion &&
+          isNewerVersion(version, options.currentVersion) === false &&
+          (await pathExists(nativeDest)) &&
+          (await pathExists(join(binDir, isWindows ? 'vapecode.cmd' : 'vapecode')))
+        ) {
+          await rm(staged, { force: true }).catch(() => {});
+          const launcher = await writeLaunchers(binDir, nativeDest, false, isWindows);
+          await ensurePath(binDir, messages);
+          return {
+            ok: true,
+            version: options.currentVersion,
+            method: 'native',
+            installDir,
+            launcher,
+            messages,
+          };
+        }
+        await replaceFile(staged, nativeDest);
         const launcher = await writeLaunchers(binDir, nativeDest, false, isWindows);
         await ensurePath(binDir, messages);
         return {
@@ -258,7 +338,7 @@ export async function installVapecode(
           messages,
         };
       }
-      await rm(nativeDest, { force: true }).catch(() => {});
+      await rm(staged, { force: true }).catch(() => {});
       log('Native binary unavailable or failed to run; falling back to Node.js bundle.');
     }
   }
@@ -276,14 +356,15 @@ export async function installVapecode(
   }
 
   const bundleDest = join(installDir, 'vapecode.mjs');
+  const stagedBundle = join(installDir, 'vapecode-new.mjs');
   let bundleOk = false;
   const localBundle = process.env.VAPECODE_BUNDLE;
   if (localBundle && (await stat(localBundle).catch(() => undefined))) {
-    await copyFile(localBundle, bundleDest);
+    await copyFile(localBundle, stagedBundle);
     bundleOk = true;
   } else {
     log('Downloading vapecode.mjs ...');
-    bundleOk = await downloadFile(`${releaseUrl}/vapecode.mjs`, bundleDest);
+    bundleOk = await downloadFile(`${releaseUrl}/vapecode.mjs`, stagedBundle);
   }
 
   if (!bundleOk) {
@@ -297,11 +378,11 @@ export async function installVapecode(
     };
   }
 
-  const version = await runVersion(process.execPath, [bundleDest, '--version']);
+  const version = await runVersion(process.execPath, [stagedBundle, '--version']);
   if (!version) {
     const message = 'Downloaded bundle failed to run. Check your network and try again.';
     log(message);
-    await rm(bundleDest, { force: true }).catch(() => {});
+    await rm(stagedBundle, { force: true }).catch(() => {});
     return {
       ok: false,
       installDir,
@@ -310,6 +391,26 @@ export async function installVapecode(
     };
   }
 
+  if (
+    !force &&
+    options.currentVersion &&
+    isNewerVersion(version, options.currentVersion) === false &&
+    (await pathExists(bundleDest)) &&
+    (await pathExists(join(binDir, isWindows ? 'vapecode.cmd' : 'vapecode')))
+  ) {
+    await rm(stagedBundle, { force: true }).catch(() => {});
+    await ensurePath(binDir, messages);
+    return {
+      ok: true,
+      version: options.currentVersion,
+      method: 'bundle',
+      installDir,
+      launcher: join(binDir, isWindows ? 'vapecode.cmd' : 'vapecode'),
+      messages,
+    };
+  }
+
+  await replaceFile(stagedBundle, bundleDest);
   const launcher = await writeLaunchers(binDir, bundleDest, true, isWindows);
   await ensurePath(binDir, messages);
   return {

@@ -1,5 +1,6 @@
 // Handler for `vapecode install [target]` and `vapecode update`.
 import { installVapecode } from '../../services/release/install.js';
+import { writeToStdout } from '../../utils/process.js';
 
 export async function vapecodeInstallHandler(
   target: string | undefined,
@@ -14,6 +15,7 @@ export async function vapecodeInstallHandler(
 
   const result = await installVapecode({
     force: options.force,
+    currentVersion: MACRO.VERSION,
     log: message => writeToStdout(`${message}\n`),
   });
 
@@ -31,8 +33,4 @@ export async function vapecodeInstallHandler(
   writeToStdout(`Launcher:  ${result.launcher}\n`);
   writeToStdout('Run: vapecode\n');
   process.exit(0);
-}
-
-function writeToStdout(text: string): void {
-  process.stdout.write(text);
 }

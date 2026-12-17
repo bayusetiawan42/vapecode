@@ -8,6 +8,7 @@ export async function update() {
 
   const result = await installVapecode({
     force: true,
+    currentVersion: current,
     log: message => writeToStdout(`${message}\n`),
   });
 
