@@ -1,0 +1,13 @@
+import type { Command } from '../../commands.js'
+
+const yolo = {
+  type: 'local',
+  name: 'yolo',
+  description:
+    'Toggle YOLO mode: auto-approve every permission prompt (edits, commands, tools)',
+  argumentHint: '[on|off]',
+  supportsNonInteractive: false,
+  load: () => import('./yolo.js'),
+} satisfies Command
+
+export default yolo

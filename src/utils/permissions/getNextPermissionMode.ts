@@ -5,8 +5,16 @@ import type { PermissionMode } from './PermissionMode.js'
 import {
   getAutoModeUnavailableReason,
   isAutoModeGateEnabled,
+  isBypassPermissionsModeDisabled,
   transitionPermissionMode,
 } from './permissionSetup.js'
+
+// Vapecode: YOLO (bypassPermissions) is offered in the Shift+Tab cycle even
+// when the session was not launched with --dangerously-skip-permissions.
+// The organization/settings killswitch still wins.
+function canCycleToYolo(_ctx: ToolPermissionContext): boolean {
+  return !isBypassPermissionsModeDisabled()
+}
 
 // Checks both the cached isAutoModeAvailable (set at startup by
 // verifyAutoModeGateAccess) and the live isAutoModeGateEnabled() — these can
@@ -53,7 +61,7 @@ export function getNextPermissionMode(
       return 'plan'
 
     case 'plan':
-      if (toolPermissionContext.isBypassPermissionsModeAvailable) {
+      if (canCycleToYolo(toolPermissionContext)) {
         return 'bypassPermissions'
       }
       if (canCycleToAuto(toolPermissionContext)) {
@@ -90,12 +98,19 @@ export function cyclePermissionMode(
   teamContext?: { leadAgentId: string },
 ): { nextMode: PermissionMode; context: ToolPermissionContext } {
   const nextMode = getNextPermissionMode(toolPermissionContext, teamContext)
-  return {
+  let context = transitionPermissionMode(
+    toolPermissionContext.mode,
     nextMode,
-    context: transitionPermissionMode(
-      toolPermissionContext.mode,
-      nextMode,
-      toolPermissionContext,
-    ),
+    toolPermissionContext,
+  )
+  // Vapecode: cycling into YOLO must mark bypass as available so the
+  // killswitch / settings checks and the plan-mode bypass path behave the
+  // same as when launched with --dangerously-skip-permissions.
+  if (
+    nextMode === 'bypassPermissions' &&
+    !context.isBypassPermissionsModeAvailable
+  ) {
+    context = { ...context, isBypassPermissionsModeAvailable: true }
   }
+  return { nextMode, context }
 }
