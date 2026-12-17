@@ -1,10 +1,13 @@
-// Dynamic model/provider catalog synced from models.dev (the same source
-// OpenCode's provider catalog is generated from).
+// Dynamic model/provider catalog. Primary source is OpenCode's own bundled
+// provider catalogs (anomalyco/opencode `packages/ai/src/providers/catalog`),
+// which carry richer capability data (notably reasoning effort levels).
+// models.dev remains a fallback/merge source for providers OpenCode does not
+// bundle (google, deepseek, openrouter, custom providers, ...).
 import { createHash } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { resolveProviderDefinition, type ProviderLanguageApi } from './registry.js'
 
 export type OpenCodeCatalogApi =
@@ -14,6 +17,11 @@ export type OpenCodeCatalogApi =
   | 'generate-content'
   | 'interactions'
   | 'mistral-chat'
+
+export interface OpenCodeCatalogReasoningDefault {
+  type: 'toggle' | 'effort' | 'budget'
+  value: boolean | string | number
+}
 
 export interface OpenCodeCatalogModel {
   id: string
@@ -27,6 +35,16 @@ export interface OpenCodeCatalogModel {
   cacheWritePrice: number
   free: boolean
   reasoning: boolean
+  /** Reasoning effort levels the model accepts, e.g. none/minimal/low/.../max. */
+  reasoningEfforts?: string[]
+  /** Model default reasoning mode (toggle / effort / budget). */
+  reasoningDefault?: OpenCodeCatalogReasoningDefault
+  /** Whether the model supports toggling reasoning on/off. */
+  reasoningToggle?: boolean
+  /** Token budget bounds for budget-based reasoning. */
+  reasoningBudget?: { min?: number; max?: number }
+  /** Whether the model accepts reasoning effort updates mid-conversation. */
+  reasoningUpdates?: boolean
   tools: boolean
   temperature: boolean
   vision: boolean
@@ -34,7 +52,16 @@ export interface OpenCodeCatalogModel {
   maxTokensField?: string
 }
 
+// OpenCode's own bundled provider catalogs are the primary source: they carry
+// the full capability surface (including reasoning effort levels) that the
+// models.dev feed only partially exposes. Everything else is fallback/merge.
+const OPENCODE_CATALOG_BASE =
+  'https://raw.githubusercontent.com/anomalyco/opencode/dev/packages/ai/src/providers/catalog'
+
 const DEFAULT_SOURCES = [
+  `${OPENCODE_CATALOG_BASE}/opencode.json`,
+  `${OPENCODE_CATALOG_BASE}/anthropic.json`,
+  `${OPENCODE_CATALOG_BASE}/openai.json`,
   'https://models.opencode.ai/experimental/v2.0/api.json?type=chat',
   'https://models.dev/experimental/v2.0/api.json?type=chat',
   'https://models.dev/api.json',
@@ -298,6 +325,71 @@ export function convertV1Catalog(catalog: Record<string, any>): Record<string, a
 }
 
 // ---------------------------------------------------------------------------
+// OpenCode bundled catalog (API-bucketed) -> models.dev v2 shape
+// ---------------------------------------------------------------------------
+//
+// anomalyco/opencode ships `packages/ai/src/providers/catalog/<provider>.json`
+// as `{ <api>: { <modelID>: { capabilities, compatibility, limits, cost,
+// modalities } } }`. There is no provider id, model name/type or base URL in
+// the file, so those come from the source name and the provider registry.
+
+function isRepoCatalog(catalog: Record<string, unknown>): boolean {
+  const keys = Object.keys(catalog)
+  if (keys.length === 0) return false
+  return keys.every(
+    (key) =>
+      SUPPORTED_PROTOCOLS.has(key) &&
+      isRecord(catalog[key]) &&
+      !isRecord((catalog[key] as Record<string, unknown>).models),
+  )
+}
+
+function repoCatalogProviderID(source: string | undefined, raw: Record<string, any>): string {
+  if (typeof raw.provider === 'string' && raw.provider) return raw.provider
+  if (typeof raw.id === 'string' && raw.id && !SUPPORTED_PROTOCOLS.has(raw.id)) return raw.id
+  if (source) {
+    const file = basename(source.split('?')[0]).replace(/\.json$/i, '')
+    if (file && file !== 'api' && file !== 'catalog' && file !== 'models') return file
+  }
+  return 'opencode'
+}
+
+export function convertRepoCatalog(
+  catalog: Record<string, Record<string, any>>,
+  providerID: string,
+): Record<string, any> {
+  const models: Record<string, any> = {}
+  for (const api of SUPPORTED_APIS) {
+    const bucket = catalog[api]
+    if (!isRecord(bucket)) continue
+    for (const [modelID, entry] of Object.entries(bucket)) {
+      if (!isRecord(entry) || models[modelID]) continue
+      const compatibility = isRecord(entry.compatibility) ? entry.compatibility : undefined
+      models[modelID] = {
+        id: modelID,
+        name: modelID,
+        type: 'chat',
+        modalities: entry.modalities,
+        capabilities: entry.capabilities,
+        limit: entry.limits,
+        cost: entry.cost,
+        recommended_api: api,
+        api: {
+          [api]: compatibility ? { compatibility } : {},
+        },
+      }
+    }
+  }
+  const definition = resolveProviderDefinition(providerID)
+  return {
+    id: providerID,
+    name: definition.name,
+    env: definition.auth.env,
+    models,
+  }
+}
+
+// ---------------------------------------------------------------------------
 // v2 normalization
 // ---------------------------------------------------------------------------
 
@@ -379,6 +471,49 @@ function priceNumber(value: unknown): number | undefined {
   return typeof value === 'number' && Number.isFinite(value) ? value : undefined
 }
 
+function normalizeReasoningDefault(value: unknown): OpenCodeCatalogReasoningDefault | undefined {
+  if (!isRecord(value)) return undefined
+  const type = value.type
+  const raw = value.value
+  if (type === 'toggle' && typeof raw === 'boolean') return { type, value: raw }
+  if (type === 'effort' && typeof raw === 'string') return { type, value: raw }
+  if (type === 'budget' && typeof raw === 'number') return { type, value: raw }
+  return undefined
+}
+
+function normalizeReasoningBudget(value: unknown): { min?: number; max?: number } | undefined {
+  if (!isRecord(value)) return undefined
+  const min = typeof value.min === 'number' ? value.min : undefined
+  const max = typeof value.max === 'number' ? value.max : undefined
+  if (min === undefined && max === undefined) return undefined
+  return { ...(min !== undefined ? { min } : {}), ...(max !== undefined ? { max } : {}) }
+}
+
+function normalizeReasoningEfforts(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const efforts = value.filter(
+    (effort): effort is string => typeof effort === 'string' && effort.length > 0,
+  )
+  return efforts.length > 0 ? efforts : undefined
+}
+
+/** Extract the richer reasoning metadata OpenCode's catalogs carry. */
+function readReasoningMeta(reasoning: Record<string, any>): {
+  efforts?: string[]
+  default?: OpenCodeCatalogReasoningDefault
+  toggle?: boolean
+  budget?: { min?: number; max?: number }
+  updates?: boolean
+} {
+  return {
+    efforts: normalizeReasoningEfforts(reasoning.effort),
+    default: normalizeReasoningDefault(reasoning.default),
+    toggle: reasoning.toggle === true ? true : undefined,
+    budget: normalizeReasoningBudget(reasoning.budget),
+    updates: reasoning.updates === true ? true : undefined,
+  }
+}
+
 function normalizeModel(
   providerID: string,
   modelKey: string,
@@ -408,16 +543,26 @@ function normalizeModel(
         : undefined,
       compatibility: compatibility
         ? {
+            // OpenCode's bundled catalogs use camelCase; models.dev uses
+            // snake_case. Accept both.
             reasoningField:
               typeof compatibility.reasoning_field === 'string'
                 ? compatibility.reasoning_field
-                : undefined,
+                : typeof compatibility.reasoningField === 'string'
+                  ? compatibility.reasoningField
+                  : undefined,
             maxTokensField:
               typeof compatibility.max_tokens_field === 'string'
                 ? compatibility.max_tokens_field
-                : undefined,
+                : typeof compatibility.maxTokensField === 'string'
+                  ? compatibility.maxTokensField
+                  : undefined,
             mediaInput:
-              typeof compatibility.media_input === 'string' ? compatibility.media_input : undefined,
+              typeof compatibility.media_input === 'string'
+                ? compatibility.media_input
+                : typeof compatibility.mediaInput === 'string'
+                  ? compatibility.mediaInput
+                  : undefined,
           }
         : undefined,
     }
@@ -453,6 +598,7 @@ function normalizeModel(
   const free = inputPrice === 0 && outputPrice === 0
   const modalities = isRecord(raw.modalities) ? raw.modalities : {}
   const inputModalities: unknown[] = Array.isArray(modalities.input) ? modalities.input : []
+  const reasoningMeta = readReasoningMeta(reasoning)
 
   const catalog: OpenCodeCatalogModel = {
     id,
@@ -466,6 +612,11 @@ function normalizeModel(
     cacheWritePrice: firstCacheWrite(inputCost?.cache?.write),
     free,
     reasoning: Boolean(reasoning.supported),
+    ...(reasoningMeta.efforts ? { reasoningEfforts: reasoningMeta.efforts } : {}),
+    ...(reasoningMeta.default ? { reasoningDefault: reasoningMeta.default } : {}),
+    ...(reasoningMeta.toggle ? { reasoningToggle: true } : {}),
+    ...(reasoningMeta.budget ? { reasoningBudget: reasoningMeta.budget } : {}),
+    ...(reasoningMeta.updates ? { reasoningUpdates: true } : {}),
     tools: Boolean(tools.supported),
     temperature: Boolean(capabilities.temperature),
     vision: inputModalities.some(
@@ -519,11 +670,40 @@ export function normalizeCatalog(
   return providers
 }
 
-function decodeCatalogJson(text: string): Record<string, any> {
+function decodeCatalogJson(text: string, source?: string): Record<string, any> {
   const parsed = JSON.parse(text)
   if (!isRecord(parsed)) throw new Error('Model catalog response is not a JSON object')
   if (isV1Catalog(parsed)) return convertV1Catalog(parsed)
+  if (isRepoCatalog(parsed)) {
+    const providerID = repoCatalogProviderID(source, parsed)
+    return { [providerID]: convertRepoCatalog(parsed as Record<string, Record<string, any>>, providerID) }
+  }
   return parsed
+}
+
+/**
+ * Merge a normalized catalog into an accumulator. Earlier sources win (the
+ * OpenCode bundled catalogs are richer), so fallback sources only fill in
+ * providers/models that are missing or have no metadata yet.
+ */
+function mergeCatalog(
+  target: Record<string, CatalogProviderInfo>,
+  incoming: Record<string, CatalogProviderInfo>,
+): void {
+  for (const [key, provider] of Object.entries(incoming)) {
+    const existing =
+      target[key] ?? Object.values(target).find((entry) => entry.id === provider.id)
+    if (!existing) {
+      target[key] = provider
+      continue
+    }
+    for (const [modelID, model] of Object.entries(provider.models)) {
+      if (!existing.models[modelID]) existing.models[modelID] = model
+    }
+    if (!existing.env.length && provider.env.length) existing.env = provider.env
+    if (!existing.doc && provider.doc) existing.doc = provider.doc
+    if (!existing.name && provider.name) existing.name = provider.name
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -582,7 +762,7 @@ function readCacheSync(): void {
 
 function readLocalPathSync(path: string): boolean {
   try {
-    const raw = decodeCatalogJson(readFileSync(path, 'utf8'))
+    const raw = decodeCatalogJson(readFileSync(path, 'utf8'), path)
     const providers = normalizeCatalog(raw)
     if (Object.keys(providers).length === 0) return false
     const meta: CatalogCacheMeta = {
@@ -771,7 +951,7 @@ export async function refreshCatalog(
   const localPath = getLocalPath()
   if (localPath) {
     try {
-      const raw = decodeCatalogJson(await readFile(localPath, 'utf8'))
+      const raw = decodeCatalogJson(await readFile(localPath, 'utf8'), localPath)
       const providers = normalizeCatalog(raw)
       if (Object.keys(providers).length === 0) {
         return { ok: false, error: `Model catalog at ${localPath} contains no providers.` }
@@ -814,13 +994,18 @@ export async function refreshCatalog(
   }
 
   const errors: string[] = []
-  for (const source of getSources()) {
+  const sources = getSources()
+  const merged: Record<string, CatalogProviderInfo> = {}
+  let mergedDigest: string | undefined
+  const mergedEtags: Array<string | undefined> = []
+  for (const source of sources) {
     const etag =
       memoryMeta && memoryMeta.digest && memoryMeta.source === source ? memoryMeta.etag : undefined
     try {
       const outcome = await fetchSource(source, force ? undefined : etag, timeoutMs)
       const now = Date.now()
       if (outcome.status === 304 && memoryCatalog) {
+        // Nothing changed upstream: keep what we have and stop.
         memoryMeta = {
           ...(memoryMeta ?? { updatedAt: now }),
           updatedAt: now,
@@ -839,28 +1024,39 @@ export async function refreshCatalog(
         }
       }
       if (!outcome.text) throw new Error('Empty response')
-      const raw = decodeCatalogJson(outcome.text)
+      const raw = decodeCatalogJson(outcome.text, source)
       const providers = normalizeCatalog(raw)
       if (Object.keys(providers).length === 0) throw new Error('Catalog contained no providers')
-      const meta: CatalogCacheMeta = {
-        updatedAt: now,
-        etag: outcome.etag,
-        digest: createHash('sha256').update(outcome.text).digest('hex'),
-        source,
-      }
-      memoryMeta = meta
-      memoryCatalog = buildSnapshot(providers, meta)
-      memoryLoaded = true
-      await writeCache(providers, meta).catch(() => {})
-      return {
-        ok: true,
-        source,
-        updatedAt: meta.updatedAt,
-        providers: Object.keys(providers).length,
-        models: countModels(providers),
-      }
+      // Sources are layered (OpenCode bundles first, then models.dev), so merge
+      // instead of stopping at the first success. Later sources fill gaps and
+      // override per model, keeping the richer bundled metadata when it exists.
+      mergeCatalog(merged, providers)
+      mergedEtags.push(outcome.etag)
+      mergedDigest = createHash('sha256')
+        .update(`${mergedDigest ?? ''}:${outcome.text}`)
+        .digest('hex')
     } catch (error: any) {
       errors.push(`${source}: ${error?.message ?? String(error)}`)
+    }
+  }
+
+  if (Object.keys(merged).length > 0) {
+    const meta: CatalogCacheMeta = {
+      updatedAt: Date.now(),
+      digest: mergedDigest,
+      source: sources[0],
+      ...(mergedEtags[0] ? { etag: mergedEtags[0] } : {}),
+    }
+    memoryMeta = meta
+    memoryCatalog = buildSnapshot(merged, meta)
+    memoryLoaded = true
+    await writeCache(merged, meta).catch(() => {})
+    return {
+      ok: true,
+      source: meta.source,
+      updatedAt: meta.updatedAt,
+      providers: Object.keys(merged).length,
+      models: countModels(merged),
     }
   }
 

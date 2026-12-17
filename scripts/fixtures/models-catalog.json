@@ -24,7 +24,13 @@
             "supported": true
           },
           "reasoning": {
-            "supported": true
+            "supported": true,
+            "toggle": true,
+            "effort": [
+              "low",
+              "high",
+              "max"
+            ]
           },
           "temperature": true
         },
@@ -79,7 +85,10 @@
             "supported": true
           },
           "reasoning": {
-            "supported": true
+            "supported": true,
+            "budget": {
+              "min": 1024
+            }
           },
           "temperature": true
         },
@@ -134,7 +143,13 @@
             "supported": true
           },
           "reasoning": {
-            "supported": true
+            "supported": true,
+            "toggle": true,
+            "effort": [
+              "low",
+              "high",
+              "max"
+            ]
           },
           "temperature": true
         },
@@ -189,7 +204,19 @@
             "supported": true
           },
           "reasoning": {
-            "supported": true
+            "supported": true,
+            "effort": [
+              "minimal",
+              "low",
+              "medium",
+              "high",
+              "xhigh",
+              "max"
+            ],
+            "default": {
+              "type": "effort",
+              "value": "medium"
+            }
           },
           "temperature": true
         },
@@ -301,7 +328,11 @@
             "supported": true
           },
           "reasoning": {
-            "supported": true
+            "supported": true,
+            "toggle": true,
+            "budget": {
+              "min": 1024
+            }
           },
           "temperature": true
         },

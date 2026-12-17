@@ -102,6 +102,33 @@ for (const provider of Object.values(normalized)) {
         model.apis[referenceApi ?? '']?.compatibility?.reasoningField,
       )
     }
+    // Reasoning effort metadata (OpenCode bundles carry richer capability data
+    // than models.dev). Compare the fields the reference explicitly declares.
+    const refReasoning = referenceModel.capabilities?.reasoning
+    if (Array.isArray(refReasoning?.effort)) {
+      check(
+        'reasoningEfforts',
+        JSON.stringify(refReasoning.effort),
+        JSON.stringify(model.catalog.reasoningEfforts ?? null),
+      )
+    }
+    if (refReasoning?.toggle !== undefined) {
+      check('reasoningToggle', refReasoning.toggle === true, model.catalog.reasoningToggle === true)
+    }
+    if (refReasoning?.budget !== undefined) {
+      check(
+        'reasoningBudget',
+        JSON.stringify(refReasoning.budget),
+        JSON.stringify(model.catalog.reasoningBudget ?? null),
+      )
+    }
+    if (refReasoning?.default !== undefined) {
+      check(
+        'reasoningDefault',
+        JSON.stringify(refReasoning.default),
+        JSON.stringify(model.catalog.reasoningDefault ?? null),
+      )
+    }
   }
 }
 

@@ -73,7 +73,63 @@ resetCatalogState()
   )
   // OpenCode wrappers keep working.
   assert.equal(catalog.getOpenCodeCatalogModel('claude-haiku-4-5')?.api, 'messages')
-  console.log('PASS multi-provider catalog normalization')
+
+  // OpenCode's bundled catalog format (API-bucketed JSON) parses into the
+  // same normalized provider/model shape and keeps reasoning effort metadata.
+  const repoCatalog = catalog.convertRepoCatalog(
+    {
+      'chat-completions': {
+        'reasoning-model': {
+          capabilities: {
+            tools: { supported: true },
+            reasoning: {
+              supported: true,
+              toggle: true,
+              effect: undefined,
+              effort: ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
+              default: { type: 'effort', value: 'high' },
+              budget: { min: 1024, max: 8192 },
+              updates: true,
+            },
+            temperature: true,
+          },
+          compatibility: { reasoningField: 'reasoning_content' },
+          limits: { context: 128000, output: 8192 },
+          cost: {
+            text: {
+              input: { price: 0, cache: { read: 0, write: 0 } },
+              output: { price: 0 },
+            },
+          },
+          modalities: { input: ['text', 'image'], output: ['text'] },
+        },
+      },
+    },
+    'opencode',
+  )
+  const repoNormalized = catalog.normalizeCatalog({ opencode: repoCatalog })
+  const repoModel = repoNormalized.opencode.models['reasoning-model']
+  assert(repoModel)
+  assert.equal(repoModel.api, 'chat-completions')
+  assert.equal(repoModel.catalog.free, true)
+  assert.equal(repoModel.catalog.reasoning, true)
+  assert.equal(repoModel.catalog.input, 128000)
+  assert.equal(repoModel.catalog.output, 8192)
+  assert.deepEqual(repoModel.catalog.reasoningEfforts, [
+    'minimal',
+    'low',
+    'medium',
+    'high',
+    'xhigh',
+    'max',
+  ])
+  assert.deepEqual(repoModel.catalog.reasoningDefault, { type: 'effort', value: 'high' })
+  assert.equal(repoModel.catalog.reasoningToggle, true)
+  assert.deepEqual(repoModel.catalog.reasoningBudget, { min: 1024, max: 8192 })
+  assert.equal(repoModel.catalog.reasoningUpdates, true)
+  assert.equal(repoModel.catalog.reasoningField, 'reasoning_content')
+  assert.equal(repoModel.catalog.vision, true)
+  console.log('PASS multi-provider catalog normalization (repo format + reasoning metadata)')
 }
 
 // 2. Model resolution: base URLs, APIs, auth styles, compatibility.
