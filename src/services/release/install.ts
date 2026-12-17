@@ -48,12 +48,20 @@ export interface VapecodeInstallOptions {
   onProgress?: (progress: VapecodeProgress) => void;
 }
 
+// Windows installs must agree with install.ps1 (%LOCALAPPDATA%\vapecode) so
+// `where vapecode` never resolves to a stale copy from another location.
 export function getInstallRoot(): string {
-  return process.env.VAPECODE_INSTALL_DIR || join(homedir(), '.vapecode');
+  if (process.env.VAPECODE_INSTALL_DIR) return process.env.VAPECODE_INSTALL_DIR;
+  if (process.platform === 'win32' && process.env.LOCALAPPDATA) {
+    return join(process.env.LOCALAPPDATA, 'vapecode');
+  }
+  return join(homedir(), '.vapecode');
 }
 
 export function getBinDir(): string {
-  return process.env.VAPECODE_BIN_DIR || join(homedir(), '.local', 'bin');
+  if (process.env.VAPECODE_BIN_DIR) return process.env.VAPECODE_BIN_DIR;
+  if (process.platform === 'win32') return join(getInstallRoot(), 'bin');
+  return join(homedir(), '.local', 'bin');
 }
 
 function getReleaseUrl(): string {
@@ -130,6 +138,10 @@ async function downloadFile(
       },
     });
     await pipeline(Readable.fromWeb(response.body as any), counter, createWriteStream(dest));
+    // A dropped connection can end the stream early; refuse truncated files.
+    if (total > 0 && received !== total) {
+      throw new Error(`incomplete download (${received}/${total} bytes)`);
+    }
     onProgress?.(1);
     return true;
   } catch {
@@ -196,6 +208,39 @@ async function writeLaunchers(
   await writeFile(shLauncher, shLine, 'utf8');
   await chmod(shLauncher, 0o755).catch(() => {});
   return launcher;
+}
+
+// Older builds installed to ~/.local/bin on Windows while install.ps1 used
+// %LOCALAPPDATA%\vapecode\bin. A stale launcher in either directory shadows
+// the fresh install, so repoint any existing legacy launchers at the new
+// binary. Only known default locations are touched.
+async function refreshLegacyLaunchers(
+  binDir: string,
+  targetPath: string,
+  useNode: boolean,
+  isWindows: boolean,
+): Promise<void> {
+  if (!isWindows) return;
+  // Never touch default locations when a test/caller pinned custom dirs.
+  if (process.env.VAPECODE_BIN_DIR || process.env.VAPECODE_INSTALL_DIR) return;
+  const legacyDirs = [join(homedir(), '.local', 'bin')];
+  if (process.env.LOCALAPPDATA) {
+    legacyDirs.push(join(process.env.LOCALAPPDATA, 'vapecode', 'bin'));
+  }
+  const normalize = (p: string) => p.toLowerCase().replace(/\\/g, '/').replace(/\/+$/, '');
+  const target = useNode ? `node "${targetPath}"` : `"${targetPath}"`;
+  const shTarget = target.replace(/\\/g, '/');
+  for (const dir of legacyDirs) {
+    if (normalize(dir) === normalize(binDir)) continue;
+    const cmdLauncher = join(dir, 'vapecode.cmd');
+    if (await pathExists(cmdLauncher)) {
+      await writeFile(cmdLauncher, `@echo off\r\n${target} %*\r\n`, 'utf8').catch(() => {});
+    }
+    const shLauncher = join(dir, 'vapecode');
+    if (await pathExists(shLauncher)) {
+      await writeFile(shLauncher, `#!/bin/sh\nexec ${shTarget} "$@"\n`, 'utf8').catch(() => {});
+    }
+  }
 }
 
 function isDirOnPath(binDir: string): boolean {
@@ -356,6 +401,7 @@ export async function installVapecode(
           await rm(staged, { force: true }).catch(() => {});
           progress(100);
           const launcher = await writeLaunchers(binDir, nativeDest, false, isWindows);
+          await refreshLegacyLaunchers(binDir, nativeDest, false, isWindows);
           await ensurePath(binDir, messages);
           await setupWarp(log, messages);
           return {
@@ -371,6 +417,7 @@ export async function installVapecode(
         await replaceFile(staged, nativeDest);
         progress(95);
         const launcher = await writeLaunchers(binDir, nativeDest, false, isWindows);
+        await refreshLegacyLaunchers(binDir, nativeDest, false, isWindows);
         await ensurePath(binDir, messages);
         progress(100);
         await setupWarp(log, messages);
@@ -449,6 +496,7 @@ export async function installVapecode(
   ) {
     await rm(stagedBundle, { force: true }).catch(() => {});
     progress(100);
+    await refreshLegacyLaunchers(binDir, bundleDest, true, isWindows);
     await ensurePath(binDir, messages);
     await setupWarp(log, messages);
     return {
@@ -465,6 +513,7 @@ export async function installVapecode(
   await replaceFile(stagedBundle, bundleDest);
   progress(95);
   const launcher = await writeLaunchers(binDir, bundleDest, true, isWindows);
+  await refreshLegacyLaunchers(binDir, bundleDest, true, isWindows);
   await ensurePath(binDir, messages);
   progress(100);
   await setupWarp(log, messages);

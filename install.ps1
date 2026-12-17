@@ -51,6 +51,9 @@ function Download-WithProgress($Url, $Dest, $Label = "vapecode") {
         }
       }
       Show-Progress 100 $Label
+      if ($total -gt 0 -and $read -ne $total) {
+        throw "incomplete download ($read/$total bytes)"
+      }
     } finally {
       $out.Close()
       $in.Close()
@@ -227,6 +230,23 @@ if ($NativeInstalled) {
   $ShTarget = 'node "' + ($Bundle -replace '\\', '/') + '"'
 }
 Write-NoBom $ShLauncher "#!/bin/sh`nexec $ShTarget `"`$@`"`n"
+
+# Repoint stale launchers left in legacy Windows bin dirs so PATH order can't
+# resolve to an old install (~/.local/bin used by older TS updater builds).
+$LegacyDirs = @((Join-Path $env:USERPROFILE ".local\bin"))
+$LegacyDirs | ForEach-Object {
+  if (-not $env:VAPECODE_BIN_DIR -and -not $env:VAPECODE_INSTALL_DIR -and $_ -and (Test-Path $_) -and ($_.TrimEnd('\') -ne $BinDir.TrimEnd('\'))) {
+    $CmdPath = Join-Path $_ "vapecode.cmd"
+    if (Test-Path $CmdPath) {
+      $CmdTarget = if ($NativeInstalled) { "`"$NativeDest`"" } else { "node `"$Bundle`"" }
+      Write-NoBom $CmdPath "@echo off`r`n$CmdTarget %*`r`n"
+    }
+    $ShPath = Join-Path $_ "vapecode"
+    if (Test-Path $ShPath) {
+      Write-NoBom $ShPath "#!/bin/sh`nexec $ShTarget `"`$@`"`n"
+    }
+  }
+}
 
 # Only touch the user PATH when the caller didn't pin a bin dir.
 if (-not $env:VAPECODE_BIN_DIR) {

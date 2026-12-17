@@ -6,8 +6,27 @@ set -eu
 REPO="bayusetiawan42/vapecode"
 RELEASE_URL="${VAPECODE_RELEASE_URL:-https://github.com/${REPO}/releases/latest/download}"
 RELEASE_URL="${RELEASE_URL%/}"
-INSTALL_DIR="${VAPECODE_INSTALL_DIR:-$HOME/.vapecode}"
-BIN_DIR="${VAPECODE_BIN_DIR:-$HOME/.local/bin}"
+# Resolve OS early so Windows defaults match install.ps1 (%LOCALAPPDATA%\vapecode).
+RAW_OS=$(uname -s 2>/dev/null || echo unknown)
+case "$RAW_OS" in
+  MINGW*|MSYS*|CYGWIN*) IS_WINDOWS=1 ;;
+  *) IS_WINDOWS=0 ;;
+esac
+if [ "$IS_WINDOWS" = "1" ]; then
+  WIN_LOCALAPPDATA=${LOCALAPPDATA:-$HOME/AppData/Local}
+  # Convert C:\... to a POSIX path for MSYS tools.
+  if command -v cygpath >/dev/null 2>&1; then
+    DEFAULT_INSTALL_DIR="$(cygpath -u "$WIN_LOCALAPPDATA")/vapecode"
+  else
+    DEFAULT_INSTALL_DIR="$(printf '%s' "$WIN_LOCALAPPDATA" | sed -e 's|\\|/|g' -e 's|^\([a-zA-Z]\):|/\L\1|')/vapecode"
+  fi
+  DEFAULT_BIN_DIR="$DEFAULT_INSTALL_DIR/bin"
+else
+  DEFAULT_INSTALL_DIR="$HOME/.vapecode"
+  DEFAULT_BIN_DIR="$HOME/.local/bin"
+fi
+INSTALL_DIR="${VAPECODE_INSTALL_DIR:-$DEFAULT_INSTALL_DIR}"
+BIN_DIR="${VAPECODE_BIN_DIR:-$DEFAULT_BIN_DIR}"
 
 say() { printf '%s\n' "$*"; }
 fail() { printf 'error: %s\n' "$*" >&2; exit 1; }
@@ -89,6 +108,23 @@ download_with_progress() {
   return 1
 }
 
+# Repoint stale launchers left in the other known Windows bin dirs.
+refresh_legacy_launchers() {
+  [ -z "${VAPECODE_BIN_DIR:-}" ] && [ -z "${VAPECODE_INSTALL_DIR:-}" ] || return 0
+  target=$1
+  sh_target=$2
+  for d in "$HOME/.local/bin" "$HOME/AppData/Local/vapecode/bin"; do
+    [ -d "$d" ] || continue
+    [ "$d" = "$BIN_DIR" ] && continue
+    if [ -f "$d/vapecode.cmd" ]; then
+      printf '@echo off\r\n%s %%*\r\n' "$target" > "$d/vapecode.cmd" 2>/dev/null || true
+    fi
+    if [ -f "$d/vapecode" ]; then
+      printf '#!/bin/sh\nexec %s "$@"\n' "$sh_target" > "$d/vapecode" 2>/dev/null || true
+    fi
+  done
+}
+
 OS_NAME=$(uname -s 2>/dev/null || echo unknown)
 case "$OS_NAME" in
   Darwin*) OS="darwin" ;;
@@ -154,6 +190,7 @@ EOF
 @echo off
 "$(win_path "$NATIVE_DEST")" %*
 EOF
+        refresh_legacy_launchers "\"$(win_path "$NATIVE_DEST")\"" "$NATIVE_DEST"
       fi
     else
       NATIVE_OK=0
@@ -200,6 +237,7 @@ EOF
 @echo off
 node "$(win_path "$BUNDLE")" %*
 EOF
+    refresh_legacy_launchers "node \"$(win_path "$BUNDLE")\"" "node \"$BUNDLE\""
   fi
 fi
 
