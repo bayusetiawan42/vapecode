@@ -5,6 +5,7 @@ type OptionMapItem<T> = {
   label: ReactNode
   value: T
   description?: string
+  disabled?: boolean
   previous: OptionMapItem<T> | undefined
   next: OptionMapItem<T> | undefined
   index: number
@@ -26,21 +27,24 @@ export default class OptionMap<T> extends Map<T, OptionMapItem<T>> {
         label: option.label,
         value: option.value,
         description: option.description,
+        disabled: option.disabled === true,
         previous,
         next: undefined,
         index,
       }
 
-      if (previous) {
-        previous.next = item
+      // Keyboard navigation skips disabled rows (e.g. provider headers).
+      if (!item.disabled) {
+        if (previous) {
+          previous.next = item
+        }
+        firstItem ||= item
+        lastItem = item
+        previous = item
       }
-
-      firstItem ||= item
-      lastItem = item
 
       items.push([option.value, item])
       index++
-      previous = item
     }
 
     super(items)

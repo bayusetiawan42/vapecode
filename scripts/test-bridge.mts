@@ -2,15 +2,22 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { createOpenCodeFetch } from '../src/services/opencode/bridge.ts'
 
-// Test fixtures: isolate config/data dirs and disable catalog network sync.
+// Test fixtures: isolate config/data dirs and use the local catalog fixture.
 const testConfigDir = mkdtempSync(join(tmpdir(), 'vapecode-bridge-config-'))
 const testDataDir = mkdtempSync(join(tmpdir(), 'vapecode-bridge-data-'))
 process.env.OPENCODE_CONFIG_DIR = testConfigDir
 process.env.OPENCODE_DATA_DIR = testDataDir
-process.env.VAPECODE_MODELS_OFFLINE = '1'
+delete process.env.VAPECODE_MODELS_OFFLINE
+delete process.env.VAPECODE_SKIP_MODELS_SYNC
+delete process.env.VAPECODE_MODELS_URL
+process.env.VAPECODE_MODELS_PATH = resolve(
+  dirname(fileURLToPath(import.meta.url)),
+  'fixtures/models-catalog.json',
+)
 process.env.VAPECODE_OPENHOP_DISABLE = '1'
 
 const requests: Array<{ url: string; headers: Record<string, any>; body: any }> = []

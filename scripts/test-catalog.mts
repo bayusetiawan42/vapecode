@@ -7,15 +7,13 @@ import {
   getCatalog,
   getCatalogModel,
   getCatalogProvider,
+  getOpenCodeCatalogModel,
+  getOpenCodeFreeModels,
+  getOpenCodeModels,
   getProviderModelMetadata,
   refreshCatalog,
   resetCatalogState,
 } from '../src/services/opencode/catalogSync.ts'
-import {
-  getOpenCodeCatalogModel,
-  getOpenCodeFreeModels,
-  getOpenCodeModels,
-} from '../src/services/opencode/catalog.ts'
 
 const tempRoot = mkdtempSync(join(tmpdir(), 'vapecode-catalog-'))
 const dataDir = join(tempRoot, 'data')
@@ -311,23 +309,18 @@ try {
   assert.equal(getCatalogModel('v1prov', 'v1-embedding'), undefined)
   assert.equal(getProviderModelMetadata('v1prov', 'v1-model')?.name, 'V1 Model')
 
-  // 7. Offline mode: no network, static bundled catalog fallback.
+  // 7. Offline mode: no network, no bundled fallback catalog.
   process.env.VAPECODE_MODELS_OFFLINE = '1'
   resetCatalogState()
   assert.equal(getCatalog(), undefined)
   const offlineResult = await refreshCatalog({ force: true })
   assert.equal(offlineResult.ok, false)
   assert.match(offlineResult.error ?? '', /offline/i)
-  const offlineModels = getOpenCodeModels()
-  assert(offlineModels['deepseek-v4.1-flash-free'])
-  assert.equal(offlineModels['dynamic-paid'], undefined)
-  assert(getOpenCodeFreeModels().includes('deepseek-v4.1-flash-free'))
-  assert.equal(
-    getOpenCodeCatalogModel('deepseek-v4.1-flash-free')?.free,
-    true,
-  )
+  assert.deepEqual(getOpenCodeModels(), {})
+  assert.deepEqual(getOpenCodeFreeModels(), [])
+  assert.equal(getOpenCodeCatalogModel('deepseek-v4.1-flash-free'), undefined)
 
-  console.log('PASS catalog refresh, cache TTL/ETag, v1 conversion, offline fallback')
+  console.log('PASS catalog refresh, cache TTL/ETag, v1 conversion, offline empty')
 } finally {
   const closed = new Promise<void>((resolve) => server.close(() => resolve()))
   server.closeAllConnections?.()

@@ -5,13 +5,22 @@ import {
   getDefaultOpenCodeSelection,
   hasOpenCodeModelAccessSync,
   hasOpenCodePaidAccess,
+  isLocalOpenCodeUrl,
   loadOpenCodeConfig,
   resolveOpenCodeModel,
 } from '../../services/opencode/config.js'
 import {
   getOpenCodeModels,
+  getProviderCatalogModels,
+  getProviderModelMetadata,
+  listCatalogProviders,
   type OpenCodeCatalogModel,
-} from '../../services/opencode/catalog.js'
+} from '../../services/opencode/catalogSync.js'
+import {
+  PREFERRED_PROVIDER_ORDER,
+  catalogProviderIdFor,
+  resolveProviderDefinition,
+} from '../../services/provider/registry.js'
 import { getUserSpecifiedModelSetting, type ModelSetting } from './model.js'
 
 export type ModelOption = {
@@ -19,6 +28,8 @@ export type ModelOption = {
   label: string
   description: string
   descriptionForModel?: string
+  /** Non-selectable provider header row in the picker. */
+  header?: boolean
 }
 
 export function getDefaultOptionForUser(): ModelOption {
@@ -44,7 +55,8 @@ function isResolvedModelAvailable(model: string): boolean {
         providerID: resolved.providerID,
         provider: resolved.provider,
         baseURL: resolved.baseURL,
-      })
+      }) ||
+      isLocalOpenCodeUrl(resolved.baseURL)
     )
   } catch {
     return false
@@ -72,40 +84,108 @@ function describeCatalogModel(
   }
 }
 
-function getOpenCodeModelOptions(): ModelOption[] {
-  const models = getOpenCodeModels()
-  const free: string[] = []
-  const paid: string[] = []
-  const paidAccess = hasOpenCodePaidAccess()
-  for (const model of Object.values(models)) {
-    if (!model.free && !paidAccess) continue
-    ;(model.free ? free : paid).push(model.id)
-  }
-  free.sort()
-  paid.sort()
+function providerDisplayName(providerID: string): string {
+  return resolveProviderDefinition(providerID).name || providerID
+}
 
-  const options: ModelOption[] = []
-  for (const modelID of [...free, ...paid]) {
-    const model = models[modelID]
-    if (!model) continue
-    options.push(describeCatalogModel(OPENCODE_DEFAULT_PROVIDER, modelID, model))
+function providerHeader(providerID: string): ModelOption {
+  return {
+    value: `__provider__:${providerID}`,
+    label: providerDisplayName(providerID),
+    description: '',
+    header: true,
   }
+}
+
+function addProviderModelOptions(
+  options: ModelOption[],
+  providerID: string,
+  catalogModels: Record<string, OpenCodeCatalogModel>,
+  configuredModels: Record<string, any> | undefined,
+): void {
+  const paidAccess =
+    providerID === OPENCODE_DEFAULT_PROVIDER
+      ? hasOpenCodePaidAccess()
+      : hasOpenCodeModelAccessSync({ providerID })
+  const free: ModelOption[] = []
+  const paid: ModelOption[] = []
+  const seen = new Set<string>()
+  for (const model of Object.values(catalogModels)) {
+    const value = `${providerID}/${model.id}`
+    if (seen.has(value)) continue
+    seen.add(value)
+    if (model.free) {
+      free.push(describeCatalogModel(providerID, model.id, model))
+    } else if (paidAccess || isResolvedModelAvailable(value)) {
+      paid.push(describeCatalogModel(providerID, model.id, model))
+    }
+  }
+  for (const modelID of Object.keys(configuredModels ?? {})) {
+    const value = `${providerID}/${modelID}`
+    if (seen.has(value)) continue
+    seen.add(value)
+    if (!isResolvedModelAvailable(value)) continue
+    paid.push({
+      value,
+      label: modelID,
+      description: `${providerDisplayName(providerID)} · configured provider`,
+    })
+  }
+  free.sort((a, b) => String(a.value).localeCompare(String(b.value)))
+  paid.sort((a, b) => String(a.value).localeCompare(String(b.value)))
+  const providerOptions = [...free, ...paid]
+  if (providerOptions.length === 0) return
+  options.push(providerHeader(providerID), ...providerOptions)
+}
+
+function orderedProviderIDs(): string[] {
+  const config = loadOpenCodeConfig()
+  const result: string[] = []
+  const push = (id: string) => {
+    if (!result.includes(id)) result.push(id)
+  }
+  for (const id of PREFERRED_PROVIDER_ORDER) {
+    if (id === OPENCODE_DEFAULT_PROVIDER) continue
+    if (config.providers[id] || Object.keys(getProviderCatalogModels(id)).length > 0) {
+      push(id)
+    }
+  }
+  for (const provider of listCatalogProviders()) {
+    push(provider.id)
+  }
+  for (const id of Object.keys(config.providers)) {
+    push(id)
+  }
+  return result
+}
+
+function getOpenCodeModelOptions(): ModelOption[] {
+  const options: ModelOption[] = []
+  const config = loadOpenCodeConfig()
+  addProviderModelOptions(
+    options,
+    OPENCODE_DEFAULT_PROVIDER,
+    getOpenCodeModels(),
+    config.providers[OPENCODE_DEFAULT_PROVIDER]?.models,
+  )
   return options
 }
 
 function getConfiguredProviderModelOptions(): ModelOption[] {
   const config = loadOpenCodeConfig()
   const options: ModelOption[] = []
-  for (const [providerID, provider] of Object.entries(config.providers)) {
+  for (const providerID of orderedProviderIDs()) {
     if (providerID === OPENCODE_DEFAULT_PROVIDER) continue
-    for (const modelID of Object.keys(provider.models ?? {})) {
-      if (!isResolvedModelAvailable(`${providerID}/${modelID}`)) continue
-      options.push({
-        value: `${providerID}/${modelID}`,
-        label: modelID,
-        description: `${provider.name ?? providerID} · configured provider`,
-      })
-    }
+    const catalogModels =
+      getProviderCatalogModels(providerID) ??
+      getProviderCatalogModels(catalogProviderIdFor(providerID)) ??
+      {}
+    addProviderModelOptions(
+      options,
+      providerID,
+      catalogModels,
+      config.providers[providerID]?.models,
+    )
   }
   return options
 }

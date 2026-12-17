@@ -2,7 +2,8 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 const tempRoot = mkdtempSync(join(tmpdir(), 'vapecode-connect-'))
 const dataDir = join(tempRoot, 'data')
@@ -10,7 +11,13 @@ const configDir = join(tempRoot, 'config')
 
 process.env.OPENCODE_DATA_DIR = dataDir
 process.env.OPENCODE_CONFIG_DIR = configDir
-process.env.VAPECODE_MODELS_OFFLINE = '1'
+delete process.env.VAPECODE_MODELS_OFFLINE
+delete process.env.VAPECODE_SKIP_MODELS_SYNC
+delete process.env.VAPECODE_MODELS_URL
+process.env.VAPECODE_MODELS_PATH = resolve(
+  dirname(fileURLToPath(import.meta.url)),
+  'fixtures/models-catalog.json',
+)
 delete process.env.OPENCODE_API_KEY
 delete process.env.OPENCODE_CONSOLE_URL
 delete process.env.XDG_DATA_HOME
@@ -218,7 +225,7 @@ try {
   const connect = await import('../src/services/opencode/connect.ts')
   const auth = await import('../src/services/opencode/auth.ts')
   const modelOptions = await import('../src/utils/model/modelOptions.ts')
-  const catalog = await import('../src/services/opencode/catalog.ts')
+  const catalog = await import('../src/services/opencode/catalogSync.ts')
   const config = await import('../src/services/opencode/config.ts')
   const bridge = await import('../src/services/opencode/bridge.ts')
   const bridgeFetch = bridge.createOpenCodeFetch()
@@ -230,7 +237,8 @@ try {
   assert.equal(config.getDefaultOpenCodeSelection().modelID, 'deepseek-v4.1-flash-free')
   console.log('PASS paid configured default falls back to a free model before /connect')
 
-  const freeCount = Object.values(catalog.OPENCODE_MODELS).filter(model => model.free).length
+  const catalogModels = catalog.getOpenCodeModels()
+  const freeCount = Object.values(catalogModels).filter(model => model.free).length
   const beforeOptions = modelOptions.getModelOptions()
   const beforeOpenCodeOptions = beforeOptions.filter(option =>
     typeof option.value === 'string' && option.value.startsWith('opencode/'),
@@ -239,7 +247,7 @@ try {
   assert(
     beforeOpenCodeOptions.every(option => {
       const modelID = String(option.value).slice('opencode/'.length)
-      return catalog.OPENCODE_MODELS[modelID]?.free === true
+      return catalogModels[modelID]?.free === true
     }),
   )
   assert.match(beforeOptions[0].label, /free/i)
@@ -270,7 +278,7 @@ try {
   const paidOption = afterOptions.find(option => {
     if (typeof option.value !== 'string' || !option.value.startsWith('opencode/')) return false
     const modelID = option.value.slice('opencode/'.length)
-    return catalog.OPENCODE_MODELS[modelID]?.free === false
+    return catalogModels[modelID]?.free === false
   })
   assert(paidOption, 'paid models should appear after /connect')
   console.log('PASS model picker unlocks paid models after /connect')
@@ -321,7 +329,7 @@ try {
       if (typeof option.value !== 'string' || !option.value.startsWith('opencode/')) {
         return false
       }
-      return catalog.OPENCODE_MODELS[option.value.slice('opencode/'.length)]?.free === false
+      return catalogModels[option.value.slice('opencode/'.length)]?.free === false
     })
 
   // Paid access must recognize provider-specific env vars.

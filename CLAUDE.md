@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Overview
 
-Vapecode is a standalone CLI coding agent: a partially reconstructed Claude Code codebase (from leaked source maps — many modules are stubs, some files carry inline base64 sourcemaps and are huge single-line blobs) re-plugged onto an OpenCode model backend. No Anthropic account or API key required; free models work out of the box. Product name/version `0.2.1-opencode` lives in `MACRO` (`scripts/text-hooks.mjs` for dev, `scripts/build-standalone.mjs` banner for bundles) and is printed with a ` (Vapecode)` suffix by `--version`.
+Vapecode is a standalone CLI coding agent: a partially reconstructed Claude Code codebase (from leaked source maps — many modules are stubs, some files carry inline base64 sourcemaps and are huge single-line blobs) re-plugged onto an OpenCode model backend. No Anthropic account or API key required; free models work out of the box. Product name/version `0.3.0-opencode` lives in `MACRO` (`scripts/text-hooks.mjs` for dev, `scripts/build-standalone.mjs` banner for bundles) and is printed with a ` (Vapecode)` suffix by `--version`.
 
 ## Commands
 
@@ -12,19 +12,21 @@ Vapecode is a standalone CLI coding agent: a partially reconstructed Claude Code
 npm run dev                      # run CLI via tsx + text-hooks: node --import tsx --import ./scripts/text-hooks.mjs src/entrypoints/cli.tsx
 npm run typecheck                # tsc --noEmit (currently fails on tsconfig TS5090; not a reliable gate)
 npm run test:bridge              # protocol translation + streaming + tools
-npm run test:catalog             # models/providers catalog sync, cache, offline fallback
+npm run test:catalog             # models/providers dynamic catalog sync, cache
 npm run test:connect             # device OAuth, refresh, revoke
 npm run test:openhop             # gateway routing + SOCKS5
+npm run test:providers           # multi-provider registry, catalog selection, bridge routing
 npm run test:e2e                 # full CLI loop against a local mock upstream (scripts/test-cli-mock.mjs)
+npm run catalog:parity           # compare normalized fixture catalog against references/opencode catalogs
 npm run build:standalone         # dist/vapecode.mjs single-file bundle (Node 22.5+)
 npm run build:sea                # dist/vapecode(.exe) native SEA binary (requires Node 26+)
 npm run build:exe                # standalone + SEA
 npm run scan                     # scripts/scan-imports.mjs src (unresolved import report)
 ```
 
-Each test is a standalone script; run one directly with `node --import tsx scripts/<name>.mts` (or `node scripts/test-cli-mock.mjs` for e2e). Tests use local mock servers, no network/credentials. Test env overrides: `OPENCODE_BASE_URL`, `OPENCODE_API_KEY`, `OPENCODE_MODEL`, `VAPECODE_OPENHOP_DISABLE=1`, `VAPECODE_MODELS_OFFLINE=1`.
+Each test is a standalone script; run one directly with `node --import tsx scripts/<name>.mts` (or `node scripts/test-cli-mock.mjs` for e2e). Tests use local mock servers, no network/credentials. Test env overrides: `OPENCODE_BASE_URL`, `OPENCODE_API_KEY`, `OPENCODE_MODEL`, `VAPECODE_OPENHOP_DISABLE=1`, `VAPECODE_MODELS_PATH=scripts/fixtures/models-catalog.json`.
 
-Other scripts: `scripts/check-missing.mjs`, `scripts/check-packages.mjs` (stub/package auditing), `scripts/gen-stubs.mjs`, `scripts/gen-catalog.mjs`.
+Other scripts: `scripts/check-missing.mjs`, `scripts/check-packages.mjs` (stub/package auditing), `scripts/gen-stubs.mjs`.
 
 ## Architecture
 
@@ -34,13 +36,15 @@ Other scripts: `scripts/check-missing.mjs`, `scripts/check-packages.mjs` (stub/p
 - `tsconfig.json` `paths` maps native/optional deps (`bun:bundle`, `color-diff-napi`, `@ant/*`, etc.) to `src/vendor-stubs/*` and `src/native-ts/*`. `src/bun-bundle.ts` implements the `feature()` gate (returns false in external builds).
 - `scripts/build-standalone.mjs` bundles via esbuild into one ESM file; patches esbuild's throwing `__require` helper into a tolerant `createRequire` wrapper. `scripts/build-sea.mjs` wraps that bundle with Node 26 `--build-sea`.
 
-**OpenCode backend** (`src/services/opencode/`)
-- `config.ts` — reads user's `opencode.json` / config+data dirs, provider/model catalog, model resolution. Default model `opencode/deepseek-v4.1-flash-free`.
-- `catalog.ts` — bundled free/paid model catalog (`OPENCODE_FREE_MODELS`, `OPENCODE_MODELS`) plus dynamic getters (`getOpenCodeCatalogModel`, `getOpenCodeModels`, `getOpenCodeFreeModels`).
-- `catalogSync.ts` — online models.dev/OpenCode catalog sync (v2 + v1 conversion), disk cache `<dataDir>/cache/vapecode-models.json` with 5-minute TTL and ETag, offline fallback to the bundled catalog. Env: `VAPECODE_MODELS_URL`/`OPENCODE_MODELS_URL`, `VAPECODE_MODELS_PATH`/`OPENCODE_MODELS_PATH`, `VAPECODE_MODELS_OFFLINE=1` / `VAPECODE_SKIP_MODELS_SYNC=1`. Manual CLI: `vapecode models refresh [--force]` / `vapecode models list [provider]` (`src/cli/handlers/vapecodeModels.ts`).
-- `bridge.ts` — `createOpenCodeFetch()`: Anthropic Messages API ↔ all six OpenCode language APIs (`chat-completions`, `messages`, `responses`, `generate-content`, `interactions`, `mistral-chat`) translation, streaming, tool-call mapping, OpenCode-shaped session IDs and headers. Injected as the HTTP `fetch` in `src/services/api/client.ts:116`.
-- `auth.ts`, `connect.ts`, `constants.ts` — `/connect` device OAuth with local credential file `vapecode-auth.json` (`OPENCODE_CONNECT_FILE`), refresh/revoke; paid models gated on resolved credential.
-- Free-model requests route through `src/services/openhop/egress.ts`.
+**Provider backend** (`src/services/provider/`, with re-export shims in `src/services/opencode/`)
+Modeled on OpenCode's `packages/ai/src/providers/`: any provider (not just OpenCode) can be routed.
+- `registry.ts` — declarative provider definitions (`providerID` → baseURL, auth env/header, served language APIs, compatibility defaults, `supportsStreamOptions`, `freeEligible`, `apiPaths`). Registered: `opencode`, `anthropic`, `openai`, `google`, `openrouter`, `deepseek`, `openai-compatible`, `anthropic-compatible`; unknown providers get a synthesized generic definition.
+- `config.ts` — reads user's `opencode.json` / config+data dirs, provider/model catalog, model resolution (`resolveOpenCodeModel` returns provider, API kind, base URL, auth style, free/freeEligible, compatibility). Bare model IDs resolve across providers (OpenCode first); default model `opencode/deepseek-v4.1-flash-free`.
+- `catalogSync.ts` — online models.dev/OpenCode catalog sync (v2 + v1 conversion), disk cache `<dataDir>/cache/vapecode-models.json` with 5-minute TTL and ETag. Keeps all providers; api selection honors `recommended_api` when served by the provider, else the first served protocol (same `route()` semantics as OpenCode). Generic getters `getProviderCatalogModel/Models/FreeModels`, `getCatalogModel`, `listCatalogProviders`; `getOpenCode*` are thin wrappers. No bundled fallback: offline/unsynced means an empty catalog (tests use `VAPECODE_MODELS_PATH=scripts/fixtures/models-catalog.json`). Env: `VAPECODE_MODELS_URL`/`OPENCODE_MODELS_URL`, `VAPECODE_MODELS_PATH`/`OPENCODE_MODELS_PATH`, `VAPECODE_MODELS_OFFLINE=1` / `VAPECODE_SKIP_MODELS_SYNC=1`. Manual CLI: `vapecode models refresh [--force]` / `vapecode models list [provider]` (`src/cli/handlers/vapecodeModels.ts`).
+- `bridge.ts` — `createOpenCodeFetch()`: Anthropic Messages API ↔ all six language APIs (`chat-completions`, `messages`, `responses`, `generate-content`, `interactions`, `mistral-chat`) translation, streaming, tool-call mapping, OpenCode-shaped session IDs and headers. Auth header, `max_tokens` field, `stream_options`, and reasoning-field translation come from the resolved provider/catalog compatibility. Injected as the HTTP `fetch` in `src/services/api/client.ts:116`.
+- `auth.ts`, `connect.ts`, `constants.ts` — registry-based env credential lookup; `/connect` device OAuth with local credential file `vapecode-auth.json` (`OPENCODE_CONNECT_FILE`), refresh/revoke; paid models gated on resolved credential (OpenCode-only public fallback).
+- Free OpenCode models (`free && freeEligible`) route through `src/services/openhop/egress.ts`; other providers call upstream directly.
+- Picker (`src/utils/model/modelOptions.ts`) lists providers in groups with non-selectable header rows (`OptionMap` skips disabled options during keyboard navigation).
 
 **Embedded egress gateway** (`src/services/openhop/`)
 - `openHopFetch` spins up an in-process local HTTP gateway forwarding via optional SOCKS5 proxies and rotating egress (WARP `127.0.0.1:40000`, Tor `127.0.0.1:9050`) when the free gateway rate-limits. Env: `VAPECODE_OPENHOP_DISABLE`, `VAPECODE_OPENHOP_SOCKS`, `VAPECODE_OPENHOP_ROTATION`.

@@ -1,0 +1,432 @@
+import assert from 'node:assert/strict'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { resetCatalogState } from '../src/services/provider/catalogSync.ts'
+
+const tempRoot = mkdtempSync(join(tmpdir(), 'vapecode-providers-'))
+const dataDir = join(tempRoot, 'data')
+const configDir = join(tempRoot, 'config')
+mkdirSync(configDir, { recursive: true })
+process.env.OPENCODE_DATA_DIR = dataDir
+process.env.OPENCODE_CONFIG_DIR = configDir
+process.env.VAPECODE_MODELS_PATH = join(process.cwd(), 'scripts', 'fixtures', 'models-catalog.json')
+delete process.env.VAPECODE_MODELS_URL
+delete process.env.OPENCODE_BASE_URL
+delete process.env.OPENCODE_INFERENCE_URL
+delete process.env.OPENCODE_MODEL
+delete process.env.VAPECODE_MODEL
+delete process.env.OPENCODE_API_KEY
+delete process.env.ANTHROPIC_API_KEY
+delete process.env.OPENAI_API_KEY
+delete process.env.DEEPSEEK_API_KEY
+delete process.env.GEMINI_API_KEY
+delete process.env.GOOGLE_GENERATIVE_AI_API_KEY
+delete process.env.OPENROUTER_API_KEY
+
+const catalog = await import('../src/services/provider/catalogSync.ts')
+const config = await import('../src/services/provider/config.ts')
+const bridge = await import('../src/services/provider/bridge.ts')
+const auth = await import('../src/services/provider/auth.ts')
+const modelOptions = await import('../src/utils/model/modelOptions.ts')
+
+resetCatalogState()
+
+// 1. Catalog normalization across providers.
+{
+  const provider = catalog.getCatalogProvider('anthropic')
+  assert(provider)
+  const model = catalog.getCatalogModel('anthropic', 'claude-haiku-4-5')
+  assert(model)
+  assert.equal(model.api, 'messages')
+  assert.equal(model.catalog.maxTokensField, 'max_tokens')
+  assert.equal(model.catalog.free, false)
+  assert.equal(model.catalog.reasoning, true)
+  assert.equal(model.apis.messages?.baseUrl, 'https://api.anthropic.com/v1')
+
+  const openai = catalog.getCatalogModel('openai', 'gpt-4.1')
+  assert(openai)
+  // recommended_api responses is served by openai -> chosen.
+  assert.equal(openai.api, 'responses')
+  assert.deepEqual(Object.keys(openai.apis).sort(), ['chat-completions', 'responses'])
+  assert.equal(openai.catalog.maxTokensField, 'max_completion_tokens')
+
+  const deepseek = catalog.getCatalogModel('deepseek', 'deepseek-chat')
+  assert(deepseek)
+  assert.equal(deepseek.api, 'chat-completions')
+  assert.equal(deepseek.catalog.reasoningField, 'reasoning_content')
+  assert.equal(deepseek.catalog.maxTokensField, 'max_tokens')
+
+  const google = catalog.getCatalogModel('google', 'gemini-2.5-flash')
+  assert(google)
+  assert.equal(google.api, 'generate-content')
+  assert.equal(google.apis['generate-content']?.api, 'generate-content')
+  assert.equal(google.apis.interactions?.api, 'interactions')
+
+  // Generic getters: provider-scoped, free detection for openrouter/auto.
+  assert.deepEqual(catalog.getProviderFreeModels('openrouter'), ['openrouter/auto'])
+  assert.equal(catalog.getProviderCatalogModel('google', 'gemini-2.5-flash')?.id, 'gemini-2.5-flash')
+  assert(
+    catalog.listCatalogProviders().some((entry: any) => entry.id === 'anthropic'),
+    'listCatalogProviders includes anthropic',
+  )
+  // OpenCode wrappers keep working.
+  assert.equal(catalog.getOpenCodeCatalogModel('claude-haiku-4-5')?.api, 'messages')
+  console.log('PASS multi-provider catalog normalization')
+}
+
+// 2. Model resolution: base URLs, APIs, auth styles, compatibility.
+{
+  const anthropic = config.resolveOpenCodeModel('anthropic/claude-haiku-4-5')
+  assert.equal(anthropic.api, 'anthropic-messages')
+  assert.equal(anthropic.baseURL, 'https://api.anthropic.com/v1/messages')
+  assert.equal(anthropic.authStyle, 'x-api-key')
+  assert.equal(anthropic.compatibility?.maxTokensField, 'max_tokens')
+  assert.equal(anthropic.freeEligible, false)
+
+  const openai = config.resolveOpenCodeModel('openai/gpt-4.1')
+  assert.equal(openai.api, 'openai-responses')
+  assert.equal(openai.baseURL, 'https://api.openai.com/v1/responses')
+  assert.equal(openai.authStyle, 'bearer')
+  assert.equal(openai.supportsStreamOptions, true)
+  assert.equal(openai.compatibility?.maxTokensField, 'max_completion_tokens')
+
+  const deepseek = config.resolveOpenCodeModel('deepseek/deepseek-chat')
+  assert.equal(deepseek.api, 'openai-chat')
+  assert.equal(deepseek.baseURL, 'https://api.deepseek.com/v1/chat/completions')
+  assert.equal(deepseek.compatibility?.maxTokensField, 'max_tokens')
+  assert.equal(deepseek.compatibility?.reasoningField, 'reasoning_content')
+  assert.equal(deepseek.supportsStreamOptions, false)
+
+  const google = config.resolveOpenCodeModel('google/gemini-2.5-flash')
+  assert.equal(google.api, 'gemini-generate-content')
+  assert.equal(google.authStyle, 'x-goog-api-key')
+  assert.equal(
+    google.baseURL,
+    'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:streamGenerateContent?alt=sse',
+  )
+
+  const openrouter = config.resolveOpenCodeModel('openrouter/openrouter/auto')
+  assert.equal(openrouter.api, 'openai-chat')
+  assert.equal(openrouter.free, true)
+  assert.equal(openrouter.freeEligible, false)
+
+  // OpenCode provider behavior is unchanged: per-API subpaths, gateway eligibility.
+  const opencode = config.resolveOpenCodeModel('opencode/claude-haiku-4-5')
+  assert.equal(opencode.baseURL, 'https://opencode.ai/inference/anthropic/v1/messages')
+  assert.equal(opencode.authStyle, 'x-api-key')
+  assert.equal(opencode.freeEligible, true)
+  const free = config.resolveOpenCodeModel('opencode/deepseek-v4.1-flash-free')
+  assert.equal(free.baseURL, 'https://opencode.ai/inference/openai/v1/chat/completions')
+  assert.equal(free.free, true)
+  assert.equal(free.freeEligible, true)
+
+  // Custom openai-compatible provider with configured base URL and key.
+  writeFileSync(
+    join(configDir, 'opencode.json'),
+    JSON.stringify({
+      providers: {
+        'openai-compatible': {
+          baseURL: 'http://127.0.0.1:9999/v1',
+          models: { 'local-model': { id: 'local-model' } },
+        },
+        'anthropic-compatible': {
+          baseURL: 'http://127.0.0.1:9998',
+          models: { 'proxy-model': { id: 'proxy-model' } },
+        },
+        unknownprov: {
+          baseURL: 'http://127.0.0.1:9997/v1',
+          models: { 'custom-model': { id: 'custom-model' } },
+        },
+      },
+    }),
+  )
+  const compatible = config.resolveOpenCodeModel('openai-compatible/local-model')
+  assert.equal(compatible.api, 'openai-chat')
+  assert.equal(compatible.baseURL, 'http://127.0.0.1:9999/v1/chat/completions')
+  assert.equal(compatible.authStyle, 'bearer')
+
+  const anthropicCompat = config.resolveOpenCodeModel('anthropic-compatible/proxy-model')
+  assert.equal(anthropicCompat.api, 'anthropic-messages')
+  assert.equal(anthropicCompat.baseURL, 'http://127.0.0.1:9998/v1/messages')
+  assert.equal(anthropicCompat.authStyle, 'x-api-key')
+
+  const unknown = config.resolveOpenCodeModel('unknownprov/custom-model')
+  assert.equal(unknown.api, 'openai-chat')
+  assert.equal(unknown.baseURL, 'http://127.0.0.1:9997/v1/chat/completions')
+  assert.equal(unknown.baseURL.length > 0, true)
+
+  // Bare model IDs resolve across providers (opencode preferred).
+  const bare = config.resolveOpenCodeModel('claude-haiku-4-5')
+  assert.equal(bare.providerID, 'opencode')
+  const bareAnthropic = config.resolveOpenCodeModel('deepseek-chat')
+  assert.equal(bareAnthropic.providerID, 'deepseek')
+  const unknownBare = config.resolveOpenCodeModel('totally-unknown-model')
+  assert.equal(unknownBare.providerID, 'opencode')
+  console.log('PASS provider resolution (base URLs, APIs, auth, compatibility)')
+}
+
+// 3. Credentials: env precedence per registry.
+{
+  process.env.ANTHROPIC_API_KEY = 'anth-key'
+  const anth = await auth.resolveOpenCodeCredential({ providerID: 'anthropic' })
+  assert.equal(anth.token, 'anth-key')
+  assert.equal(anth.source, 'env:ANTHROPIC_API_KEY')
+  delete process.env.ANTHROPIC_API_KEY
+  await assert.rejects(
+    () => auth.resolveOpenCodeCredential({ providerID: 'anthropic' }),
+    /ANTHROPIC_API_KEY/,
+  )
+
+  process.env.GEMINI_API_KEY = 'gem-key'
+  const google = await auth.resolveOpenCodeCredential({ providerID: 'google' })
+  assert.equal(google.token, 'gem-key')
+  delete process.env.GEMINI_API_KEY
+
+  process.env.DEEPSEEK_API_KEY = 'ds-key'
+  const deepseek = await auth.resolveOpenCodeCredential({ providerID: 'deepseek' })
+  assert.equal(deepseek.token, 'ds-key')
+  delete process.env.DEEPSEEK_API_KEY
+
+  assert.deepEqual(
+    config.getProviderEnvCandidates('anthropic', undefined).slice(0, 2),
+    ['ANTHROPIC_API_KEY'],
+  )
+  console.log('PASS provider credential env precedence')
+}
+
+// 4. Bridge: direct Anthropic call, OpenAI chat translation, reasoning deltas.
+const requests: Array<{ url: string; headers: Record<string, any>; body: any }> = []
+let respond: (req: { url: string; headers: Record<string, any>; body: any }, res: ServerResponse) => void =
+  (req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({}))
+  }
+
+const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+  let raw = ''
+  req.on('data', chunk => (raw += chunk))
+  req.on('end', () => {
+    let body: any
+    try {
+      body = raw ? JSON.parse(raw) : {}
+    } catch {
+      body = raw
+    }
+    const entry = { url: req.url ?? '', headers: req.headers, body }
+    requests.push(entry)
+    respond(entry, res)
+  })
+})
+await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
+const address = server.address()
+assert(address && typeof address === 'object')
+const port = address.port
+
+try {
+  process.env.ANTHROPIC_API_KEY = 'test-anthropic-key'
+  writeFileSync(
+    join(configDir, 'opencode.json'),
+    JSON.stringify({
+      providers: {
+        anthropic: {
+          baseURL: `http://127.0.0.1:${port}/anthropic/v1`,
+        },
+        deepseek: {
+          baseURL: `http://127.0.0.1:${port}/deepseek/v1`,
+        },
+        openai: {
+          baseURL: `http://127.0.0.1:${port}/openai/v1`,
+        },
+      },
+    }),
+  )
+  const bridgeFetch = bridge.createOpenCodeFetch()
+
+  // 4a. Anthropic provider: native Messages passthrough with x-api-key + version.
+  respond = (_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(
+      JSON.stringify({
+        id: 'msg_anth',
+        type: 'message',
+        role: 'assistant',
+        model: 'claude-haiku-4-5',
+        content: [{ type: 'text', text: 'anthropic ok' }],
+        stop_reason: 'end_turn',
+        stop_sequence: null,
+        usage: { input_tokens: 3, output_tokens: 2 },
+      }),
+    )
+  }
+  let res = await bridgeFetch('http://opencode.local/v1/messages', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      model: 'anthropic/claude-haiku-4-5',
+      max_tokens: 16,
+      messages: [{ role: 'user', content: 'hi' }],
+      stream: false,
+    }),
+  })
+  assert.equal(res.status, 200)
+  const anthJson = await res.json()
+  assert.equal(anthJson.content[0].text, 'anthropic ok')
+  const anthReq = requests.at(-1)!
+  assert.equal(anthReq.url, '/anthropic/v1/messages')
+  assert.equal(anthReq.headers['x-api-key'], 'test-anthropic-key')
+  assert.equal(anthReq.headers.authorization, undefined)
+  assert.equal(anthReq.headers['anthropic-version'], '2023-06-01')
+  assert.equal(anthReq.body.model, 'claude-haiku-4-5')
+
+  // 4b. DeepSeek provider: chat-completions translation, max_tokens, reasoning_content.
+  process.env.DEEPSEEK_API_KEY = 'test-ds-key'
+  respond = (req, serverRes) => {
+    if (req.body.stream) {
+      serverRes.writeHead(200, { 'content-type': 'text/event-stream' })
+      serverRes.write(
+        'data: {"id":"chatcmpl-1","choices":[{"delta":{"reasoning_content":"think"}}]}\n\n',
+      )
+      serverRes.write(
+        'data: {"id":"chatcmpl-1","choices":[{"delta":{"content":"answer"},"finish_reason":"stop"}]}\n\n',
+      )
+      serverRes.write('data: [DONE]\n\n')
+      serverRes.end()
+      return
+    }
+    serverRes.writeHead(200, { 'content-type': 'application/json' })
+    serverRes.end(
+      JSON.stringify({
+        id: 'chatcmpl-1',
+        choices: [{ message: { role: 'assistant', content: 'ds ok' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 4, completion_tokens: 2 },
+      }),
+    )
+  }
+  res = await bridgeFetch('http://opencode.local/v1/messages', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      model: 'deepseek/deepseek-chat',
+      max_tokens: 24,
+      messages: [{ role: 'user', content: 'hi' }],
+      stream: false,
+    }),
+  })
+  assert.equal(res.status, 200)
+  const dsJson = await res.json()
+  assert.equal(dsJson.content[0].text, 'ds ok')
+  const dsReq = requests.at(-1)!
+  assert.equal(dsReq.url, '/deepseek/v1/chat/completions')
+  assert.equal(dsReq.headers.authorization, 'Bearer test-ds-key')
+  assert.equal(dsReq.body.max_tokens, 24)
+  assert.equal(dsReq.body.max_completion_tokens, undefined)
+  assert.equal(dsReq.body.stream_options, undefined)
+
+  res = await bridgeFetch('http://opencode.local/v1/messages', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      model: 'deepseek/deepseek-chat',
+      max_tokens: 24,
+      messages: [{ role: 'user', content: 'hi' }],
+      stream: true,
+    }),
+  })
+  assert.equal(res.status, 200)
+  const sse = await res.text()
+  assert.match(sse, /"type":"thinking_delta"/)
+  assert.match(sse, /"thinking":"think"/)
+  assert.match(sse, /"text":"answer"/)
+
+  // 4c. OpenAI provider: responses default, bearer auth, max_completion_tokens on chat.
+  process.env.OPENAI_API_KEY = 'test-openai-key'
+  respond = (req, serverRes) => {
+    if (req.url.endsWith('/responses')) {
+      serverRes.writeHead(200, { 'content-type': 'application/json' })
+      serverRes.end(
+        JSON.stringify({
+          id: 'resp_1',
+          object: 'response',
+          status: 'completed',
+          output: [
+            {
+              type: 'message',
+              role: 'assistant',
+              content: [{ type: 'output_text', text: 'openai ok' }],
+            },
+          ],
+          usage: { input_tokens: 4, output_tokens: 2 },
+        }),
+      )
+      return
+    }
+    serverRes.writeHead(200, { 'content-type': 'text/event-stream' })
+    serverRes.write(
+      'data: {"id":"chatcmpl-2","choices":[{"delta":{"content":"hi"},"finish_reason":"stop"}]}\n\n',
+    )
+    serverRes.write('data: [DONE]\n\n')
+    serverRes.end()
+  }
+  res = await bridgeFetch('http://opencode.local/v1/messages', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      model: 'openai/gpt-4.1',
+      max_tokens: 16,
+      messages: [{ role: 'user', content: 'hi' }],
+      stream: false,
+    }),
+  })
+  assert.equal(res.status, 200)
+  const oaJson = await res.json()
+  assert.equal(oaJson.content[0].text, 'openai ok')
+  const oaReq = requests.at(-1)!
+  assert.equal(oaReq.url, '/openai/v1/responses')
+  assert.equal(oaReq.headers.authorization, 'Bearer test-openai-key')
+  assert.equal(oaReq.body.max_output_tokens, 16)
+
+  // 4d. Paid gating error hints at the provider env var (non-local provider).
+  delete process.env.ANTHROPIC_API_KEY
+  writeFileSync(
+    join(configDir, 'opencode.json'),
+    JSON.stringify({ providers: {} }),
+  )
+  res = await bridgeFetch('http://opencode.local/v1/messages', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      model: 'anthropic/claude-haiku-4-5',
+      max_tokens: 16,
+      messages: [{ role: 'user', content: 'hi' }],
+      stream: false,
+    }),
+  })
+  assert.equal(res.status, 401)
+  const gate = await res.json()
+  assert.match(gate.error.message, /ANTHROPIC_API_KEY/)
+  console.log('PASS bridge provider routing (anthropic direct, deepseek reasoning, openai responses, gating)')
+} finally {
+  const closed = new Promise<void>(resolve => server.close(() => resolve()))
+  server.closeAllConnections?.()
+  await closed
+  rmSync(tempRoot, { recursive: true, force: true })
+}
+
+// 5. Picker: provider-grouped options with non-selectable headers.
+{
+  // Paid models across providers are listed only when credentials are present.
+  process.env.ANTHROPIC_API_KEY = 'picker-anth'
+  process.env.OPENAI_API_KEY = 'picker-oa'
+  const options = modelOptions.getModelOptions()
+  const headers = options.filter((option: any) => option.header)
+  assert(headers.length >= 1, 'expected provider header rows')
+  assert(headers.some((option: any) => option.label === 'Anthropic'))
+  assert(options.some((option: any) => option.value === 'anthropic/claude-haiku-4-5'))
+  assert(options.some((option: any) => option.value === 'openai/gpt-4.1'))
+  assert(options.some((option: any) => option.value === 'opencode/deepseek-v4.1-flash-free'))
+  console.log('PASS provider-grouped model picker options')
+}
+
+console.log('All provider tests passed')

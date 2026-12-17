@@ -17,7 +17,9 @@
     "test:connect": "node --import tsx scripts/test-connect.mts",
     "test:openhop": "node --import tsx scripts/test-openhop.mts",
     "test:e2e": "node scripts/test-cli-mock.mjs",
-    "test:catalog": "node --import tsx scripts/test-catalog.mts"
+    "test:catalog": "node --import tsx scripts/test-catalog.mts",
+    "test:providers": "node --import tsx --import ./scripts/text-hooks.mjs scripts/test-providers.mts",
+    "catalog:parity": "node --import tsx scripts/check-catalog-parity.mts"
   },
   "devDependencies": {
     "@types/node": "26.6.12",

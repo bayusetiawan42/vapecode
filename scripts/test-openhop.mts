@@ -3,7 +3,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { createServer as createHttpServer, request as httpRequest } from 'node:http'
 import net from 'node:net'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 const tempRoot = mkdtempSync(join(tmpdir(), 'vapecode-openhop-'))
 const fakeWarpLog = join(tempRoot, 'warp.log')
@@ -343,8 +344,14 @@ try {
   const socksPort = socksAddress.port
   const torControlPort = torControlAddress.port
 
-  process.env.VAPECODE_MODELS_OFFLINE = '1'
-process.env.OPENCODE_DATA_DIR = join(tempRoot, 'data')
+  delete process.env.VAPECODE_MODELS_OFFLINE
+  delete process.env.VAPECODE_MODELS_URL
+  delete process.env.VAPECODE_SKIP_MODELS_SYNC
+  process.env.VAPECODE_MODELS_PATH = resolve(
+    dirname(fileURLToPath(import.meta.url)),
+    'fixtures/models-catalog.json',
+  )
+  process.env.OPENCODE_DATA_DIR = join(tempRoot, 'data')
   process.env.OPENCODE_CONFIG_DIR = join(tempRoot, 'config')
   process.env.OPENCODE_BASE_URL = `http://127.0.0.1:${upstreamPort}/inference`
   process.env.OPENCODE_MODEL = 'opencode/deepseek-v4.1-flash-free'
@@ -359,7 +366,7 @@ process.env.OPENCODE_DATA_DIR = join(tempRoot, 'data')
 
   const { createOpenCodeFetch } = await import('../src/services/opencode/bridge.ts')
   const connect = await import('../src/services/opencode/connect.ts')
-  const catalog = await import('../src/services/opencode/catalog.ts')
+  const catalog = await import('../src/services/opencode/catalogSync.ts')
   const egress = await import('../src/services/openhop/egress.ts')
 
   const bridgeFetch = createOpenCodeFetch()
@@ -447,7 +454,7 @@ process.env.OPENCODE_DATA_DIR = join(tempRoot, 'data')
   assert.equal(socksConnections.length, 1)
   console.log('PASS paid Anthropic route stays direct after /connect')
 
-  const paidChatModel = Object.values(catalog.OPENCODE_MODELS).find(
+  const paidChatModel = Object.values(catalog.getOpenCodeModels()).find(
     model => !model.free && model.api === 'chat-completions',
   )
   assert(paidChatModel, 'expected a paid chat-completions model in the catalog')

@@ -112,9 +112,8 @@ Any `provider/model` works — including custom providers in `opencode.json`.
 All six OpenCode language APIs are supported: `chat-completions`,
 `messages`, `responses`, `generate-content`, `interactions`, and
 `mistral-chat`. The model/provider catalog syncs online from models.dev
-(with a disk cache and the bundled catalog as offline fallback); run
-`vapecode models refresh [--force]` to update it manually or
-`vapecode models list [provider]` to inspect it.
+(with a disk cache); run `vapecode models refresh [--force]` to update it
+manually or `vapecode models list [provider]` to inspect it.
 
 ## Development
 
@@ -135,7 +134,7 @@ Run the tests (no network or credentials required):
 
 ```sh
 npm run test:bridge    # protocol translation + streaming + tools
-npm run test:catalog   # models/providers catalog sync, cache, offline fallback
+npm run test:catalog   # models/providers dynamic catalog sync, cache
 npm run test:connect   # device OAuth, refresh, revoke
 npm run test:openhop   # gateway routing + SOCKS5
 npm run test:e2e       # full CLI loop against a mock upstream

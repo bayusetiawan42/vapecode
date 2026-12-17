@@ -124,7 +124,8 @@ export function ModelPicker(t0) {
   const selectOptions = t5;
   let t6;
   if ($[14] !== initialValue || $[15] !== selectOptions) {
-    t6 = selectOptions.some(_ => _.value === initialValue) ? initialValue : selectOptions[0]?.value ?? undefined;
+    const selectableOptions = selectOptions.filter(_ => !_.disabled);
+    t6 = selectableOptions.some(_ => _.value === initialValue) ? initialValue : selectableOptions[0]?.value ?? undefined;
     $[14] = initialValue;
     $[15] = selectOptions;
     $[16] = t6;
@@ -389,7 +390,8 @@ function _temp4() {}
 function _temp3(opt_0) {
   return {
     ...opt_0,
-    value: opt_0.value === null ? NO_PREFERENCE : opt_0.value
+    value: opt_0.value === null ? NO_PREFERENCE : opt_0.value,
+    ...(opt_0.header ? { disabled: true } : {})
   };
 }
 function _temp2(s_0) {

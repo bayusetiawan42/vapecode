@@ -282,7 +282,7 @@ const reducer = <T>(state: State<T>, action: Action<T>): State<T> => {
       }
 
       const item = state.optionMap.get(action.value)
-      if (!item) {
+      if (!item || item.disabled) {
         return state
       }
 
@@ -436,8 +436,9 @@ const createDefaultState = <T>({
       : options.length
 
   const optionMap = new OptionMap<T>(options)
-  const focusedItem =
-    initialFocusValue !== undefined && optionMap.get(initialFocusValue)
+  const requestedItem =
+    initialFocusValue !== undefined ? optionMap.get(initialFocusValue) : undefined
+  const focusedItem = requestedItem && !requestedItem.disabled ? requestedItem : undefined
   const focusedValue = focusedItem ? initialFocusValue : optionMap.first?.value
 
   let visibleFromIndex = 0
@@ -593,12 +594,12 @@ export function useSelectNavigation<T>({
     if (state.focusedValue === undefined) {
       return undefined
     }
-    const exists = options.some(opt => opt.value === state.focusedValue)
+    const exists = options.some(opt => opt.value === state.focusedValue && opt.disabled !== true)
     if (exists) {
       return state.focusedValue
     }
-    // Fall back to first option if focused value doesn't exist
-    return options[0]?.value
+    // Fall back to first selectable option if focused value doesn't exist
+    return options.find(opt => opt.disabled !== true)?.value
   }, [state.focusedValue, options])
 
   const isInInput = useMemo(() => {

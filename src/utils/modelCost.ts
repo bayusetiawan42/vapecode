@@ -3,7 +3,7 @@ import type { AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS } from 
 import { logEvent } from 'src/services/analytics/index.js'
 import { setHasUnknownModelCost } from '../bootstrap/state.js'
 import { isFastModeEnabled } from './fastMode.js'
-import { getOpenCodeCatalogModel } from '../services/opencode/catalog.js'
+import { getOpenCodeCatalogModel, getProviderCatalogModel } from '../services/opencode/catalogSync.js'
 import {
   CLAUDE_3_5_HAIKU_CONFIG,
   CLAUDE_3_5_V2_SONNET_CONFIG,
@@ -143,12 +143,21 @@ function tokensToUSDCost(modelCosts: ModelCosts, usage: Usage): number {
 }
 
 function getOpenCodeModelCosts(model: string): ModelCosts | undefined {
-  const direct = getOpenCodeCatalogModel(model)
-  const stripped = model.startsWith('opencode/')
-    ? model.slice('opencode/'.length)
-    : undefined
-  const entry =
-    direct ?? (stripped ? getOpenCodeCatalogModel(stripped) : undefined)
+  let entry = getOpenCodeCatalogModel(model)
+  if (!entry) {
+    const slash = model.indexOf('/')
+    if (slash > 0) {
+      const providerID = model.slice(0, slash)
+      const modelID = model.slice(slash + 1)
+      entry = getProviderCatalogModel(providerID, modelID)
+    }
+  }
+  if (!entry) {
+    const stripped = model.startsWith('opencode/')
+      ? model.slice('opencode/'.length)
+      : undefined
+    entry = stripped ? getOpenCodeCatalogModel(stripped) : undefined
+  }
   if (!entry) return undefined
   return {
     inputTokens: entry.inputPrice,

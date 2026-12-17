@@ -101,8 +101,11 @@ const env = {
   DISABLE_TELEMETRY: "1",
   DISABLE_ERROR_REPORTING: "1",
   VAPECODE_OPENHOP_DISABLE: "1",
-  VAPECODE_MODELS_OFFLINE: "1",
+  VAPECODE_MODELS_PATH: resolve(root, "scripts", "fixtures", "models-catalog.json"),
 };
+delete env.VAPECODE_MODELS_OFFLINE;
+delete env.VAPECODE_SKIP_MODELS_SYNC;
+delete env.VAPECODE_MODELS_URL;
 
 const args = [
   "--import",
