@@ -2,7 +2,7 @@
 import {
   getCatalog,
   refreshCatalog,
-} from '../../services/opencode/catalogSync.js';
+} from '../../services/provider/catalogSync.js';
 import { writeToStdout } from '../../utils/process.js';
 
 function formatTimestamp(ms: number | undefined): string {

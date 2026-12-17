@@ -31,7 +31,7 @@ import { capitalize } from '../stringUtils.js'
 import {
   getDefaultOpenCodeModelString,
   getSmallFastOpenCodeModelString,
-} from '../../services/opencode/config.js'
+} from '../../services/provider/config.js'
 
 export type ModelShortName = string
 export type ModelName = string

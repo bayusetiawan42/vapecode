@@ -222,12 +222,12 @@ try {
   const baseUrl = `http://127.0.0.1:${address.port}`
   process.env.OPENCODE_CONSOLE_URL = baseUrl
 
-  const connect = await import('../src/services/opencode/connect.ts')
-  const auth = await import('../src/services/opencode/auth.ts')
+  const connect = await import('../src/services/provider/connect.ts')
+  const auth = await import('../src/services/provider/auth.ts')
   const modelOptions = await import('../src/utils/model/modelOptions.ts')
-  const catalog = await import('../src/services/opencode/catalogSync.ts')
-  const config = await import('../src/services/opencode/config.ts')
-  const bridge = await import('../src/services/opencode/bridge.ts')
+  const catalog = await import('../src/services/provider/catalogSync.ts')
+  const config = await import('../src/services/provider/config.ts')
+  const bridge = await import('../src/services/provider/bridge.ts')
   const bridgeFetch = bridge.createOpenCodeFetch()
 
   assert.equal(connect.getOpenCodeConnectStatus().connected, false)

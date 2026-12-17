@@ -1,5 +1,5 @@
 import type { BetaContentBlock, BetaWebSearchTool20250305 } from "@anthropic-ai/sdk/resources/beta/messages/messages.mjs";
-import { resolveOpenCodeModel } from "../../services/opencode/config.js";
+import { resolveOpenCodeModel } from "../../services/provider/config.js";
 import type { PermissionResult } from "../../utils/permissions/PermissionResult.js";
 import { z } from "zod/v4";
 import { getFeatureValue_CACHED_MAY_BE_STALE } from "../../services/analytics/growthbook.js";

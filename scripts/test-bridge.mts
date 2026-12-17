@@ -4,7 +4,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { createOpenCodeFetch } from '../src/services/opencode/bridge.ts'
+import { createOpenCodeFetch } from '../src/services/provider/bridge.ts'
 
 // Test fixtures: isolate config/data dirs and use the local catalog fixture.
 const testConfigDir = mkdtempSync(join(tmpdir(), 'vapecode-bridge-config-'))

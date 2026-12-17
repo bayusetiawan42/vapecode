@@ -364,9 +364,9 @@ try {
   delete process.env.XDG_DATA_HOME
   delete process.env.XDG_CONFIG_HOME
 
-  const { createOpenCodeFetch } = await import('../src/services/opencode/bridge.ts')
-  const connect = await import('../src/services/opencode/connect.ts')
-  const catalog = await import('../src/services/opencode/catalogSync.ts')
+  const { createOpenCodeFetch } = await import('../src/services/provider/bridge.ts')
+  const connect = await import('../src/services/provider/connect.ts')
+  const catalog = await import('../src/services/provider/catalogSync.ts')
   const egress = await import('../src/services/openhop/egress.ts')
 
   const bridgeFetch = createOpenCodeFetch()

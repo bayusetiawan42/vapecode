@@ -36,7 +36,7 @@ Other scripts: `scripts/check-missing.mjs`, `scripts/check-packages.mjs` (stub/p
 - `tsconfig.json` `paths` maps native/optional deps (`bun:bundle`, `color-diff-napi`, `@ant/*`, etc.) to `src/vendor-stubs/*` and `src/native-ts/*`. `src/bun-bundle.ts` implements the `feature()` gate (returns false in external builds).
 - `scripts/build-standalone.mjs` bundles via esbuild into one ESM file; patches esbuild's throwing `__require` helper into a tolerant `createRequire` wrapper. `scripts/build-sea.mjs` wraps that bundle with Node 26 `--build-sea`.
 
-**Provider backend** (`src/services/provider/`, with re-export shims in `src/services/opencode/`)
+**Provider backend** (`src/services/provider/`)
 Modeled on OpenCode's `packages/ai/src/providers/`: any provider (not just OpenCode) can be routed.
 - `registry.ts` — declarative provider definitions (`providerID` → baseURL, auth env/header, served language APIs, compatibility defaults, `supportsStreamOptions`, `freeEligible`, `apiPaths`). Registered: `opencode`, `anthropic`, `openai`, `google`, `openrouter`, `deepseek`, `openai-compatible`, `anthropic-compatible`; unknown providers get a synthesized generic definition.
 - `config.ts` — reads user's `opencode.json` / config+data dirs, provider/model catalog, model resolution (`resolveOpenCodeModel` returns provider, API kind, base URL, auth style, free/freeEligible, compatibility). Bare model IDs resolve across providers (OpenCode first); default model `opencode/deepseek-v4.1-flash-free`.

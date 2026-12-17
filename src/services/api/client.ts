@@ -17,7 +17,7 @@ import {
   isFirstPartyAnthropicBaseUrl,
 } from 'src/utils/model/providers.js'
 import { getProxyFetchOptions } from 'src/utils/proxy.js'
-import { createOpenCodeFetch } from 'src/services/opencode/bridge.js'
+import { createOpenCodeFetch } from 'src/services/provider/bridge.js'
 import {
   getIsNonInteractiveSession,
   getSessionId,

@@ -8,14 +8,14 @@ import {
   isLocalOpenCodeUrl,
   loadOpenCodeConfig,
   resolveOpenCodeModel,
-} from '../../services/opencode/config.js'
+} from '../../services/provider/config.js'
 import {
   getOpenCodeModels,
   getProviderCatalogModels,
   getProviderModelMetadata,
   listCatalogProviders,
   type OpenCodeCatalogModel,
-} from '../../services/opencode/catalogSync.js'
+} from '../../services/provider/catalogSync.js'
 import {
   PREFERRED_PROVIDER_ORDER,
   catalogProviderIdFor,

@@ -4,7 +4,7 @@ import * as React from 'react';
 import { color, Text } from '../ink.js';
 import type { MCPServerConnection } from '../services/mcp/types.js';
 import { isClaudeAISubscriber } from './auth.js';
-import { getDefaultOpenCodeSelection } from '../services/opencode/config.js';
+import { getDefaultOpenCodeSelection } from '../services/provider/config.js';
 import { getLargeMemoryFiles, getMemoryFiles, MAX_MEMORY_CHARACTER_COUNT } from './claudemd.js';
 import { getDoctorDiagnostic } from './doctorDiagnostic.js';
 import { getAWSRegion, getDefaultVertexRegion, isEnvTruthy } from './envUtils.js';

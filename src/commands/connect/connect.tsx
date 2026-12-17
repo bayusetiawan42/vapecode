@@ -9,7 +9,7 @@ import {
   startOpenCodeDeviceAuth,
   type OpenCodeConnectTarget,
   type OpenCodeDeviceSession,
-} from '../../services/opencode/connect.js'
+} from '../../services/provider/connect.js'
 
 type Props = {
   onDone: LocalJSXCommandOnDone

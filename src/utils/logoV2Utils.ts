@@ -1,5 +1,5 @@
 import { getDirectConnectServerUrl, getSessionId } from '../bootstrap/state.js'
-import { OPENCODE_DEFAULT_PROVIDER, getDefaultOpenCodeSelection } from '../services/opencode/config.js'
+import { OPENCODE_DEFAULT_PROVIDER, getDefaultOpenCodeSelection } from '../services/provider/config.js'
 import { stringWidth } from '../ink/stringWidth.js'
 import type { LogOption } from '../types/logs.js'
 import { getCwd } from './cwd.js'

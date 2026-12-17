@@ -2,7 +2,7 @@ import type { LocalCommandCall } from '../../types/command.js'
 import {
   getOpenCodeConnectStatus,
   revokeOpenCodeConnectCredential,
-} from '../../services/opencode/connect.js'
+} from '../../services/provider/connect.js'
 
 export const call: LocalCommandCall = async () => {
   const status = getOpenCodeConnectStatus()

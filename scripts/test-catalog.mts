@@ -13,7 +13,7 @@ import {
   getProviderModelMetadata,
   refreshCatalog,
   resetCatalogState,
-} from '../src/services/opencode/catalogSync.ts'
+} from '../src/services/provider/catalogSync.ts'
 
 const tempRoot = mkdtempSync(join(tmpdir(), 'vapecode-catalog-'))
 const dataDir = join(tempRoot, 'data')
