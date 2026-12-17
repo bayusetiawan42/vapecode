@@ -53,18 +53,47 @@ catalog are replaced.
   environment variables or OpenCode config files still work.
 - macOS, Linux, and Windows are supported.
 
-## 🚀 Quick start
+## 🚀 Install (standalone, no clone needed)
+
+Vapecode ships as a single self-contained binary named **`vapecode`** — no
+OpenCode install, no OpenHop install, no Claude Code conflict.
+
+**macOS / Linux (and Windows in Git Bash):**
 
 ```sh
-git clone <your-fork-url> vapecode && cd vapecode
+curl -fsSL https://github.com/bayusetiawan42/vapecode/releases/latest/download/install.sh | sh
+```
+
+**Windows (PowerShell):**
+
+```powershell
+irm https://github.com/bayusetiawan42/vapecode/releases/latest/download/install.ps1 | iex
+```
+
+The installer downloads the native `vapecode` executable for your OS/arch
+(macOS arm64/x64, Linux x64/arm64, Windows x64) into `~/.vapecode` and links
+`vapecode` on your `PATH`. If no native build is available it falls back to the
+portable `vapecode.mjs` bundle automatically (requires Node.js 22.5+).
+
+```sh
+vapecode          # interactive TUI
+vapecode --version
+vapecode -p "list the files in this directory" --model opencode/deepseek-v4.1-flash-free
+```
+
+### Build from source
+
+```sh
+git clone https://github.com/bayusetiawan42/vapecode && cd vapecode
 npm install --legacy-peer-deps
 npm run dev
 ```
 
-`npm start` is the same entry point. For a one-shot prompt:
+`npm start` is the same entry point. Standalone artifacts can be built locally:
 
 ```sh
-npm run dev -- -p "list the files in this directory" --model opencode/deepseek-v4.1-flash-free
+npm run build:standalone   # dist/vapecode.mjs single-file bundle (any Node 22.5+)
+npm run build:exe          # dist/vapecode[.exe] native executable (Node 26+)
 ```
 
 The CLI supports the usual Claude Code options (`--help`), with `--model` taking
