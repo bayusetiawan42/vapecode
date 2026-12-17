@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="assets/Vaping_Claude.png" alt="Vapecode mascot" width="160" />
+
 <img src="assets/preview.png" alt="Vapecode preview" width="100%" />
 
 # Vapecode
