@@ -8,7 +8,7 @@ import { FAST_MODE_MODEL_DISPLAY, isFastModeAvailable, isFastModeCooldown, isFas
 import { Box, Text } from '../ink.js';
 import { useKeybindings } from '../keybindings/useKeybinding.js';
 import { useAppState, useSetAppState } from '../state/AppState.js';
-import { convertEffortValueToLevel, type EffortLevel, getDefaultEffortForModel, modelSupportsEffort, modelSupportsMaxEffort, resolvePickerEffortPersistence, toPersistableEffort } from '../utils/effort.js';
+import { convertEffortValueToLevel, type EffortLevel, getDefaultEffortForModel, getSupportedEffortLevels, modelSupportsEffort, modelSupportsMaxEffort, resolvePickerEffortPersistence, toPersistableEffort } from '../utils/effort.js';
 import { getDefaultMainLoopModel, type ModelSetting, modelDisplayString, parseUserSpecifiedModel } from '../utils/model/model.js';
 import { getModelOptions } from '../utils/model/modelOptions.js';
 import { getSettingsForSource, updateSettingsForSource } from '../utils/settings/settings.js';
@@ -146,19 +146,18 @@ export function ModelPicker(t0) {
   }
   const focusedModelName = t7;
   let focusedSupportsEffort;
-  let t8;
+  let focusedSupportedLevels;
   if ($[20] !== focusedValue) {
     const focusedModel = resolveOptionModel(focusedValue);
     focusedSupportsEffort = focusedModel ? modelSupportsEffort(focusedModel) : false;
-    t8 = focusedModel ? modelSupportsMaxEffort(focusedModel) : false;
+    focusedSupportedLevels = focusedModel ? getSupportedEffortLevels(focusedModel) : [];
     $[20] = focusedValue;
     $[21] = focusedSupportsEffort;
-    $[22] = t8;
+    $[22] = focusedSupportedLevels;
   } else {
     focusedSupportsEffort = $[21];
-    t8 = $[22];
+    focusedSupportedLevels = $[22];
   }
-  const focusedSupportsMax = t8;
   let t9;
   if ($[23] !== focusedValue) {
     t9 = getDefaultEffortLevelForOption(focusedValue);
@@ -168,7 +167,8 @@ export function ModelPicker(t0) {
     t9 = $[24];
   }
   const focusedDefaultEffort = t9;
-  const displayEffort = effort === "max" && !focusedSupportsMax ? "high" : effort;
+  const focusedSupportsMax = focusedSupportedLevels.includes("max");
+  const displayEffort = effort && focusedSupportsEffort && !focusedSupportedLevels.includes(effort) ? clampEffortToSupported(effort, focusedSupportedLevels) : effort;
   let t10;
   if ($[25] !== effortValue || $[26] !== hasToggledEffort) {
     t10 = value => {
@@ -185,17 +185,17 @@ export function ModelPicker(t0) {
   }
   const handleFocus = t10;
   let t11;
-  if ($[28] !== focusedDefaultEffort || $[29] !== focusedSupportsEffort || $[30] !== focusedSupportsMax) {
+  if ($[28] !== focusedDefaultEffort || $[29] !== focusedSupportsEffort || $[30] !== focusedSupportedLevels) {
     t11 = direction => {
       if (!focusedSupportsEffort) {
         return;
       }
-      setEffort(prev => cycleEffortLevel(prev ?? focusedDefaultEffort, direction, focusedSupportsMax));
+      setEffort(prev => cycleEffortLevel(prev ?? focusedDefaultEffort, direction, focusedSupportedLevels));
       setHasToggledEffort(true);
     };
     $[28] = focusedDefaultEffort;
     $[29] = focusedSupportsEffort;
-    $[30] = focusedSupportsMax;
+    $[30] = focusedSupportedLevels;
     $[31] = t11;
   } else {
     t11 = $[31];
@@ -402,6 +402,7 @@ function _temp(s) {
 }
 function resolveOptionModel(value?: string): string | undefined {
   if (!value) return undefined;
+  if (value.startsWith('__provider__:')) return undefined;
   return value === NO_PREFERENCE ? getDefaultMainLoopModel() : parseUserSpecifiedModel(value);
 }
 function EffortLevelIndicator(t0) {
@@ -430,16 +431,28 @@ function EffortLevelIndicator(t0) {
   }
   return t4;
 }
-function cycleEffortLevel(current: EffortLevel, direction: 'left' | 'right', includeMax: boolean): EffortLevel {
-  const levels: EffortLevel[] = includeMax ? ['low', 'medium', 'high', 'max'] : ['low', 'medium', 'high'];
+function clampEffortToSupported(level: EffortLevel, supported: EffortLevel[]): EffortLevel {
+  if (supported.length === 0) return level;
+  if (supported.includes(level)) return level;
+  const order: EffortLevel[] = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+  const targetIndex = order.indexOf(level);
+  for (let index = targetIndex; index >= 0; index -= 1) {
+    if (supported.includes(order[index]!)) return order[index]!;
+  }
+  return supported[0]!;
+}
+function cycleEffortLevel(current: EffortLevel, direction: 'left' | 'right', supported: EffortLevel[]): EffortLevel {
+  const levels = supported.length > 0 ? supported : ['low', 'medium', 'high'];
   // If the current level isn't in the cycle (e.g. 'max' after switching to a
-  // non-Opus model), clamp to 'high'.
+  // model without max support), clamp to the nearest supported level.
   const idx = levels.indexOf(current);
-  const currentIndex = idx !== -1 ? idx : levels.indexOf('high');
+  const clamped = idx !== -1 ? current : clampEffortToSupported(current, levels);
+  const currentIndex = levels.indexOf(clamped) !== -1 ? levels.indexOf(clamped) : levels.indexOf('high');
+  const safeIndex = currentIndex !== -1 ? currentIndex : 0;
   if (direction === 'right') {
-    return levels[(currentIndex + 1) % levels.length]!;
+    return levels[(safeIndex + 1) % levels.length]!;
   } else {
-    return levels[(currentIndex - 1 + levels.length) % levels.length]!;
+    return levels[(safeIndex - 1 + levels.length) % levels.length]!;
   }
 }
 function getDefaultEffortLevelForOption(value?: string): EffortLevel {

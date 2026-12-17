@@ -1134,6 +1134,45 @@ function responsesStopReason(
   return hasToolCalls ? 'tool_use' : 'end_turn'
 }
 
+function requestedEffortFromBody(body: Json): string | undefined {
+  const effort = body?.output_config?.effort
+  if (typeof effort === 'string' && effort.trim()) return effort.trim().toLowerCase()
+  return undefined
+}
+
+function thinkingBudgetEffort(body: Json): string | undefined {
+  if (body?.thinking?.type !== 'enabled') return undefined
+  const budget = typeof body.thinking.budget_tokens === 'number' ? body.thinking.budget_tokens : 0
+  return budget <= 2048 ? 'low' : budget >= 16000 ? 'high' : 'medium'
+}
+
+function geminiThinkingEffort(effort: string): string {
+  // Gemini's generate-content thinkingLevel accepts minimal/low/medium/high.
+  if (effort === 'xhigh' || effort === 'max') return 'high'
+  if (effort === 'none') return 'minimal'
+  return effort
+}
+
+function applyOpenAIChatReasoning(request: Json, body: Json, resolved: ResolvedOpenCodeModel): void {
+  const effort = requestedEffortFromBody(body) ?? thinkingBudgetEffort(body)
+  if (!effort) return
+  const providerID = resolved.providerID
+  if (providerID === 'openrouter') {
+    request.reasoning = { effort }
+    return
+  }
+  if (providerID === 'deepseek') {
+    if (effort === 'none') {
+      request.thinking = { type: 'disabled' }
+    } else {
+      request.reasoning_effort = effort
+      request.thinking = { type: 'enabled' }
+    }
+    return
+  }
+  request.reasoning_effort = effort
+}
+
 // ---------------------------------------------------------------------------
 // OpenAI Responses API
 // ---------------------------------------------------------------------------
@@ -1271,10 +1310,9 @@ function buildResponsesRequest(
       request.parallel_tool_calls = false
     }
   }
-  if (body.thinking?.type === 'enabled') {
-    const budget = typeof body.thinking.budget_tokens === 'number' ? body.thinking.budget_tokens : 0
-    const effort = budget <= 2048 ? 'low' : budget >= 16000 ? 'high' : 'medium'
-    request.reasoning = { effort, summary: 'auto' }
+  const responsesEffort = requestedEffortFromBody(body) ?? thinkingBudgetEffort(body)
+  if (responsesEffort) {
+    request.reasoning = { effort: responsesEffort, summary: 'auto' }
   }
   return { request, toolCompat }
 }
@@ -1641,7 +1679,16 @@ function buildGeminiRequest(
   if (Array.isArray(body.stop_sequences) && body.stop_sequences.length > 0) {
     generationConfig.stopSequences = body.stop_sequences
   }
-  if (body.thinking?.type === 'enabled') {
+  const geminiEffort = requestedEffortFromBody(body)
+  if (geminiEffort) {
+    generationConfig.thinkingConfig = {
+      includeThoughts: true,
+      thinkingLevel: geminiThinkingEffort(geminiEffort),
+    }
+    if (geminiEffort === 'none') {
+      generationConfig.thinkingConfig.thinkingBudget = 0
+    }
+  } else if (body.thinking?.type === 'enabled') {
     generationConfig.thinkingConfig = { includeThoughts: true }
     if (typeof body.thinking.budget_tokens === 'number') {
       generationConfig.thinkingConfig.thinkingBudget = body.thinking.budget_tokens
@@ -1897,6 +1944,15 @@ function buildInteractionsRequest(
       const name = mapAnthropicToolChoiceName(body.tool_choice, toolCompat)
       if (name) generationConfig.tool_choice = { allowed_tools: { mode: 'any', tools: [name] } }
     }
+  }
+  const interactionsEffort = requestedEffortFromBody(body)
+  if (interactionsEffort) {
+    generationConfig.thinking_level = interactionsEffort
+    generationConfig.thinking_summaries = 'auto'
+  } else if (body.thinking?.type === 'enabled') {
+    const budgetEffort = thinkingBudgetEffort(body)
+    generationConfig.thinking_level = budgetEffort ?? 'high'
+    generationConfig.thinking_summaries = 'auto'
   }
   if (Object.keys(generationConfig).length > 0) request.generation_config = generationConfig
   return { request, toolCompat }
@@ -2248,9 +2304,9 @@ function buildMistralRequest(
       request.parallel_tool_calls = false
     }
   }
-  if (body.thinking?.type === 'enabled') {
-    const budget = typeof body.thinking.budget_tokens === 'number' ? body.thinking.budget_tokens : 0
-    request.reasoning_effort = budget <= 2048 ? 'low' : budget >= 16000 ? 'high' : 'medium'
+  const mistralEffort = requestedEffortFromBody(body) ?? thinkingBudgetEffort(body)
+  if (mistralEffort) {
+    request.reasoning_effort = mistralEffort
   }
   const extraBody = resolved.provider?.body
   if (extraBody && typeof extraBody === 'object') {
@@ -2458,6 +2514,7 @@ function buildOpenAIRequest(
       request.stream_options = { include_usage: true }
     }
   }
+  applyOpenAIChatReasoning(request, body, resolved)
   const extraBody = resolved.provider?.body
   if (extraBody && typeof extraBody === 'object') {
     return { openaiBody: { ...request, ...extraBody }, toolCompat }

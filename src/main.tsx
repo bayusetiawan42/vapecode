@@ -990,9 +990,9 @@ async function run(): Promise<CommanderCommand> {
     return Number.isFinite(n) ? n : undefined;
   }).hideHelp()).option('--from-pr [value]', 'Resume a session linked to a PR by PR number/URL, or open interactive picker with optional search term', value => value || true).option('--no-session-persistence', 'Disable session persistence - sessions will not be saved to disk and cannot be resumed (only works with --print)').addOption(new Option('--resume-session-at <message id>', 'When resuming, only messages up to and including the assistant message with <message.id> (use with --resume in print mode)').argParser(String).hideHelp()).addOption(new Option('--rewind-files <user-message-id>', 'Restore files to state at the specified user message and exit (requires --resume)').hideHelp())
   // @[MODEL LAUNCH]: Update the example model ID in the --model help text.
-  .option('--model <model>', `Model for the current session, as provider/model (e.g. 'opencode/deepseek-v4.1-flash-free').`).addOption(new Option('--effort <level>', `Effort level for the current session (low, medium, high, max)`).argParser((rawValue: string) => {
+  .option('--model <model>', `Model for the current session, as provider/model (e.g. 'opencode/deepseek-v4.1-flash-free').`).addOption(new Option('--effort <level>', `Effort level for the current session (none, minimal, low, medium, high, xhigh, max)`).argParser((rawValue: string) => {
     const value = rawValue.toLowerCase();
-    const allowed = ['low', 'medium', 'high', 'max'];
+    const allowed = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
     if (!allowed.includes(value)) {
       throw new InvalidArgumentError(`It must be one of: ${allowed.join(', ')}`);
     }
@@ -4312,7 +4312,7 @@ async function run(): Promise<CommanderCommand> {
 
   // vapecode models
   const modelsCommand = program.command('models').description('Manage the synced OpenCode models/providers catalog');
-  modelsCommand.command('refresh').description('Refresh the models/providers catalog from models.dev').option('--force', 'Ignore cache freshness and ETag, always re-download').action(async (options: {
+  modelsCommand.command('refresh').description('Refresh the models/providers catalog from OpenCode provider catalogs (models.dev fallback)').option('--force', 'Ignore cache freshness and ETag, always re-download').action(async (options: {
     force?: boolean;
   }) => {
     const {

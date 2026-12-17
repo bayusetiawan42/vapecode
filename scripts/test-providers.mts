@@ -443,6 +443,90 @@ try {
   assert.equal(oaReq.headers.authorization, 'Bearer test-openai-key')
   assert.equal(oaReq.body.max_output_tokens, 16)
 
+  // 4c-2. Effort levels from Anthropic output_config map per API/protocol.
+  respond = (req, serverRes) => {
+    if (req.url.endsWith('/responses')) {
+      serverRes.writeHead(200, { 'content-type': 'application/json' })
+      serverRes.end(
+        JSON.stringify({
+          id: 'resp_effort',
+          object: 'response',
+          status: 'completed',
+          output: [
+            {
+              type: 'message',
+              role: 'assistant',
+              content: [{ type: 'output_text', text: 'openai effort ok' }],
+            },
+          ],
+          usage: { input_tokens: 4, output_tokens: 2 },
+        }),
+      )
+      return
+    }
+    serverRes.writeHead(200, { 'content-type': 'application/json' })
+    serverRes.end(
+      JSON.stringify({
+        id: 'chatcmpl-effort',
+        choices: [{ message: { role: 'assistant', content: 'effort ok' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 4, completion_tokens: 2 },
+      }),
+    )
+  }
+  // OpenAI Responses: max effort -> reasoning.effort (catalog levels pass through).
+  res = await bridgeFetch('http://opencode.local/v1/messages', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      model: 'openai/gpt-4.1',
+      max_tokens: 16,
+      messages: [{ role: 'user', content: 'hi' }],
+      output_config: { effort: 'max' },
+      stream: false,
+    }),
+  })
+  assert.equal(res.status, 200)
+  await res.json()
+  const effortOaReq = requests.at(-1)!
+  assert.equal(effortOaReq.url, '/openai/v1/responses')
+  assert.deepEqual(effortOaReq.body.reasoning, { effort: 'max', summary: 'auto' })
+
+  // DeepSeek chat: effort -> reasoning_effort + thinking enabled; none disables.
+  process.env.DEEPSEEK_API_KEY = 'test-ds-key'
+  res = await bridgeFetch('http://opencode.local/v1/messages', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      model: 'deepseek/deepseek-chat',
+      max_tokens: 16,
+      messages: [{ role: 'user', content: 'hi' }],
+      output_config: { effort: 'xhigh' },
+      stream: false,
+    }),
+  })
+  assert.equal(res.status, 200)
+  await res.json()
+  const effortDsReq = requests.at(-1)!
+  assert.equal(effortDsReq.body.reasoning_effort, 'xhigh')
+  assert.deepEqual(effortDsReq.body.thinking, { type: 'enabled' })
+
+  res = await bridgeFetch('http://opencode.local/v1/messages', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      model: 'deepseek/deepseek-chat',
+      max_tokens: 16,
+      messages: [{ role: 'user', content: 'hi' }],
+      output_config: { effort: 'none' },
+      stream: false,
+    }),
+  })
+  assert.equal(res.status, 200)
+  await res.json()
+  const effortDsOffReq = requests.at(-1)!
+  assert.equal(effortDsOffReq.body.reasoning_effort, undefined)
+  assert.deepEqual(effortDsOffReq.body.thinking, { type: 'disabled' })
+
   // 4d. Paid gating error hints at the provider env var (non-local provider).
   delete process.env.ANTHROPIC_API_KEY
   writeFileSync(

@@ -6,21 +6,105 @@ import { getFeatureValue_CACHED_MAY_BE_STALE } from 'src/services/analytics/grow
 import { getAPIProvider } from './model/providers.js'
 import { get3PModelCapabilityOverride } from './model/modelSupportOverrides.js'
 import { isEnvTruthy } from './envUtils.js'
+import { resolveOpenCodeModel } from '../services/provider/config.js'
+import type { OpenCodeCatalogModel } from '../services/provider/catalogSync.js'
+import { getAntModelOverrideConfig, resolveAntModel } from './model/antModels.js'
 import type { EffortLevel } from 'src/entrypoints/sdk/runtimeTypes.js'
 
 export type { EffortLevel }
 
+/**
+ * Canonical ordering of reasoning effort levels, shared with OpenCode's
+ * provider catalogs (`none` < `minimal` < `low` < ... < `max`). Per-model
+ * support comes from the synced catalog (see `getSupportedEffortLevels`).
+ */
 export const EFFORT_LEVELS = [
+  'none',
+  'minimal',
   'low',
   'medium',
   'high',
+  'xhigh',
   'max',
 ] as const satisfies readonly EffortLevel[]
 
 export type EffortValue = EffortLevel | number
 
-// @[MODEL LAUNCH]: Add the new model to the allowlist if it supports the effort parameter.
-export function modelSupportsEffort(model: string): boolean {
+// Legacy Claude-only defaults used when the synced provider catalog has no
+// entry for the requested model (offline, custom models, aliases).
+const LEGACY_CLAUDE_EFFORT_LEVELS: EffortLevel[] = ['low', 'medium', 'high']
+
+function canonicalEffortLevels(levels: readonly string[]): EffortLevel[] {
+  const supported = new Set(levels.filter((level): level is EffortLevel => isEffortLevel(level)))
+  return EFFORT_LEVELS.filter((level) => supported.has(level))
+}
+
+function catalogModelForEffort(model: string): OpenCodeCatalogModel | undefined {
+  if (!model || !model.trim()) return undefined
+  try {
+    return resolveOpenCodeModel(model).catalog
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Effort levels a model accepts according to the synced provider catalog.
+ * Returns undefined when the catalog has no data for the model (callers fall
+ * back to the legacy Claude heuristics).
+ */
+export function getCatalogEffortLevels(model: string): EffortLevel[] | undefined {
+  const catalog = catalogModelForEffort(model)
+  if (!catalog) return undefined
+  if (!catalog.reasoning) return []
+  if (catalog.reasoningEfforts && catalog.reasoningEfforts.length > 0) {
+    const levels = canonicalEffortLevels(catalog.reasoningEfforts)
+    if (levels.length > 0) return levels
+  }
+  return [...LEGACY_CLAUDE_EFFORT_LEVELS]
+}
+
+function modelSupportsMaxEffortLegacy(model: string): boolean {
+  const supported3P = get3PModelCapabilityOverride(model, 'max_effort')
+  if (supported3P !== undefined) {
+    return supported3P
+  }
+  if (model.toLowerCase().includes('opus-4-6')) {
+    return true
+  }
+  if (process.env.USER_TYPE === 'ant' && resolveAntModel(model)) {
+    return true
+  }
+  return false
+}
+
+/**
+ * Ordered list of effort levels selectable for a model. Catalog metadata wins;
+ * otherwise legacy Claude heuristics decide between low/medium/high and (for
+ * Opus 4.6) max.
+ */
+export function getSupportedEffortLevels(model: string): EffortLevel[] {
+  const catalogLevels = getCatalogEffortLevels(model)
+  if (catalogLevels !== undefined) {
+    if (catalogLevels.length === 0) return []
+    // Legacy max support stays available for Opus 4.6 / ant models even if a
+    // catalog entry omits it.
+    if (modelSupportsMaxEffortLegacy(model) && !catalogLevels.includes('max')) {
+      return canonicalEffortLevels([...catalogLevels, 'max'])
+    }
+    return catalogLevels
+  }
+  if (!modelSupportsEffortLegacy(model)) return []
+  const levels: EffortLevel[] = [...LEGACY_CLAUDE_EFFORT_LEVELS]
+  if (modelSupportsMaxEffortLegacy(model)) levels.push('max')
+  return levels
+}
+
+export function modelSupportsEffortLevel(model: string, level: EffortLevel): boolean {
+  return getSupportedEffortLevels(model).includes(level)
+}
+
+function modelSupportsEffortLegacy(model: string): boolean {
   const m = model.toLowerCase()
   if (isEnvTruthy(process.env.CLAUDE_CODE_ALWAYS_ENABLE_EFFORT)) {
     return true
@@ -48,20 +132,30 @@ export function modelSupportsEffort(model: string): boolean {
   return getAPIProvider() === 'firstParty'
 }
 
-// @[MODEL LAUNCH]: Add the new model to the allowlist if it supports 'max' effort.
-// Per API docs, 'max' is Opus 4.6 only for public models — other models return an error.
-export function modelSupportsMaxEffort(model: string): boolean {
-  const supported3P = get3PModelCapabilityOverride(model, 'max_effort')
+// @[MODEL LAUNCH]: Add the new model to the allowlist if it supports the effort parameter.
+export function modelSupportsEffort(model: string): boolean {
+  if (isEnvTruthy(process.env.CLAUDE_CODE_ALWAYS_ENABLE_EFFORT)) {
+    return true
+  }
+  const supported3P = get3PModelCapabilityOverride(model, 'effort')
   if (supported3P !== undefined) {
     return supported3P
   }
-  if (model.toLowerCase().includes('opus-4-6')) {
-    return true
+  // Synced catalog metadata (OpenCode bundles + models.dev fallback) is
+  // authoritative when it knows the model.
+  const catalog = catalogModelForEffort(model)
+  if (catalog) return catalog.reasoning
+  return modelSupportsEffortLegacy(model)
+}
+
+// @[MODEL LAUNCH]: Add the new model to the allowlist if it supports 'max' effort.
+// Per API docs, 'max' is Opus 4.6 only for public models — other models return an error.
+export function modelSupportsMaxEffort(model: string): boolean {
+  const catalog = catalogModelForEffort(model)
+  if (catalog) {
+    return getSupportedEffortLevels(model).includes('max')
   }
-  if (process.env.USER_TYPE === 'ant' && resolveAntModel(model)) {
-    return true
-  }
-  return false
+  return modelSupportsMaxEffortLegacy(model)
 }
 
 export function isEffortLevel(value: string): value is EffortLevel {
@@ -87,18 +181,15 @@ export function parseEffortValue(value: unknown): EffortValue | undefined {
 }
 
 /**
- * Numeric values are model-default only and not persisted.
- * 'max' is session-scoped for external users (ants can persist it).
- * Write sites call this before saving to settings so the Zod schema
+ * Numeric values are model-default only and not persisted. String levels are
+ * persisted so catalog-provided levels (none/minimal/xhigh/max) survive across
+ * sessions. Write sites call this before saving to settings so the Zod schema
  * (which only accepts string levels) never rejects a write.
  */
 export function toPersistableEffort(
   value: EffortValue | undefined,
 ): EffortLevel | undefined {
-  if (value === 'low' || value === 'medium' || value === 'high') {
-    return value
-  }
-  if (value === 'max' && process.env.USER_TYPE === 'ant') {
+  if (typeof value === 'string' && isEffortLevel(value)) {
     return value
   }
   return undefined
@@ -159,11 +250,34 @@ export function resolveAppliedEffort(
   }
   const resolved =
     envOverride ?? appStateEffortValue ?? getDefaultEffortForModel(model)
-  // API rejects 'max' on non-Opus-4.6 models — downgrade to 'high'.
+  if (typeof resolved === 'string') {
+    // Clamp to the closest supported level for this model. Catalog models get
+    // their exact supported set; otherwise legacy max → high adjustment.
+    return clampEffortLevelToModel(model, resolved)
+  }
   if (resolved === 'max' && !modelSupportsMaxEffort(model)) {
     return 'high'
   }
   return resolved
+}
+
+/**
+ * Clamp a requested level to one the model supports. When the model supports
+ * effort but the exact level is missing, pick the nearest lower level by
+ * canonical order (falling back to the lowest supported).
+ */
+export function clampEffortLevelToModel(model: string, level: EffortLevel): EffortLevel {
+  const supported = getSupportedEffortLevels(model)
+  if (supported.length === 0) return level
+  if (supported.includes(level)) return level
+  const order = EFFORT_LEVELS
+  const targetIndex = order.indexOf(level)
+  if (targetIndex < 0) return level
+  for (let index = targetIndex; index >= 0; index -= 1) {
+    const candidate = order[index]
+    if (supported.includes(candidate)) return candidate
+  }
+  return supported[0]!
 }
 
 /**
@@ -223,14 +337,20 @@ export function convertEffortValueToLevel(value: EffortValue): EffortLevel {
  */
 export function getEffortLevelDescription(level: EffortLevel): string {
   switch (level) {
+    case 'none':
+      return 'Disable reasoning effort'
+    case 'minimal':
+      return 'Minimal reasoning for fast, simple tasks'
     case 'low':
       return 'Quick, straightforward implementation with minimal overhead'
     case 'medium':
       return 'Balanced approach with standard implementation and testing'
     case 'high':
       return 'Comprehensive implementation with extensive testing and documentation'
+    case 'xhigh':
+      return 'Extra-deep reasoning for complex problems'
     case 'max':
-      return 'Maximum capability with deepest reasoning (Opus 4.6 only)'
+      return 'Maximum capability with deepest reasoning (catalog-supported models)'
   }
 }
 
@@ -279,6 +399,14 @@ export function getOpusDefaultEffortConfig(): OpusDefaultEffortConfig {
 export function getDefaultEffortForModel(
   model: string,
 ): EffortValue | undefined {
+  // Catalog-provided default (OpenCode bundles/models.dev). Explicit effort
+  // defaults win (e.g. {"type":"effort","value":"medium"}); toggle/budget
+  // defaults don't map to a level and fall through to heuristics.
+  const catalog = catalogModelForEffort(model)
+  if (catalog?.reasoningDefault?.type === 'effort') {
+    const level = String(catalog.reasoningDefault.value).toLowerCase()
+    if (isEffortLevel(level)) return level
+  }
   if (process.env.USER_TYPE === 'ant') {
     const config = getAntModelOverrideConfig()
     const isDefaultModel =
