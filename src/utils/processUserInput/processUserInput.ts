@@ -263,8 +263,8 @@ export async function processUserInput({
   }
   queryCheckpoint('query_hooks_end')
 
-  // Happy path: onQuery will clear userInputOnProcessing via startTransition
-  // so it resolves in the same frame as deferredMessages (no flicker gap).
+  // Happy path: onQuery will clear userInputOnProcessing so the placeholder
+  // resolves together with the displayed messages (no flicker gap).
   // Error paths are handled by handlePromptSubmit's finally block.
   return result
 }

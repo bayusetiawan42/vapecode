@@ -2973,9 +2973,9 @@ export function handleMessageFromStream(
         }))
       }
     }
-    // Clear streaming text NOW so the render can switch displayedMessages
-    // from deferredMessages to messages in the same batch, making the
-    // transition from streaming text → final message atomic (no gap, no duplication).
+    // Clear streaming text NOW so the render can show the final message in
+    // the same batch, making the transition from streaming text → final
+    // message atomic (no gap, no duplication).
     onStreamingText?.(() => null)
     onMessage(message)
     return
