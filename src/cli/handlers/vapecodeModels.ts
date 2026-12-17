@@ -53,7 +53,11 @@ export async function vapecodeModelsListHandler(providerFilter?: string): Promis
     const models = Object.keys(provider.models).sort();
     for (const modelID of models) {
       const model = provider.models[modelID];
-      const label = model?.catalog?.free ? `${modelID} (free)` : modelID;
+      const label = model?.catalog?.free
+        ? `${modelID} (free)`
+        : model?.catalog?.zeroCost
+          ? `${modelID} ($0)`
+          : modelID;
       const api = model?.api ? ` [${model.api}]` : '';
       writeToStdout(`  ${label}${api}\n`);
     }

@@ -64,8 +64,13 @@ resetCatalogState()
   assert.equal(google.apis['generate-content']?.api, 'generate-content')
   assert.equal(google.apis.interactions?.api, 'interactions')
 
-  // Generic getters: provider-scoped, free detection for openrouter/auto.
-  assert.deepEqual(catalog.getProviderFreeModels('openrouter'), ['openrouter/auto'])
+  // Generic getters: provider-scoped. Zero-cost models without a `-free` id are
+  // not treated as genuinely free (they are hidden before /connect).
+  assert.deepEqual(catalog.getProviderFreeModels('openrouter'), [])
+  assert.equal(
+    catalog.getProviderCatalogModel('openrouter', 'openrouter/auto')?.zeroCost,
+    true,
+  )
   assert.equal(catalog.getProviderCatalogModel('google', 'gemini-2.5-flash')?.id, 'gemini-2.5-flash')
   assert(
     catalog.listCatalogProviders().some((entry: any) => entry.id === 'anthropic'),
@@ -111,7 +116,9 @@ resetCatalogState()
   const repoModel = repoNormalized.opencode.models['reasoning-model']
   assert(repoModel)
   assert.equal(repoModel.api, 'chat-completions')
-  assert.equal(repoModel.catalog.free, true)
+  // Zero prices without a `-free` id: `$0` display, not genuinely free.
+  assert.equal(repoModel.catalog.free, false)
+  assert.equal(repoModel.catalog.zeroCost, true)
   assert.equal(repoModel.catalog.reasoning, true)
   assert.equal(repoModel.catalog.input, 128000)
   assert.equal(repoModel.catalog.output, 8192)
@@ -165,7 +172,9 @@ resetCatalogState()
 
   const openrouter = config.resolveOpenCodeModel('openrouter/openrouter/auto')
   assert.equal(openrouter.api, 'openai-chat')
-  assert.equal(openrouter.free, true)
+  // Zero-cost but not a `-free` model: not offered before /connect.
+  assert.equal(openrouter.free, false)
+  assert.equal(openrouter.catalog?.zeroCost, true)
   assert.equal(openrouter.freeEligible, false)
 
   // OpenCode provider behavior is unchanged: per-API subpaths, gateway eligibility.
@@ -566,6 +575,19 @@ try {
   assert(options.some((option: any) => option.value === 'anthropic/claude-haiku-4-5'))
   assert(options.some((option: any) => option.value === 'openai/gpt-4.1'))
   assert(options.some((option: any) => option.value === 'opencode/deepseek-v4.1-flash-free'))
+  // Zero-cost models without a `-free` id stay hidden until the provider has
+  // credentials, and are labelled `$0` rather than `(free)`.
+  assert(!options.some((option: any) => option.value === 'openrouter/openrouter/auto'))
+  process.env.OPENROUTER_API_KEY = 'picker-or'
+  const withOpenRouter = modelOptions.getModelOptions()
+  const auto = withOpenRouter.find(
+    (option: any) => option.value === 'openrouter/openrouter/auto',
+  )
+  assert(auto, 'zero-cost model should appear once provider credentials exist')
+  assert.match(auto.label, /\$0/)
+  assert.doesNotMatch(auto.label, /free/i)
+  assert.match(auto.description, /\$0/)
+  delete process.env.OPENROUTER_API_KEY
   console.log('PASS provider-grouped model picker options')
 }
 

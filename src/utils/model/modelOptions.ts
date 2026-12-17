@@ -97,17 +97,21 @@ function describeCatalogModel(
 ): ModelOption {
   const context = `${Math.round(model.context / 1000)}k context`
   const output = `${Math.round(model.output / 1000)}k output`
+  // `free` means a genuinely free `-free` model (offered without /connect);
+  // `zeroCost` just means both prices are 0 and is shown as `$0`.
+  const priceLabel = model.free ? 'free' : model.zeroCost ? '$0' : null
   const traits = [
-    model.free ? 'free' : null,
+    priceLabel,
     model.reasoning ? 'reasoning' : null,
     model.vision ? 'vision' : null,
     model.tools ? 'tools' : null,
   ].filter(Boolean)
+  const suffix = model.free ? ' (free)' : model.zeroCost ? ' ($0)' : ''
   return {
     value: `${providerID}/${modelID}`,
-    label: model.free ? `${modelID} (free)` : modelID,
+    label: `${modelID}${suffix}`,
     description: `${context} · ${output}${traits.length ? ` · ${traits.join(' · ')}` : ''}`,
-    descriptionForModel: `${modelID} - ${context}, ${output}${model.free ? ', free' : ''}`,
+    descriptionForModel: `${modelID} - ${context}, ${output}${priceLabel ? `, ${priceLabel}` : ''}`,
   }
 }
 

@@ -33,6 +33,12 @@ export interface OpenCodeCatalogModel {
   outputPrice: number
   cacheReadPrice: number
   cacheWritePrice: number
+  /** Input and output prices are both 0 (displayed as `$0`). */
+  zeroCost: boolean
+  /**
+   * Genuinely free model: zero cost and a `-free` model ID. Only these are
+   * offered to users who have not run `/connect`.
+   */
   free: boolean
   reasoning: boolean
   /** Reasoning effort levels the model accepts, e.g. none/minimal/low/.../max. */
@@ -67,6 +73,8 @@ const DEFAULT_SOURCES = [
   'https://models.dev/api.json',
 ]
 
+// Bump when normalized model fields change so stale caches are ignored.
+const CACHE_VERSION = 2
 const CACHE_TTL_MS = 5 * 60 * 1000
 const DEFAULT_TIMEOUT_MS = 15_000
 const STARTUP_TIMEOUT_MS = 5_000
@@ -126,6 +134,7 @@ export interface CatalogSnapshot {
 }
 
 interface CatalogCacheMeta {
+  version?: number
   updatedAt: number
   etag?: string
   digest?: string
@@ -514,6 +523,10 @@ function readReasoningMeta(reasoning: Record<string, any>): {
   }
 }
 
+function isFreeModelId(id: string): boolean {
+  return id.toLowerCase().endsWith('-free')
+}
+
 function normalizeModel(
   providerID: string,
   modelKey: string,
@@ -595,7 +608,8 @@ function normalizeModel(
   const outputCost = isRecord(textCost?.output) ? textCost.output : undefined
   const inputPrice = typeof inputCost?.price === 'number' ? inputCost.price : undefined
   const outputPrice = typeof outputCost?.price === 'number' ? outputCost.price : undefined
-  const free = inputPrice === 0 && outputPrice === 0
+  const zeroCost = inputPrice === 0 && outputPrice === 0
+  const free = zeroCost && isFreeModelId(id)
   const modalities = isRecord(raw.modalities) ? raw.modalities : {}
   const inputModalities: unknown[] = Array.isArray(modalities.input) ? modalities.input : []
   const reasoningMeta = readReasoningMeta(reasoning)
@@ -610,6 +624,7 @@ function normalizeModel(
     outputPrice: outputPrice ?? 0,
     cacheReadPrice: priceNumber(inputCost?.cache?.read) ?? 0,
     cacheWritePrice: firstCacheWrite(inputCost?.cache?.write),
+    zeroCost,
     free,
     reasoning: Boolean(reasoning.supported),
     ...(reasoningMeta.efforts ? { reasoningEfforts: reasoningMeta.efforts } : {}),
@@ -746,6 +761,7 @@ function readCacheSync(): void {
       if (
         !isRecord(parsed) ||
         !isRecord(parsed.meta) ||
+        parsed.meta.version !== CACHE_VERSION ||
         typeof parsed.meta.updatedAt !== 'number' ||
         !isRecord(parsed.providers)
       ) {
@@ -766,6 +782,7 @@ function readLocalPathSync(path: string): boolean {
     const providers = normalizeCatalog(raw)
     if (Object.keys(providers).length === 0) return false
     const meta: CatalogCacheMeta = {
+      version: CACHE_VERSION,
       updatedAt: Date.now(),
       source: path,
       digest: createHash('sha256').update(JSON.stringify(providers)).digest('hex'),
@@ -957,6 +974,7 @@ export async function refreshCatalog(
         return { ok: false, error: `Model catalog at ${localPath} contains no providers.` }
       }
       const meta: CatalogCacheMeta = {
+        version: CACHE_VERSION,
         updatedAt: Date.now(),
         source: localPath,
         digest: createHash('sha256').update(JSON.stringify(providers)).digest('hex'),
@@ -1042,6 +1060,7 @@ export async function refreshCatalog(
 
   if (Object.keys(merged).length > 0) {
     const meta: CatalogCacheMeta = {
+      version: CACHE_VERSION,
       updatedAt: Date.now(),
       digest: mergedDigest,
       source: sources[0],

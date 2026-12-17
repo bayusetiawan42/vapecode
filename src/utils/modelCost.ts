@@ -258,6 +258,8 @@ export function formatModelPricing(costs: ModelCosts): string {
 export function getModelPricingString(model: string): string | undefined {
   const costs = getOpenCodeModelCosts(model) ?? MODEL_COSTS[getCanonicalName(model)]
   if (!costs) return undefined
-  if (costs.inputTokens === 0 && costs.outputTokens === 0) return 'Free'
+  // Zero input/output prices are displayed as `$0`; only catalog models with a
+  // `-free` id are labelled "free" elsewhere.
+  if (costs.inputTokens === 0 && costs.outputTokens === 0) return '$0'
   return formatModelPricing(costs)
 }
