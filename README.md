@@ -51,7 +51,7 @@ command is picked up.
 | Feature | What you get |
 |---|---|
 | **Free models** | Chat instantly with `opencode/deepseek-v4.1-flash-free` — no key, no sign-up, no bill. |
-| **Your own providers** | OpenRouter, Ollama, LM Studio, or any OpenAI-compatible endpoint. |
+| **Your own providers** | OpenRouter, Ollama, LM Studio, Gemini, Mistral, or any OpenAI-compatible endpoint. |
 | **Built-in WebSearch** | Keyless local web search on every model. |
 | **YOLO mode** | Auto-approve tools, edits, and commands with `/yolo` or `Shift+Tab`. |
 | **Standalone** | Agent loop, TUI, skills, tools, and prompts bundled into one binary. |
@@ -78,6 +78,8 @@ vapecode -p "list files in this directory"   # one-shot prompt
 vapecode -p "fix the tests" --model openrouter/anthropic/claude-sonnet-4
 vapecode install                             # install or repair the runtime
 vapecode update                              # upgrade to the latest release
+vapecode models refresh                      # sync models/providers from models.dev
+vapecode models list [provider]              # list synced providers and models
 vapecode --help
 ```
 
@@ -107,6 +109,13 @@ Models resolve in this order:
 
 Any `provider/model` works — including custom providers in `opencode.json`.
 
+All six OpenCode language APIs are supported: `chat-completions`,
+`messages`, `responses`, `generate-content`, `interactions`, and
+`mistral-chat`. The model/provider catalog syncs online from models.dev
+(with a disk cache and the bundled catalog as offline fallback); run
+`vapecode models refresh [--force]` to update it manually or
+`vapecode models list [provider]` to inspect it.
+
 ## Development
 
 ```sh
@@ -126,6 +135,7 @@ Run the tests (no network or credentials required):
 
 ```sh
 npm run test:bridge    # protocol translation + streaming + tools
+npm run test:catalog   # models/providers catalog sync, cache, offline fallback
 npm run test:connect   # device OAuth, refresh, revoke
 npm run test:openhop   # gateway routing + SOCKS5
 npm run test:e2e       # full CLI loop against a mock upstream

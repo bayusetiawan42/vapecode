@@ -10,6 +10,7 @@ const configDir = join(tempRoot, 'config')
 
 process.env.OPENCODE_DATA_DIR = dataDir
 process.env.OPENCODE_CONFIG_DIR = configDir
+process.env.VAPECODE_MODELS_OFFLINE = '1'
 delete process.env.OPENCODE_API_KEY
 delete process.env.OPENCODE_CONSOLE_URL
 delete process.env.XDG_DATA_HOME

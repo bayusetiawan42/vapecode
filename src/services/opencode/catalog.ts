@@ -1,5 +1,9 @@
 // Generated from OpenCode's model catalog (references/opencode/packages/ai/src/providers/catalog/opencode.json).
 // Only metadata needed by the provider bridge and model picker is kept here.
+import {
+  getCatalogModel as getDynamicCatalogModel,
+  getCatalogProvider as getDynamicCatalogProvider,
+} from "./catalogSync.js";
 
 export type OpenCodeCatalogApi =
   | "chat-completions"
@@ -2701,5 +2705,28 @@ export const OPENCODE_FREE_MODELS: string[] = Object.values(OPENCODE_MODELS)
   .sort();
 
 export function getOpenCodeCatalogModel(id: string): OpenCodeCatalogModel | undefined {
+  // Dynamic catalog (models.dev / OpenCode sync) wins; bundled data is the
+  // offline fallback.
+  const dynamic = getDynamicCatalogModel("opencode", id);
+  if (dynamic) return dynamic.catalog;
   return OPENCODE_MODELS[id];
+}
+
+export function getOpenCodeModels(): Record<string, OpenCodeCatalogModel> {
+  const provider = getDynamicCatalogProvider("opencode");
+  if (provider && Object.keys(provider.models).length > 0) {
+    const models: Record<string, OpenCodeCatalogModel> = {};
+    for (const [id, info] of Object.entries(provider.models)) {
+      models[id] = info.catalog;
+    }
+    return models;
+  }
+  return OPENCODE_MODELS;
+}
+
+export function getOpenCodeFreeModels(): string[] {
+  return Object.values(getOpenCodeModels())
+    .filter((model) => model.free)
+    .map((model) => model.id)
+    .sort();
 }

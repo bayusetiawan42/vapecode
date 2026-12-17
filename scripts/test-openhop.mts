@@ -322,7 +322,8 @@ try {
   const socksPort = socksAddress.port
   const torControlPort = torControlAddress.port
 
-  process.env.OPENCODE_DATA_DIR = join(tempRoot, 'data')
+  process.env.VAPECODE_MODELS_OFFLINE = '1'
+process.env.OPENCODE_DATA_DIR = join(tempRoot, 'data')
   process.env.OPENCODE_CONFIG_DIR = join(tempRoot, 'config')
   process.env.OPENCODE_BASE_URL = `http://127.0.0.1:${upstreamPort}/inference`
   process.env.OPENCODE_MODEL = 'opencode/deepseek-v4.1-flash-free'

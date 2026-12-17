@@ -1,6 +1,17 @@
 import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { createOpenCodeFetch } from '../src/services/opencode/bridge.ts'
+
+// Test fixtures: isolate config/data dirs and disable catalog network sync.
+const testConfigDir = mkdtempSync(join(tmpdir(), 'vapecode-bridge-config-'))
+const testDataDir = mkdtempSync(join(tmpdir(), 'vapecode-bridge-data-'))
+process.env.OPENCODE_CONFIG_DIR = testConfigDir
+process.env.OPENCODE_DATA_DIR = testDataDir
+process.env.VAPECODE_MODELS_OFFLINE = '1'
+process.env.VAPECODE_OPENHOP_DISABLE = '1'
 
 const requests: Array<{ url: string; headers: Record<string, any>; body: any }> = []
 let respondWith: (req: { url: string; body: any }, res: ServerResponse) => void = (_req, res) => {
@@ -665,8 +676,573 @@ try {
   await cancelReader.cancel('client cancelled')
   await withDeadline(upstreamClosed, 2000, 'upstream cancel propagation')
   console.log('PASS downstream cancellation cancels upstream reader')
+
+  // 12. Free OpenCode Responses API model (crouton-alpha-free): streaming
+  // request lowering + SSE translation back to Anthropic events.
+  respondWith = (_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    const events = [
+      { type: 'response.created', response: { id: 'resp_1', status: 'in_progress' } },
+      {
+        type: 'response.output_item.added',
+        output_index: 0,
+        item: { type: 'message', id: 'msg_item_1', role: 'assistant', content: [] },
+      },
+      { type: 'response.output_text.delta', item_id: 'msg_item_1', delta: 'Hello ' },
+      { type: 'response.output_text.delta', item_id: 'msg_item_1', delta: 'from responses' },
+      {
+        type: 'response.output_item.added',
+        output_index: 1,
+        item: { type: 'function_call', id: 'fc_item_1', call_id: 'call_resp_1', name: 'read', arguments: '' },
+      },
+      { type: 'response.function_call_arguments.delta', item_id: 'fc_item_1', delta: '{"path":' },
+      { type: 'response.function_call_arguments.delta', item_id: 'fc_item_1', delta: '"README.md"}' },
+      { type: 'response.function_call_arguments.done', item_id: 'fc_item_1', arguments: '{"path":"README.md"}' },
+      {
+        type: 'response.output_item.done',
+        output_index: 1,
+        item: {
+          type: 'function_call',
+          id: 'fc_item_1',
+          call_id: 'call_resp_1',
+          name: 'read',
+          arguments: '{"path":"README.md"}',
+        },
+      },
+      {
+        type: 'response.completed',
+        response: {
+          id: 'resp_1',
+          status: 'completed',
+          usage: {
+            input_tokens: 30,
+            output_tokens: 7,
+            input_tokens_details: { cached_tokens: 4, cache_write_tokens: 2 },
+          },
+        },
+      },
+    ]
+    for (const event of events) {
+      res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
+    }
+    res.end()
+  }
+  res = await call({
+    model: 'opencode/crouton-alpha-free',
+    max_tokens: 500,
+    system: [{ type: 'text', text: 'Responses system' }],
+    tools: [
+      {
+        name: 'Read',
+        description: 'Read a file',
+        input_schema: {
+          type: 'object',
+          properties: { file_path: { type: 'string' } },
+          required: ['file_path'],
+        },
+      },
+    ],
+    messages: [
+      { role: 'user', content: 'Read the README' },
+      {
+        role: 'assistant',
+        content: [
+          { type: 'text', text: 'Sure' },
+          { type: 'tool_use', id: 'call_prev', name: 'Read', input: { file_path: 'a.txt' } },
+        ],
+      },
+      {
+        role: 'user',
+        content: [{ type: 'tool_result', tool_use_id: 'call_prev', content: 'a contents' }],
+      },
+    ],
+    stream: true,
+  })
+  assert.equal(res.status, 200)
+  const responsesReq = requests.at(-1)!
+  assert.equal(responsesReq.url, '/inference/openai/v1/responses')
+  assert.equal(responsesReq.headers.authorization, 'Bearer test-key')
+  assert.equal(responsesReq.body.model, 'crouton-alpha-free')
+  assert.equal(responsesReq.body.stream, true)
+  assert.equal(responsesReq.body.max_output_tokens, 500)
+  // developer system message carries the free-model <env> block
+  const developerEntry = responsesReq.body.input[0]
+  assert.equal(developerEntry.role, 'developer')
+  assert.match(developerEntry.content, /Responses system/)
+  assert.match(developerEntry.content, /<env>[\s\S]*Working directory:/)
+  // function_call history is renamed and rewired for the free gateway
+  const historyCall = responsesReq.body.input.find((item: any) => item.type === 'function_call')
+  assert.equal(historyCall.name, 'read')
+  assert.deepEqual(JSON.parse(historyCall.arguments), { path: 'a.txt' })
+  const historyOutput = responsesReq.body.input.find((item: any) => item.type === 'function_call_output')
+  assert.equal(historyOutput.call_id, 'call_prev')
+  assert.equal(historyOutput.output, 'a contents')
+  // wire tools
+  const responseTools = responsesReq.body.tools
+  const readWireTool = responseTools.find((tool: any) => tool.name === 'read')
+  assert(readWireTool)
+  assert.deepEqual(Object.keys(readWireTool.parameters.properties), ['path'])
+  assert.equal(readWireTool.strict, false)
+  const responseEvents = parseSSE(await res.text())
+  const responseText = responseEvents
+    .filter((event) => event.type === 'content_block_delta' && event.delta.type === 'text_delta')
+    .map((event) => event.delta.text)
+    .join('')
+  assert.equal(responseText, 'Hello from responses')
+  const responseToolBlock = responseEvents.find(
+    (event) => event.type === 'content_block_start' && event.content_block.type === 'tool_use',
+  )
+  assert.equal(responseToolBlock.content_block.name, 'Read')
+  assert.equal(responseToolBlock.content_block.id, 'call_resp_1')
+  const responseToolJson = responseEvents
+    .filter((event) => event.type === 'content_block_delta' && event.delta.type === 'input_json_delta')
+    .map((event) => event.delta.partial_json)
+    .join('')
+  assert.deepEqual(JSON.parse(responseToolJson), { file_path: 'README.md' })
+  const responseDelta = responseEvents.find((event) => event.type === 'message_delta')
+  assert.equal(responseDelta.delta.stop_reason, 'tool_use')
+  assert.equal(responseDelta.usage.input_tokens, 30)
+  assert.equal(responseDelta.usage.output_tokens, 7)
+  assert.equal(responseDelta.usage.cache_read_input_tokens, 4)
+  assert.equal(responseDelta.usage.cache_creation_input_tokens, 2)
+  assert.equal(responseEvents.at(-1)?.type, 'message_stop')
+  console.log('PASS free Responses API streaming translation')
+
+  // 13. Free model on Anthropic Messages API (no free-model env adaptation
+  // because messages API is passed through verbatim).
+  respondWith = (_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(
+      JSON.stringify({
+        id: 'msg_free',
+        type: 'message',
+        role: 'assistant',
+        model: 'claude-sonnet-4-5-free',
+        content: [{ type: 'text', text: 'free messages ok' }],
+        stop_reason: 'end_turn',
+        stop_sequence: null,
+        usage: { input_tokens: 5, output_tokens: 3 },
+      }),
+    )
+  }
+  res = await call({
+    model: 'opencode/minimax-m2.1-free',
+    max_tokens: 16,
+    messages: [{ role: 'user', content: 'hi' }],
+    stream: false,
+  })
+  assert.equal(res.status, 200)
+  const freeMsg = await res.json()
+  assert.equal(freeMsg.content[0].text, 'free messages ok')
+  const freeMsgReq = requests.at(-1)!
+  assert.equal(freeMsgReq.url, '/inference/anthropic/v1/messages')
+  assert.equal(freeMsgReq.headers['x-api-key'], 'test-key')
+  console.log('PASS free model via messages API passthrough')
+
+  // Custom mock providers for gemini-generate-content, google-interactions, and
+  // mistral-chat are configured through a temporary opencode.json.
+  const customBase = `http://127.0.0.1:${port}/custom`
+  writeFileSync(
+    join(testConfigDir, 'opencode.json'),
+    JSON.stringify({
+      providers: {
+        gemmock: {
+          api: 'generate-content',
+          baseURL: `${customBase}/gemini`,
+          options: { apiKey: 'gem-key' },
+          models: { 'gemini-2.0-flash': {} },
+        },
+        intmock: {
+          api: 'interactions',
+          baseURL: `${customBase}/google`,
+          options: { apiKey: 'int-key' },
+          models: { 'gemini-3-flash': {} },
+        },
+        mistmock: {
+          api: 'mistral-chat',
+          baseURL: `${customBase}/mistral`,
+          options: { apiKey: 'mist-key' },
+          models: { 'mistral-small-latest': {} },
+        },
+      },
+    }),
+  )
+
+  // 14. Gemini generate-content streaming, including thinking parts,
+  // function calls and continuationToken re-POST.
+  let geminiHops = 0
+  respondWith = (_req, res) => {
+    geminiHops += 1
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    if (geminiHops === 1) {
+      const chunk = {
+        candidates: [
+          {
+            content: {
+              role: 'model',
+              parts: [
+                { text: 'pondering', thought: true },
+                { text: 'Gemini says hi' },
+                {
+                  functionCall: { id: 'gem_call_1', name: 'Read', args: { file_path: 'README.md' } },
+                },
+              ],
+            },
+            continuationToken: 'cont-token-1',
+            finishReason: 'CONTINUATION',
+          },
+        ],
+        usageMetadata: {
+          promptTokenCount: 11,
+          candidatesTokenCount: 4,
+          thoughtsTokenCount: 2,
+          cachedContentTokenCount: 3,
+        },
+      }
+      res.write(`data: ${JSON.stringify(chunk)}\n\n`)
+      res.end()
+    } else {
+      const chunk = {
+        candidates: [
+          {
+            content: { role: 'model', parts: [{ text: ' — continued' }] },
+            finishReason: 'STOP',
+          },
+        ],
+        usageMetadata: {
+          promptTokenCount: 11,
+          candidatesTokenCount: 9,
+          thoughtsTokenCount: 2,
+          cachedContentTokenCount: 3,
+        },
+      }
+      res.write(`data: ${JSON.stringify(chunk)}\n\n`)
+      res.end()
+    }
+  }
+  res = await call({
+    model: 'gemmock/gemini-2.0-flash',
+    max_tokens: 400,
+    tools: [
+      {
+        name: 'Read',
+        description: 'Read a file',
+        input_schema: {
+          type: 'object',
+          properties: { file_path: { type: 'string' } },
+          required: ['file_path'],
+        },
+      },
+    ],
+    messages: [{ role: 'user', content: 'Explain' }],
+    stream: true,
+  })
+  assert.equal(res.status, 200)
+  const gemEvents = parseSSE(await res.text())
+  const gemReq = requests.at(-2)!
+  assert.equal(gemReq.url, '/custom/gemini/models/gemini-2.0-flash:streamGenerateContent?alt=sse')
+  assert.equal(gemReq.headers['x-goog-api-key'], 'gem-key')
+  assert.equal(gemReq.headers.authorization, undefined)
+  assert.equal(gemReq.body.contents[0].role, 'user')
+  assert.deepEqual(gemReq.body.contents[0].parts, [{ text: 'Explain' }])
+  assert.equal(gemReq.body.tools[0].functionDeclarations[0].name, 'Read')
+  assert.equal(gemReq.body.generationConfig.maxOutputTokens, 400)
+  // continuation token re-POST
+  assert.equal(requests.at(-1)!.body.continuationToken, 'cont-token-1')
+  const gemThinking = gemEvents
+    .filter((event) => event.type === 'content_block_delta' && event.delta.type === 'thinking_delta')
+    .map((event) => event.delta.thinking)
+    .join('')
+  assert.equal(gemThinking, 'pondering')
+  const gemText = gemEvents
+    .filter((event) => event.type === 'content_block_delta' && event.delta.type === 'text_delta')
+    .map((event) => event.delta.text)
+    .join('')
+  assert.equal(gemText, 'Gemini says hi — continued')
+  const gemTool = gemEvents.find(
+    (event) => event.type === 'content_block_start' && event.content_block.type === 'tool_use',
+  )
+  assert.equal(gemTool.content_block.name, 'Read')
+  assert.equal(gemTool.content_block.id, 'gem_call_1')
+  const gemToolJson = gemEvents
+    .filter((event) => event.type === 'content_block_delta' && event.delta.type === 'input_json_delta')
+    .map((event) => event.delta.partial_json)
+    .join('')
+  assert.deepEqual(JSON.parse(gemToolJson), { file_path: 'README.md' })
+  const gemDelta = gemEvents.find((event) => event.type === 'message_delta')
+  assert.equal(gemDelta.delta.stop_reason, 'tool_use')
+  assert.equal(gemDelta.usage.input_tokens, 11)
+  assert.equal(gemDelta.usage.output_tokens, 11)
+  assert.equal(gemDelta.usage.cache_read_input_tokens, 3)
+  assert.equal(gemEvents.at(-1)?.type, 'message_stop')
+  console.log('PASS gemini generate-content streaming + continuation')
+
+  // 15. Google Interactions streaming with thought/function_call steps and
+  // requires_continuation + continuation_token experience.
+  let intHops = 0
+  respondWith = (_req, res) => {
+    intHops += 1
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    const events: any[] = []
+    if (intHops === 1) {
+      events.push(
+        {
+          event_type: 'step.start',
+          index: 0,
+          step: { type: 'thought', summary: [{ type: 'text', text: 'hmm' }] },
+        },
+        { event_type: 'step.stop', index: 0 },
+        {
+          event_type: 'step.start',
+          index: 1,
+          step: { type: 'model_output', content: [{ type: 'text', text: '' }] },
+        },
+        { event_type: 'step.delta', index: 1, delta: { type: 'text', text: 'Interactions ' } },
+        { event_type: 'step.stop', index: 1 },
+        {
+          event_type: 'interaction.completed',
+          interaction: {
+            id: 'int_1',
+            status: 'requires_continuation',
+            continuation_token: 'int-cont-1',
+            usage: { total_input_tokens: 8, total_output_tokens: 2, total_thought_tokens: 1 },
+          },
+        },
+      )
+    } else {
+      events.push(
+        {
+          event_type: 'step.start',
+          index: 0,
+          step: {
+            type: 'function_call',
+            id: 'int_call_1',
+            name: 'Read',
+            arguments: { file_path: 'README.md' },
+            signature: 'sig-1',
+          },
+        },
+        { event_type: 'step.stop', index: 0 },
+        {
+          event_type: 'interaction.completed',
+          interaction: {
+            id: 'int_2',
+            status: 'completed',
+            usage: { total_input_tokens: 8, total_output_tokens: 5, total_thought_tokens: 1 },
+          },
+        },
+      )
+    }
+    for (const event of events) {
+      res.write(`event: ${event.event_type}\ndata: ${JSON.stringify(event)}\n\n`)
+    }
+    res.end()
+  }
+  res = await call({
+    model: 'intmock/gemini-3-flash',
+    max_tokens: 300,
+    tools: [
+      {
+        name: 'Read',
+        description: 'Read a file',
+        input_schema: {
+          type: 'object',
+          properties: { file_path: { type: 'string' } },
+          required: ['file_path'],
+        },
+      },
+    ],
+    messages: [{ role: 'user', content: 'Run interactions' }],
+    stream: true,
+  })
+  assert.equal(res.status, 200)
+  const intEvents = parseSSE(await res.text())
+  const intReq1 = requests.at(-2)!
+  const intReq2 = requests.at(-1)!
+  assert.equal(intReq1.url, '/custom/google/interactions')
+  assert.equal(intReq1.headers['x-goog-api-key'], 'int-key')
+  assert.equal(intReq1.body.system_instruction, undefined)
+  assert.equal(intReq1.body.input[0].type, 'user_input')
+  assert.equal(intReq1.body.input[0].content[0].text, 'Run interactions')
+  assert.equal(intReq1.body.tools[0].type, 'function')
+  assert.equal(intReq1.body.tools[0].name, 'Read')
+  assert.equal(intReq1.body.generation_config.max_output_tokens, 300)
+  assert.equal(intReq2.body.continuation_token, 'int-cont-1')
+  const intThinking = intEvents
+    .filter((event) => event.type === 'content_block_delta' && event.delta.type === 'thinking_delta')
+    .map((event) => event.delta.thinking)
+    .join('')
+  assert.equal(intThinking, 'hmm')
+  const intText = intEvents
+    .filter((event) => event.type === 'content_block_delta' && event.delta.type === 'text_delta')
+    .map((event) => event.delta.text)
+    .join('')
+  assert.equal(intText, 'Interactions ')
+  const intTool = intEvents.find(
+    (event) => event.type === 'content_block_start' && event.content_block.type === 'tool_use',
+  )
+  assert.equal(intTool.content_block.name, 'Read')
+  assert.equal(intTool.content_block.id, 'int_call_1')
+  const intToolJson = intEvents
+    .filter((event) => event.type === 'content_block_delta' && event.delta.type === 'input_json_delta')
+    .map((event) => event.delta.partial_json)
+    .join('')
+  assert.deepEqual(JSON.parse(intToolJson), { file_path: 'README.md' })
+  const intDelta = intEvents.find((event) => event.type === 'message_delta')
+  assert.equal(intDelta.delta.stop_reason, 'tool_use')
+  assert.equal(intDelta.usage.input_tokens, 8)
+  assert.equal(intDelta.usage.output_tokens, 9)
+  assert.equal(intEvents.at(-1)?.type, 'message_stop')
+  console.log('PASS google interactions streaming + continuation')
+
+  // 16. Mistral chat streaming: structured thinking, tool id normalization,
+  // tool call deltas, and [DONE] termination.
+  respondWith = (_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    const chunks: any[] = [
+      {
+        choices: [
+          {
+            index: 0,
+            delta: {
+              content: [
+                { type: 'thinking', thinking: [{ type: 'text', text: 'mistral thinking' }] },
+              ],
+            },
+          },
+        ],
+      },
+      { choices: [{ index: 0, delta: { content: 'Mistral ' } }] },
+      { choices: [{ index: 0, delta: { content: [{ type: 'text', text: 'answer' }] } }] },
+      {
+        choices: [
+          {
+            index: 0,
+            delta: {
+              tool_calls: [
+                {
+                  index: 0,
+                  id: 'abcdefghi', // already valid 9-char id
+                  function: { name: 'Read', arguments: '{"file_path":' },
+                },
+              ],
+            },
+          },
+        ],
+      },
+      {
+        choices: [
+          {
+            index: 0,
+            delta: {
+              tool_calls: [
+                { index: 0, id: 'not-a-valid-id!', function: { arguments: '"README.md"}' } },
+              ],
+            },
+          },
+        ],
+      },
+      { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] },
+      {
+        choices: [],
+        usage: {
+          prompt_tokens: 12,
+          completion_tokens: 6,
+          num_cached_tokens: 2,
+        },
+      },
+    ]
+    for (const chunk of chunks) res.write(`data: ${JSON.stringify(chunk)}\n\n`)
+    res.end('data: [DONE]\n\n')
+  }
+  res = await call({
+    model: 'mistmock/mistral-small-latest',
+    max_tokens: 200,
+    system: 'Mistral system',
+    tools: [
+      {
+        name: 'Read',
+        description: 'Read a file',
+        input_schema: {
+          type: 'object',
+          properties: { file_path: { type: 'string' } },
+          required: ['file_path'],
+        },
+      },
+    ],
+    messages: [
+      { role: 'user', content: 'Mistral question' },
+      {
+        role: 'assistant',
+        content: [
+          { type: 'text', text: 'Earlier' },
+          { type: 'tool_use', id: 'toolu_very_long_id_1234567890', name: 'Read', input: { file_path: 'x' } },
+        ],
+      },
+      {
+        role: 'user',
+        content: [
+          { type: 'tool_result', tool_use_id: 'toolu_very_long_id_1234567890', content: 'x contents' },
+        ],
+      },
+      { role: 'assistant', content: 'Prefill' },
+    ],
+    stream: true,
+  })
+  assert.equal(res.status, 200)
+  const mistEvents = parseSSE(await res.text())
+  const mistReq = requests.at(-1)!
+  assert.equal(mistReq.url, '/custom/mistral/chat/completions')
+  assert.equal(mistReq.headers.authorization, 'Bearer mist-key')
+  assert.equal(mistReq.body.model, 'mistral-small-latest')
+  assert.equal(mistReq.body.messages[0].role, 'system')
+  // 9-char normalized id in history tool call and tool result
+  const mistAssistant = mistReq.body.messages[2]
+  assert.equal(mistAssistant.role, 'assistant')
+  const mistCallId = mistAssistant.tool_calls[0].id
+  assert.match(mistCallId, /^[A-Za-z0-9]{9}$/)
+  assert.equal(mistAssistant.tool_calls[0].function.name, 'Read')
+  const mistToolMessage = mistReq.body.messages[3]
+  assert.equal(mistToolMessage.role, 'tool')
+  assert.equal(mistToolMessage.tool_call_id, mistCallId)
+  // trailing assistant prefix flag on the last assistant message
+  assert.equal(mistAssistant.prefix, undefined)
+  assert.equal(mistReq.body.messages[4].prefix, true)
+  const mistTools = mistReq.body.tools
+  assert.equal(mistTools[0].function.name, 'Read')
+  assert.equal(mistTools[0].function.strict, false)
+  const mistThinking = mistEvents
+    .filter((event) => event.type === 'content_block_delta' && event.delta.type === 'thinking_delta')
+    .map((event) => event.delta.thinking)
+    .join('')
+  assert.equal(mistThinking, 'mistral thinking')
+  const mistText = mistEvents
+    .filter((event) => event.type === 'content_block_delta' && event.delta.type === 'text_delta')
+    .map((event) => event.delta.text)
+    .join('')
+  assert.equal(mistText, 'Mistral answer')
+  const mistToolBlock = mistEvents.find(
+    (event) => event.type === 'content_block_start' && event.content_block.type === 'tool_use',
+  )
+  // Streamed tool id was replaced: 'not-a-valid-id!' became a hashed 9-char id.
+  assert.match(mistToolBlock.content_block.id, /^[A-Za-z0-9]{9}$/)
+  assert.equal(mistToolBlock.content_block.name, 'Read')
+  const mistToolJson = mistEvents
+    .filter((event) => event.type === 'content_block_delta' && event.delta.type === 'input_json_delta')
+    .map((event) => event.delta.partial_json)
+    .join('')
+  assert.deepEqual(JSON.parse(mistToolJson), { file_path: 'README.md' })
+  const mistDelta = mistEvents.find((event) => event.type === 'message_delta')
+  assert.equal(mistDelta.delta.stop_reason, 'tool_use')
+  assert.equal(mistDelta.usage.input_tokens, 12)
+  assert.equal(mistDelta.usage.output_tokens, 6)
+  assert.equal(mistDelta.usage.cache_read_input_tokens, 2)
+  assert.equal(mistEvents.at(-1)?.type, 'message_stop')
+  console.log('PASS mistral chat streaming + tool id normalization')
 } finally {
   const closed = new Promise<void>(resolve => server.close(() => resolve()))
   server.closeAllConnections?.()
   await closed
+  rmSync(testConfigDir, { recursive: true, force: true })
+  rmSync(testDataDir, { recursive: true, force: true })
 }

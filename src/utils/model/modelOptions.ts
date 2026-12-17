@@ -9,7 +9,7 @@ import {
   resolveOpenCodeModel,
 } from '../../services/opencode/config.js'
 import {
-  OPENCODE_MODELS,
+  getOpenCodeModels,
   type OpenCodeCatalogModel,
 } from '../../services/opencode/catalog.js'
 import { getUserSpecifiedModelSetting, type ModelSetting } from './model.js'
@@ -73,10 +73,11 @@ function describeCatalogModel(
 }
 
 function getOpenCodeModelOptions(): ModelOption[] {
+  const models = getOpenCodeModels()
   const free: string[] = []
   const paid: string[] = []
   const paidAccess = hasOpenCodePaidAccess()
-  for (const model of Object.values(OPENCODE_MODELS)) {
+  for (const model of Object.values(models)) {
     if (!model.free && !paidAccess) continue
     ;(model.free ? free : paid).push(model.id)
   }
@@ -85,7 +86,7 @@ function getOpenCodeModelOptions(): ModelOption[] {
 
   const options: ModelOption[] = []
   for (const modelID of [...free, ...paid]) {
-    const model = OPENCODE_MODELS[modelID]
+    const model = models[modelID]
     if (!model) continue
     options.push(describeCatalogModel(OPENCODE_DEFAULT_PROVIDER, modelID, model))
   }

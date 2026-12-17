@@ -8,8 +8,16 @@ import {
   OPENCODE_FREE_MODELS,
   OPENCODE_MODELS,
   getOpenCodeCatalogModel,
+  getOpenCodeFreeModels,
+  getOpenCodeModels,
   type OpenCodeCatalogModel,
 } from './catalog.js'
+import {
+  getProviderEnv,
+  getProviderModelMetadata,
+  startupCatalogRefresh,
+  type CatalogModelInfo,
+} from './catalogSync.js'
 
 export const OPENCODE_DEFAULT_PROVIDER = 'opencode'
 export const OPENCODE_DEFAULT_MODEL = 'deepseek-v4.1-flash-free'
@@ -47,7 +55,12 @@ export type OpenCodeApiKind =
   | 'anthropic-messages'
   | 'openai-chat'
   | 'openai-responses'
+  | 'gemini-generate-content'
+  | 'google-interactions'
+  | 'mistral-chat'
   | 'unsupported'
+
+export type OpenCodeAuthStyle = 'x-api-key' | 'bearer' | 'x-goog-api-key'
 
 export interface ResolvedOpenCodeModel {
   providerID: string
@@ -58,7 +71,7 @@ export interface ResolvedOpenCodeModel {
   catalog?: OpenCodeCatalogModel
   provider?: OpenCodeProviderConfig
   baseURL: string
-  authStyle: 'x-api-key' | 'bearer'
+  authStyle: OpenCodeAuthStyle
   free: boolean
 }
 
@@ -120,6 +133,9 @@ export function getProviderEnvCandidates(
     for (const name of provider.env) {
       if (typeof name === 'string' && name.trim()) candidates.push(name.trim())
     }
+  }
+  for (const name of getProviderEnv(providerID) ?? []) {
+    if (!candidates.includes(name)) candidates.push(name)
   }
   for (const name of PROVIDER_ENV_VARS[providerID] ?? []) {
     if (!candidates.includes(name)) candidates.push(name)
@@ -442,6 +458,7 @@ interface CachedConfig {
 let cached: CachedConfig | undefined
 
 export function loadOpenCodeConfig(cwd = process.cwd()): OpenCodeConfig {
+  startupCatalogRefresh()
   const files = getConfigFiles(cwd)
   let signature = `${getOpenCodeConfigDir()}|${getOpenCodeDataDir()}|`
   for (const file of files) {
@@ -541,11 +558,11 @@ export function getSmallFastOpenCodeModelString(): string {
 }
 
 export function listOpenCodeFreeModels(): string[] {
-  return OPENCODE_FREE_MODELS
+  return getOpenCodeFreeModels()
 }
 
 export function listOpenCodeModels(): string[] {
-  return Object.keys(OPENCODE_MODELS)
+  return Object.keys(getOpenCodeModels())
 }
 
 function trimTrailingSlash(url: string): string {
@@ -561,6 +578,8 @@ function getConfiguredProviderSettings(provider: OpenCodeProviderConfig | undefi
   return {
     ...(provider.options ?? {}),
     ...(provider.settings ?? {}),
+    // Top-level provider fields (baseURL, apiKey, ...) are accepted too.
+    ...((provider as unknown) as Record<string, any>),
   }
 }
 
@@ -584,28 +603,72 @@ function getInferenceRoot(provider: OpenCodeProviderConfig | undefined): string 
   return OPENCODE_DEFAULT_INFERENCE_URL
 }
 
+function mapCatalogApi(api: string | undefined): OpenCodeApiKind {
+  switch (api) {
+    case 'messages':
+      return 'anthropic-messages'
+    case 'chat-completions':
+      return 'openai-chat'
+    case 'responses':
+      return 'openai-responses'
+    case 'generate-content':
+      return 'gemini-generate-content'
+    case 'interactions':
+      return 'google-interactions'
+    case 'mistral-chat':
+      return 'mistral-chat'
+    default:
+      return 'unsupported'
+  }
+}
+
+export function getAuthStyleForApi(api: OpenCodeApiKind): OpenCodeAuthStyle {
+  if (api === 'anthropic-messages') return 'x-api-key'
+  if (api === 'gemini-generate-content' || api === 'google-interactions') return 'x-goog-api-key'
+  return 'bearer'
+}
+
 function detectCustomProviderApi(
   providerID: string,
   provider: OpenCodeProviderConfig | undefined,
   modelConfig: any,
   baseURL: string,
+  metadata?: CatalogModelInfo,
 ): OpenCodeApiKind {
   const hints = [
     provider?.api,
     provider?.package,
     provider?.npm,
     provider?.canonical,
-    modelConfig?.type,
+    modelConfig?.api,
     modelConfig?.package,
     modelConfig?.compatibility?.api,
   ]
     .filter((value): value is string => typeof value === 'string')
     .map((value) => value.toLowerCase())
-  const joined = `${hints.join(' ')} ${baseURL.toLowerCase()} ${providerID.toLowerCase()}`
+  const joined = hints.join(' ')
+  if (joined.includes('interaction')) return 'google-interactions'
+  if (joined.includes('generate-content') || joined.includes('gemini')) {
+    return 'gemini-generate-content'
+  }
   if (joined.includes('response')) return 'openai-responses'
+  if (joined.includes('mistral')) return 'mistral-chat'
+  if (joined.includes('anthropic') || joined.includes('messages')) {
+    return 'anthropic-messages'
+  }
+  if (metadata) {
+    const mapped = mapCatalogApi(metadata.api)
+    if (mapped !== 'unsupported') return mapped
+  }
+  const fallback = `${joined} ${baseURL.toLowerCase()} ${providerID.toLowerCase()}`
+  if (fallback.includes('response')) return 'openai-responses'
+  if (fallback.includes('generativelanguage') || fallback.includes('gemini') || fallback.includes('google')) {
+    return 'gemini-generate-content'
+  }
+  if (fallback.includes('mistral')) return 'mistral-chat'
   if (
-    joined.includes('anthropic') ||
-    joined.includes('claude') && joined.includes('/messages')
+    fallback.includes('anthropic') ||
+    (fallback.includes('claude') && fallback.includes('/messages'))
   ) {
     return 'anthropic-messages'
   }
@@ -623,15 +686,40 @@ const KNOWN_PROVIDER_BASE_URLS: Record<string, string> = {
   together: 'https://api.together.xyz/v1',
   ollama: 'http://localhost:11434/v1',
   lmstudio: 'http://localhost:1234/v1',
+  google: 'https://generativelanguage.googleapis.com/v1beta',
+  gemini: 'https://generativelanguage.googleapis.com/v1beta',
 }
 
-function getCustomProviderBaseURL(providerID: string, provider: OpenCodeProviderConfig | undefined): string {
-  const settings = getConfiguredProviderSettings(provider)
-  const configured = settings.baseURL ?? settings.baseUrl ?? settings.endpoint
+function getCustomProviderBaseURL(
+  providerID: string,
+  provider: OpenCodeProviderConfig | undefined,
+  metadata?: CatalogModelInfo,
+): string {
+  const settings = {
+    ...(provider?.options ?? {}),
+    ...(provider?.settings ?? {}),
+  } as Record<string, any>
+  const top = provider as unknown as Record<string, any> | undefined
+  const configured =
+    top?.baseURL ?? top?.baseUrl ?? settings.baseURL ?? settings.baseUrl ?? settings.endpoint
   if (typeof configured === 'string' && configured.trim()) {
     return trimTrailingSlash(configured.trim())
   }
-  return KNOWN_PROVIDER_BASE_URLS[providerID] ?? ''
+  const known = KNOWN_PROVIDER_BASE_URLS[providerID]
+  if (known) return known
+  if (metadata) {
+    for (const entry of Object.values(metadata.apis)) {
+      if (entry.baseUrl) return trimTrailingSlash(entry.baseUrl)
+    }
+  }
+  return ''
+}
+
+function resolveGoogleBase(base: string): string {
+  const trimmed = trimTrailingSlash(base)
+  if (trimmed.endsWith('/v1beta')) return trimmed
+  if (!hasPath(trimmed)) return `${trimmed}/v1beta`
+  return trimmed
 }
 
 function hasPath(url: string): boolean {
@@ -643,9 +731,28 @@ function hasPath(url: string): boolean {
   }
 }
 
-function buildEndpoint(baseURL: string, api: OpenCodeApiKind): string {
+function buildEndpoint(
+  baseURL: string,
+  api: OpenCodeApiKind,
+  wireModelID?: string,
+): string {
   if (!baseURL) return ''
   const base = trimTrailingSlash(baseURL)
+  if (api === 'gemini-generate-content') {
+    const googleBase = resolveGoogleBase(base)
+    const model = encodeURIComponent(wireModelID || '')
+    return `${googleBase}/models/${model}:streamGenerateContent?alt=sse`
+  }
+  if (api === 'google-interactions') {
+    if (base.endsWith('/interactions')) return base
+    return `${resolveGoogleBase(base)}/interactions`
+  }
+  if (api === 'mistral-chat') {
+    if (base.endsWith('/chat/completions')) return base
+    if (base.endsWith('/v1')) return `${base}/chat/completions`
+    if (hasPath(base)) return `${base}/chat/completions`
+    return `${base}/v1/chat/completions`
+  }
   if (api === 'openai-chat') {
     if (base.endsWith('/chat/completions')) return base
     if (base.endsWith('/v1')) return `${base}/chat/completions`
@@ -783,24 +890,21 @@ export function resolveOpenCodeModel(requestedModel?: string): ResolvedOpenCodeM
       : undefined
 
   if (providerID === OPENCODE_DEFAULT_PROVIDER) {
-    const root = getInferenceRoot(provider)
-    let api: OpenCodeApiKind
-    if (catalog) {
-      if (KNOWN_MESSAGE_GROUPS.has(catalog.api)) api = 'anthropic-messages'
-      else if (catalog.api === 'chat-completions') api = 'openai-chat'
-      else if (catalog.api === 'responses') api = 'openai-responses'
-      else api = 'unsupported'
-    } else {
-      api = 'openai-chat'
+    const root = trimTrailingSlash(getInferenceRoot(provider))
+    let api: OpenCodeApiKind = catalog ? mapCatalogApi(catalog.api) : 'openai-chat'
+    if (api === 'unsupported') api = 'openai-chat'
+    let baseURL: string
+    switch (api) {
+      case 'anthropic-messages':
+        baseURL = buildEndpoint(`${root}/anthropic/v1`, api, wireModelID)
+        break
+      case 'gemini-generate-content':
+      case 'google-interactions':
+        baseURL = buildEndpoint(`${root}/google/v1beta`, api, wireModelID)
+        break
+      default:
+        baseURL = buildEndpoint(`${root}/openai/v1`, api, wireModelID)
     }
-    const baseURL =
-      api === 'anthropic-messages'
-        ? buildEndpoint(`${trimTrailingSlash(root)}/anthropic/v1`, api)
-        : api === 'openai-chat'
-          ? buildEndpoint(`${trimTrailingSlash(root)}/openai/v1`, api)
-          : api === 'openai-responses'
-            ? buildEndpoint(`${trimTrailingSlash(root)}/openai/v1`, api)
-            : trimTrailingSlash(root)
     return {
       providerID,
       modelID,
@@ -810,24 +914,27 @@ export function resolveOpenCodeModel(requestedModel?: string): ResolvedOpenCodeM
       catalog,
       provider,
       baseURL,
-      authStyle: api === 'anthropic-messages' ? 'x-api-key' : 'bearer',
+      authStyle: getAuthStyleForApi(api),
       free: catalog?.free ?? false,
     }
   }
 
-  const base = getCustomProviderBaseURL(providerID, provider)
-  const api = detectCustomProviderApi(providerID, provider, modelConfig, base)
+  const metadata =
+    getProviderModelMetadata(providerID, modelID) ??
+    getProviderModelMetadata(providerID, wireModelID)
+  const base = getCustomProviderBaseURL(providerID, provider, metadata)
+  const api = detectCustomProviderApi(providerID, provider, modelConfig, base, metadata)
   return {
     providerID,
     modelID,
     wireModelID,
     displayModel: `${providerID}/${modelID}`,
     api,
-    catalog: undefined,
+    catalog: metadata?.catalog,
     provider,
-    baseURL: buildEndpoint(base, api),
-    authStyle: api === 'anthropic-messages' ? 'x-api-key' : 'bearer',
-    free: isZeroCostModel(modelConfig),
+    baseURL: buildEndpoint(base, api, wireModelID),
+    authStyle: getAuthStyleForApi(api),
+    free: metadata ? metadata.catalog.free : isZeroCostModel(modelConfig),
   }
 }
 

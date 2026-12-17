@@ -4310,6 +4310,23 @@ async function run(): Promise<CommanderCommand> {
     await vapecodeInstallHandler(target, options);
   });
 
+  // vapecode models
+  const modelsCommand = program.command('models').description('Manage the synced OpenCode models/providers catalog');
+  modelsCommand.command('refresh').description('Refresh the models/providers catalog from models.dev').option('--force', 'Ignore cache freshness and ETag, always re-download').action(async (options: {
+    force?: boolean;
+  }) => {
+    const {
+      vapecodeModelsRefreshHandler
+    } = await import('./cli/handlers/vapecodeModels.js');
+    await vapecodeModelsRefreshHandler(options);
+  });
+  modelsCommand.command('list [provider]').description('List providers and models from the synced catalog').action(async (provider: string | undefined) => {
+    const {
+      vapecodeModelsListHandler
+    } = await import('./cli/handlers/vapecodeModels.js');
+    await vapecodeModelsListHandler(provider);
+  });
+
   // ant-only commands
   if ("external" === 'ant') {
     const validateLogId = (value: string) => {

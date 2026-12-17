@@ -16,7 +16,8 @@
     "test:bridge": "node --import tsx scripts/test-bridge.mts",
     "test:connect": "node --import tsx scripts/test-connect.mts",
     "test:openhop": "node --import tsx scripts/test-openhop.mts",
-    "test:e2e": "node scripts/test-cli-mock.mjs"
+    "test:e2e": "node scripts/test-cli-mock.mjs",
+    "test:catalog": "node --import tsx scripts/test-catalog.mts"
   },
   "devDependencies": {
     "@types/node": "26.6.12",
