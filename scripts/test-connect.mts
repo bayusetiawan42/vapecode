@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -20,6 +20,54 @@ let refreshCount = 0
 let revokeCount = 0
 let lastRefreshBody = ''
 let lastRevokeBody = ''
+let chatRequestCount = 0
+let lastChatAuth: string | undefined
+let configNonce = 0
+let stallDeviceCode = false
+let stallTokenPoll = false
+let stallRefresh = false
+let stallAccount = false
+
+function withDeadline<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`${label} did not settle within ${ms}ms`))
+    }, ms)
+    promise.then(
+      value => {
+        clearTimeout(timer)
+        resolve(value)
+      },
+      error => {
+        clearTimeout(timer)
+        reject(error)
+      },
+    )
+  })
+}
+
+async function rejectionOf(promise: Promise<unknown>): Promise<any> {
+  try {
+    await promise
+  } catch (error) {
+    return error
+  }
+  throw new Error('Expected promise to reject')
+}
+
+function writeConfigFile(value: unknown | undefined): void {
+  const path = join(configDir, 'opencode.json')
+  if (value === undefined) {
+    rmSync(path, { force: true })
+    return
+  }
+  mkdirSync(configDir, { recursive: true })
+  configNonce += 1
+  writeFileSync(
+    path,
+    `${JSON.stringify(value, null, 2)}\n// ${'x'.repeat(configNonce)}\n`,
+  )
+}
 
 function readBody(req: IncomingMessage): Promise<string> {
   return new Promise(resolve => {
@@ -35,6 +83,7 @@ const server = createServer(async (req: IncomingMessage, res: ServerResponse) =>
   const url = req.url ?? ''
 
   if (req.method === 'POST' && url === '/auth/device/code') {
+    if (stallDeviceCode) return
     const body = JSON.parse(raw || '{}')
     assert.equal(body.client_id, 'opencode-cli')
     assert.equal(body.supports_org_scope, true)
@@ -55,6 +104,7 @@ const server = createServer(async (req: IncomingMessage, res: ServerResponse) =>
     if (contentType.includes('application/x-www-form-urlencoded')) {
       const params = new URLSearchParams(raw)
       if (params.get('grant_type') === 'refresh_token') {
+        if (stallRefresh) return
         refreshCount += 1
         lastRefreshBody = raw
         res.writeHead(200, { 'content-type': 'application/json' })
@@ -69,7 +119,19 @@ const server = createServer(async (req: IncomingMessage, res: ServerResponse) =>
         return
       }
     }
+    if (stallTokenPoll) return
     const body = JSON.parse(raw || '{}')
+    if (body.device_code === 'device-account-stall') {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(
+        JSON.stringify({
+          access_token: 'access-account-stall',
+          refresh_token: 'refresh-account-stall',
+          expires_in: 3600,
+        }),
+      )
+      return
+    }
     assert.equal(body.grant_type, 'urn:ietf:params:oauth:grant-type:device_code')
     assert.equal(body.device_code, 'device-123')
     pollCount += 1
@@ -98,7 +160,30 @@ const server = createServer(async (req: IncomingMessage, res: ServerResponse) =>
     return
   }
 
+  if (req.method === 'POST' && url.endsWith('/chat/completions')) {
+    chatRequestCount += 1
+    lastChatAuth = req.headers.authorization
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(
+      JSON.stringify({
+        id: 'chatcmpl-test',
+        object: 'chat.completion',
+        model: 'test-model',
+        choices: [
+          {
+            index: 0,
+            message: { role: 'assistant', content: 'ok' },
+            finish_reason: 'stop',
+          },
+        ],
+        usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+      }),
+    )
+    return
+  }
+
   if (req.method === 'GET' && url === '/api/user') {
+    if (stallAccount) return
     assert.equal(req.headers.authorization, 'Bearer access-initial')
     res.writeHead(200, { 'content-type': 'application/json' })
     res.end(JSON.stringify({ id: 'user-1', email: 'dev@example.com' }))
@@ -106,6 +191,7 @@ const server = createServer(async (req: IncomingMessage, res: ServerResponse) =>
   }
 
   if (req.method === 'GET' && url === '/api/orgs') {
+    if (stallAccount) return
     assert.equal(req.headers.authorization, 'Bearer access-initial')
     res.writeHead(200, { 'content-type': 'application/json' })
     res.end(
@@ -133,6 +219,8 @@ try {
   const modelOptions = await import('../src/utils/model/modelOptions.ts')
   const catalog = await import('../src/services/opencode/catalog.ts')
   const config = await import('../src/services/opencode/config.ts')
+  const bridge = await import('../src/services/opencode/bridge.ts')
+  const bridgeFetch = bridge.createOpenCodeFetch()
 
   assert.equal(connect.getOpenCodeConnectStatus().connected, false)
   assert.equal(connect.hasOpenCodePaidAccess(), false)
@@ -226,7 +314,352 @@ try {
   assert.equal(connect.getOpenCodeConnectStatus().connected, false)
   assert.equal(connect.hasOpenCodePaidAccess(), false)
   console.log('PASS disconnect revokes and clears credentials')
+
+  const paidModelOptionPresent = () =>
+    modelOptions.getModelOptions().some(option => {
+      if (typeof option.value !== 'string' || !option.value.startsWith('opencode/')) {
+        return false
+      }
+      return catalog.OPENCODE_MODELS[option.value.slice('opencode/'.length)]?.free === false
+    })
+
+  // Paid access must recognize provider-specific env vars.
+  process.env.CUSTOM_OPENCODE_KEY = 'custom-env-key'
+  writeConfigFile({ providers: { opencode: { env: ['CUSTOM_OPENCODE_KEY'] } } })
+  assert.equal(connect.hasOpenCodePaidAccess(), true)
+  assert.equal(config.getDefaultOpenCodeSelection().modelID, 'claude-haiku-4-5')
+  assert.equal(paidModelOptionPresent(), true)
+  delete process.env.CUSTOM_OPENCODE_KEY
+  assert.equal(connect.hasOpenCodePaidAccess(), false)
+  assert.equal(config.getDefaultOpenCodeSelection().modelID, 'deepseek-v4.1-flash-free')
+  assert.equal(paidModelOptionPresent(), false)
+  console.log('PASS paid access recognizes provider env vars')
+
+  // Paid access must recognize configured provider keys (including settings.api_key).
+  writeConfigFile({ providers: { opencode: { settings: { api_key: 'config-key' } } } })
+  assert.equal(connect.hasOpenCodePaidAccess(), true)
+  assert.equal(config.getDefaultOpenCodeSelection().modelID, 'claude-haiku-4-5')
+  writeConfigFile(undefined)
+  assert.equal(connect.hasOpenCodePaidAccess(), false)
+  console.log('PASS paid access recognizes configured provider keys')
+
+  // Paid access must recognize active opencode.db credentials.
+  const dbPath = join(dataDir, 'opencode.db')
+  mkdirSync(dataDir, { recursive: true })
+  {
+    const { DatabaseSync } = await import('node:sqlite')
+    const db = new DatabaseSync(dbPath)
+    db.exec(
+      'CREATE TABLE IF NOT EXISTS credential (id TEXT PRIMARY KEY, integration_id TEXT, value TEXT, active INTEGER, time_created INTEGER, time_updated INTEGER)',
+    )
+    db.prepare('DELETE FROM credential').run()
+    const now = Date.now()
+    db.prepare(
+      'INSERT INTO credential (id, integration_id, value, active, time_created, time_updated) VALUES (?, ?, ?, ?, ?, ?)',
+    ).run(
+      'cred-1',
+      'opencode',
+      JSON.stringify({ type: 'key', key: 'db-key' }),
+      1,
+      now,
+      now,
+    )
+    db.close()
+  }
+  assert.equal(connect.hasOpenCodePaidAccess(), true)
+  assert.equal(config.getDefaultOpenCodeSelection().modelID, 'claude-haiku-4-5')
+  assert.equal(paidModelOptionPresent(), true)
+  const dbResolved = await auth.resolveOpenCodeCredential({ providerID: 'opencode' })
+  assert.equal(dbResolved.source, 'opencode.db:key')
+  assert.equal(dbResolved.token, 'db-key')
+  rmSync(dbPath, { force: true })
+  assert.equal(connect.hasOpenCodePaidAccess(), false)
+  console.log('PASS paid access recognizes opencode.db credentials')
+
+  // Paid access must recognize legacy auth.json and pass through the bridge;
+  // the public opencode fallback must still not unlock paid models.
+  const authJsonPath = join(dataDir, 'auth.json')
+  writeFileSync(authJsonPath, JSON.stringify({ opencode: { type: 'api', key: 'legacy-key' } }))
+  assert.equal(connect.hasOpenCodePaidAccess(), true)
+  assert.equal(config.getDefaultOpenCodeSelection().modelID, 'claude-haiku-4-5')
+  const legacyResolved = await auth.resolveOpenCodeCredential({ providerID: 'opencode' })
+  assert.equal(legacyResolved.source, 'auth.json:key')
+  assert.equal(legacyResolved.token, 'legacy-key')
+  process.env.OPENCODE_BASE_URL = baseUrl
+  const paidBody = {
+    model: 'opencode/deepseek-v4.1-flash',
+    max_tokens: 16,
+    messages: [{ role: 'user', content: 'hi' }],
+    stream: false,
+  }
+  let bridgeResponse = await bridgeFetch('http://opencode.local/v1/messages', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(paidBody),
+  })
+  assert.equal(bridgeResponse.status, 200)
+  assert.equal(lastChatAuth, 'Bearer legacy-key')
+  rmSync(authJsonPath, { force: true })
+  process.env.OPENCODE_BASE_URL = 'https://opencode.ai/inference'
+  assert.equal(connect.hasOpenCodePaidAccess(), false)
+  const chatRequestsBeforeRejected = chatRequestCount
+  bridgeResponse = await bridgeFetch('http://opencode.local/v1/messages', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(paidBody),
+  })
+  assert.equal(bridgeResponse.status, 401)
+  const rejectedPaid = await bridgeResponse.json()
+  assert.match(rejectedPaid.error.message, /paid/i)
+  assert.equal(chatRequestCount, chatRequestsBeforeRejected)
+  console.log('PASS bridge paid gate honors legacy auth and rejects public fallback')
+
+  // Configured custom providers are available according to their own
+  // credentials or local endpoints, not only OpenCode account state.
+  writeConfigFile({
+    providers: {
+      localprov: {
+        options: { baseURL: `${baseUrl}/local/v1` },
+        models: { lm: { cost: { input: 1, output: 1 } } },
+      },
+      keyed: {
+        env: ['KEYED_API_KEY'],
+        options: { baseURL: 'https://keyed.example.test/v1' },
+        models: { km: { cost: { input: 1, output: 1 } } },
+      },
+    },
+  })
+  let providerOptions = modelOptions.getModelOptions()
+  assert.equal(providerOptions.some(option => option.value === 'localprov/lm'), true)
+  assert.equal(providerOptions.some(option => option.value === 'keyed/km'), false)
+  bridgeResponse = await bridgeFetch('http://opencode.local/v1/messages', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      model: 'localprov/lm',
+      max_tokens: 16,
+      messages: [{ role: 'user', content: 'hi' }],
+      stream: false,
+    }),
+  })
+  assert.equal(bridgeResponse.status, 200)
+  assert.equal(lastChatAuth, undefined)
+  process.env.KEYED_API_KEY = 'keyed-secret'
+  providerOptions = modelOptions.getModelOptions()
+  assert.equal(providerOptions.some(option => option.value === 'keyed/km'), true)
+  const keyedProvider = config.loadOpenCodeConfig().providers.keyed
+  const keyedResolved = await auth.resolveOpenCodeCredential({
+    providerID: 'keyed',
+    provider: keyedProvider,
+    baseURL: 'https://keyed.example.test/v1',
+  })
+  assert.equal(keyedResolved.source, 'env:KEYED_API_KEY')
+  assert.equal(keyedResolved.token, 'keyed-secret')
+  delete process.env.KEYED_API_KEY
+  writeConfigFile(undefined)
+  console.log('PASS custom provider visibility and bridge access follow provider credentials/local URLs')
+
+  // Custom provider model costs use OpenCode's { input, output } schema (or an
+  // array of tiers), with a legacy nested text-cost fallback.
+  writeConfigFile({
+    providers: {
+      costprov: {
+        options: { baseURL: 'https://cost.example.test/v1' },
+        models: {
+          'free-obj': { cost: { input: 0, output: 0 } },
+          'free-arr': {
+            cost: [
+              { input: 0, output: 0 },
+              { input: 0, output: 0 },
+            ],
+          },
+          mixed: {
+            cost: [
+              { input: 0, output: 0 },
+              { input: 1, output: 0 },
+            ],
+          },
+          partial: {
+            cost: [
+              { input: 0, output: 0 },
+              { input: 0 },
+            ],
+          },
+          paid: { cost: { input: 1, output: 2 } },
+          'legacy-free': {
+            cost: { text: { input: { price: 0 }, output: { price: 0 } } },
+          },
+        },
+      },
+    },
+  })
+  assert.equal(config.resolveOpenCodeModel('costprov/free-obj').free, true)
+  assert.equal(config.resolveOpenCodeModel('costprov/free-arr').free, true)
+  assert.equal(config.resolveOpenCodeModel('costprov/legacy-free').free, true)
+  assert.equal(config.resolveOpenCodeModel('costprov/mixed').free, false)
+  assert.equal(config.resolveOpenCodeModel('costprov/partial').free, false)
+  assert.equal(config.resolveOpenCodeModel('costprov/paid').free, false)
+  const costOptions = modelOptions.getModelOptions()
+  assert.equal(costOptions.some(option => option.value === 'costprov/free-obj'), true)
+  assert.equal(costOptions.some(option => option.value === 'costprov/free-arr'), true)
+  assert.equal(costOptions.some(option => option.value === 'costprov/mixed'), false)
+  assert.equal(costOptions.some(option => option.value === 'costprov/paid'), false)
+  writeConfigFile(undefined)
+  console.log('PASS custom zero-cost model detection and picker visibility')
+
+  // IPv6 loopback URLs are local endpoints even though URL.hostname keeps brackets.
+  const ipv6Resolved = await auth.resolveOpenCodeCredential({
+    providerID: 'ipv6local',
+    baseURL: 'http://[::1]:11434/v1',
+  })
+  assert.equal(ipv6Resolved.source, 'local')
+  assert.equal(ipv6Resolved.token, undefined)
+  assert.equal(
+    config.hasOpenCodeModelAccessSync({
+      providerID: 'ipv6local',
+      baseURL: 'http://[::1]:11434/v1',
+    }),
+    true,
+  )
+  writeConfigFile({
+    providers: {
+      ipv6local: {
+        options: { baseURL: 'http://[::1]:11434/v1' },
+        models: { lm: { cost: { input: 1, output: 1 } } },
+      },
+    },
+  })
+  assert.equal(
+    modelOptions.getModelOptions().some(option => option.value === 'ipv6local/lm'),
+    true,
+  )
+  process.env.OPENCODE_BASE_URL = 'http://[::1]:11434/v1'
+  assert.equal(connect.hasOpenCodePaidAccess(), false)
+  process.env.OPENCODE_BASE_URL = 'https://opencode.ai/inference'
+  writeConfigFile(undefined)
+  console.log('PASS IPv6 local URL detection')
+
+  process.env.OPENCODE_BASE_URL = 'https://opencode.ai/inference'
+
+  stallDeviceCode = true
+  const startTimeout = await withDeadline(
+    rejectionOf(connect.startOpenCodeDeviceAuth('console', { timeoutMs: 100 })),
+    3000,
+    'device auth start timeout',
+  )
+  assert.equal(startTimeout?.name, 'TimeoutError')
+  stallDeviceCode = false
+  console.log('PASS device authorization request times out against a stalled server')
+
+  stallDeviceCode = true
+  const startAbort = new AbortController()
+  setTimeout(() => startAbort.abort(), 50)
+  const startAbortError = await withDeadline(
+    rejectionOf(
+      connect.startOpenCodeDeviceAuth('console', {
+        signal: startAbort.signal,
+        timeoutMs: 5000,
+      }),
+    ),
+    3000,
+    'device auth start abort',
+  )
+  assert.equal(startAbortError?.name, 'AbortError')
+  stallDeviceCode = false
+  console.log('PASS device authorization request honors caller abort')
+
+  const pollSession: connect.OpenCodeDeviceSession = {
+    target: 'console',
+    server: baseUrl,
+    deviceCode: 'device-stalled',
+    userCode: 'STALL-1',
+    verificationUrl: `${baseUrl}/console/device?code=STALL-1`,
+    intervalMs: 1,
+    expiresAt: Date.now() + 60_000,
+  }
+  stallTokenPoll = true
+  const pollAbort = new AbortController()
+  setTimeout(() => pollAbort.abort(), 50)
+  const pollAbortError = await withDeadline(
+    rejectionOf(
+      connect.pollOpenCodeDeviceAuth(pollSession, {
+        signal: pollAbort.signal,
+        timeoutMs: 5000,
+      }),
+    ),
+    3000,
+    'device poll abort',
+  )
+  assert.equal(pollAbortError?.name, 'AbortError')
+  const pollTimeoutError = await withDeadline(
+    rejectionOf(connect.pollOpenCodeDeviceAuth(pollSession, { timeoutMs: 100 })),
+    3000,
+    'device poll timeout',
+  )
+  assert.equal(pollTimeoutError?.name, 'TimeoutError')
+  stallTokenPoll = false
+  console.log('PASS device polling honors timeout and caller abort')
+
+  stallRefresh = true
+  const refreshCredential: connect.OpenCodeConnectCredential = {
+    version: 1,
+    providerID: 'opencode',
+    target: 'console',
+    server: baseUrl,
+    access: 'access-timeout-test',
+    refresh: 'refresh-timeout-test',
+    expires: Date.now() - 1000,
+    connectedAt: Date.now(),
+  }
+  const refreshTimeoutError = await withDeadline(
+    rejectionOf(
+      connect.refreshOpenCodeConnectCredential(refreshCredential, { timeoutMs: 100 }),
+    ),
+    3000,
+    'connect refresh timeout',
+  )
+  assert.equal(refreshTimeoutError?.name, 'TimeoutError')
+  stallRefresh = false
+  assert.equal(existsSync(connect.getOpenCodeConnectPath()), false)
+  console.log('PASS connect credential refresh times out against a stalled server')
+
+  stallAccount = true
+  const accountCredential = await withDeadline(
+    connect.pollOpenCodeDeviceAuth(
+      { ...pollSession, deviceCode: 'device-account-stall' },
+      { timeoutMs: 100 },
+    ),
+    3000,
+    'account lookup timeout',
+  )
+  assert.equal(accountCredential.access, 'access-account-stall')
+  assert.equal(accountCredential.email, undefined)
+  assert.equal(accountCredential.orgID, undefined)
+  assert.equal(accountCredential.orgName, undefined)
+  connect.clearOpenCodeConnectCredential()
+  stallAccount = false
+  console.log('PASS account lookup timeouts do not block credential persistence')
+
+  stallAccount = true
+  const accountAbort = new AbortController()
+  setTimeout(() => accountAbort.abort(), 50)
+  const accountAbortError = await withDeadline(
+    rejectionOf(
+      connect.pollOpenCodeDeviceAuth(
+        { ...pollSession, deviceCode: 'device-account-stall' },
+        { signal: accountAbort.signal, timeoutMs: 5000 },
+      ),
+    ),
+    3000,
+    'account lookup abort',
+  )
+  assert.equal(accountAbortError?.name, 'AbortError')
+  assert.equal(existsSync(connect.getOpenCodeConnectPath()), false)
+  stallAccount = false
+  console.log('PASS account lookup honors caller abort without persisting credentials')
 } finally {
-  await new Promise<void>(resolve => server.close(() => resolve()))
+  const closed = new Promise<void>(resolve => server.close(() => resolve()))
+  server.closeAllConnections?.()
+  await closed
   rmSync(tempRoot, { recursive: true, force: true })
 }

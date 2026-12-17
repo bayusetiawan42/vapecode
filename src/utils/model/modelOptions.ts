@@ -3,13 +3,15 @@ import {
   OPENCODE_DEFAULT_PROVIDER,
   formatOpenCodeSelection,
   getDefaultOpenCodeSelection,
+  hasOpenCodeModelAccessSync,
+  hasOpenCodePaidAccess,
   loadOpenCodeConfig,
+  resolveOpenCodeModel,
 } from '../../services/opencode/config.js'
 import {
   OPENCODE_MODELS,
   type OpenCodeCatalogModel,
 } from '../../services/opencode/catalog.js'
-import { hasOpenCodePaidAccess } from '../../services/opencode/connect.js'
 import { getUserSpecifiedModelSetting, type ModelSetting } from './model.js'
 
 export type ModelOption = {
@@ -22,25 +24,31 @@ export type ModelOption = {
 export function getDefaultOptionForUser(): ModelOption {
   const selection = getDefaultOpenCodeSelection()
   const current = formatOpenCodeSelection(selection)
+  const paidAccess = hasOpenCodePaidAccess()
   return {
     value: null,
-    label: hasOpenCodePaidAccess()
-      ? 'Default (recommended)'
-      : 'Default (free models only)',
-    description: hasOpenCodePaidAccess()
+    label: paidAccess ? 'Default (recommended)' : 'Default (free models only)',
+    description: paidAccess
       ? `Use the selected OpenCode model (currently ${current})`
       : `Free models are unlimited through the embedded OpenHop gateway (currently ${current}). Run /connect to unlock paid models.`,
     descriptionForModel: `Default model (currently ${current})`,
   }
 }
 
-function isFreeModelSetting(model: ModelSetting): boolean {
-  if (typeof model !== 'string') return false
-  const withoutVariant = model.split('#')[0]
-  const modelID = withoutVariant.includes('/')
-    ? withoutVariant.slice(withoutVariant.lastIndexOf('/') + 1)
-    : withoutVariant
-  return Boolean(OPENCODE_MODELS[modelID]?.free)
+function isResolvedModelAvailable(model: string): boolean {
+  try {
+    const resolved = resolveOpenCodeModel(model)
+    return (
+      resolved.free ||
+      hasOpenCodeModelAccessSync({
+        providerID: resolved.providerID,
+        provider: resolved.provider,
+        baseURL: resolved.baseURL,
+      })
+    )
+  } catch {
+    return false
+  }
 }
 
 function describeCatalogModel(
@@ -85,12 +93,12 @@ function getOpenCodeModelOptions(): ModelOption[] {
 }
 
 function getConfiguredProviderModelOptions(): ModelOption[] {
-  if (!hasOpenCodePaidAccess()) return []
   const config = loadOpenCodeConfig()
   const options: ModelOption[] = []
   for (const [providerID, provider] of Object.entries(config.providers)) {
     if (providerID === OPENCODE_DEFAULT_PROVIDER) continue
     for (const modelID of Object.keys(provider.models ?? {})) {
+      if (!isResolvedModelAvailable(`${providerID}/${modelID}`)) continue
       options.push({
         value: `${providerID}/${modelID}`,
         label: modelID,
@@ -127,8 +135,9 @@ export function getModelOptions(_fastMode = false): ModelOption[] {
   }
   if (
     customModel !== null &&
+    typeof customModel === 'string' &&
     !deduped.some(option => option.value === customModel) &&
-    (hasOpenCodePaidAccess() || isFreeModelSetting(customModel))
+    isResolvedModelAvailable(customModel)
   ) {
     deduped.push({
       value: customModel,

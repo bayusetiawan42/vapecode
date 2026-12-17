@@ -1,8 +1,11 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import type { OpenCodeProviderConfig } from './config.js'
-import { resolveOpenCodeModel, type ResolvedOpenCodeModel } from './config.js'
+import {
+  hasOpenCodeResolvedCredentialAccess,
+  resolveOpenCodeModel,
+  type ResolvedOpenCodeModel,
+} from './config.js'
 import { OpenCodeAuthError, resolveOpenCodeCredential } from './auth.js'
-import { hasOpenCodePaidAccess } from './connect.js'
 import { openHopFetch } from '../openhop/egress.js'
 import { getSessionId } from '../../bootstrap/state.js'
 import { OPENCODE_USER_AGENT } from './constants.js'
@@ -737,10 +740,14 @@ function streamOpenAIToAnthropicSSE(
   const reader = upstream.body!.getReader()
   const decoder = new TextDecoder()
   const encoder = new TextEncoder()
+  let cancelled = false
 
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
-      const emit = (event: Json) => controller.enqueue(encoder.encode(sseEvent(event)))
+      const emit = (event: Json) => {
+        if (cancelled) return
+        controller.enqueue(encoder.encode(sseEvent(event)))
+      }
       let started = false
       let finished = false
       let stopReason: string | undefined
@@ -955,6 +962,37 @@ function streamOpenAIToAnthropicSSE(
         controller.close()
       }
 
+      const fail = (error: any) => {
+        if (finished) return
+        finished = true
+        const normalized =
+          error instanceof Error ? error : new Error(error?.message ?? String(error))
+        if (started) {
+          try {
+            emit({
+              type: 'error',
+              error: {
+                type: 'api_error',
+                message: normalized.message || 'OpenCode stream failed.',
+              },
+            })
+          } catch {
+            // Stream may already be closed by the downstream consumer.
+          }
+          try {
+            if (!cancelled) controller.close()
+          } catch {
+            // ignore
+          }
+        } else {
+          try {
+            controller.error(normalized)
+          } catch {
+            // ignore
+          }
+        }
+      }
+
       let buffer = ''
       try {
         while (true) {
@@ -966,30 +1004,40 @@ function streamOpenAIToAnthropicSSE(
             processLine(buffer.slice(0, newline))
             buffer = buffer.slice(newline + 1)
             newline = buffer.indexOf('\n')
-            if (completed) break
+            if (completed || cancelled) break
           }
-          if (completed) break
+          if (completed || cancelled) break
         }
-        if (buffer.length > 0) processLine(buffer)
-        if (!completed && !finished) finalize()
-        else finalize()
+        if (cancelled) return
+        if (buffer.length > 0 && !completed) processLine(buffer)
+        if (cancelled) return
+        if (completed || finishReason !== undefined) {
+          finalize()
+        } else {
+          fail(new Error('OpenCode stream ended before completion.'))
+        }
       } catch (error: any) {
         try {
-          finalize()
+          await reader.cancel(error).catch(() => undefined)
         } catch {
-          // stream may already be closed
+          // ignore cancel failures
         }
-        try {
-          controller.error(error)
-        } catch {
-          // ignore
-        }
+        if (cancelled) return
+        fail(error)
       } finally {
         try {
           reader.releaseLock()
         } catch {
           // ignore
         }
+      }
+    },
+    async cancel(reason) {
+      cancelled = true
+      try {
+        await reader.cancel(reason)
+      } catch {
+        // ignore
       }
     },
   })
@@ -1089,14 +1137,18 @@ async function readRequestBody(input: RequestInfo | URL, init?: RequestInit): Pr
 
 async function resolveResolvedAndToken(
   requestedModel: string,
-): Promise<{ resolved: ResolvedOpenCodeModel; token: string | undefined }> {
+): Promise<{
+  resolved: ResolvedOpenCodeModel
+  token: string | undefined
+  credentialSource: string
+}> {
   const resolved = resolveOpenCodeModel(requestedModel)
   const credential = await resolveOpenCodeCredential({
     providerID: resolved.providerID,
     provider: resolved.provider,
     baseURL: resolved.baseURL,
   })
-  return { resolved, token: credential.token }
+  return { resolved, token: credential.token, credentialSource: credential.source }
 }
 
 function mergeCustomHeaders(
@@ -1120,10 +1172,12 @@ async function handleMessagesRequest(
   const requestedModel = typeof body.model === 'string' ? body.model : ''
   let resolved: ResolvedOpenCodeModel
   let token: string | undefined
+  let credentialSource: string
   try {
     const result = await resolveResolvedAndToken(requestedModel)
     resolved = result.resolved
     token = result.token
+    credentialSource = result.credentialSource
   } catch (error: any) {
     if (error instanceof OpenCodeAuthError) {
       return anthropicErrorResponse(401, error.message, 'authentication_error')
@@ -1134,7 +1188,10 @@ async function handleMessagesRequest(
   const incomingHeaders = init?.headers
   const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined)
 
-  if (!resolved.free && !hasOpenCodePaidAccess()) {
+  if (
+    !resolved.free &&
+    !hasOpenCodeResolvedCredentialAccess(credentialSource)
+  ) {
     return anthropicErrorResponse(
       401,
       `Model ${resolved.displayModel} is paid. Run /connect to sign in to OpenCode.`,

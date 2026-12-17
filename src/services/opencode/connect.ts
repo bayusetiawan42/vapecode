@@ -9,7 +9,8 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { join } from 'node:path'
-import { getOpenCodeDataDir, loadOpenCodeConfig } from './config.js'
+import { getOpenCodeDataDir } from './config.js'
+export { hasOpenCodePaidAccess } from './config.js'
 import {
   OPENCODE_CLIENT_ID,
   OPENCODE_CONNECT_FILE,
@@ -55,6 +56,23 @@ export interface OpenCodeConnectStatus {
 }
 
 const EXPIRY_MARGIN_MS = 5 * 60 * 1000
+const AUTH_REQUEST_TIMEOUT_MS = 15_000
+
+export interface OpenCodeConnectRequestOptions {
+  signal?: AbortSignal
+  timeoutMs?: number
+}
+
+function withRequestTimeout(options: OpenCodeConnectRequestOptions = {}): AbortSignal {
+  const timeoutMs =
+    typeof options.timeoutMs === 'number' &&
+    Number.isFinite(options.timeoutMs) &&
+    options.timeoutMs > 0
+      ? options.timeoutMs
+      : AUTH_REQUEST_TIMEOUT_MS
+  const timeout = AbortSignal.timeout(timeoutMs)
+  return options.signal ? AbortSignal.any([options.signal, timeout]) : timeout
+}
 
 function connectFilePath(): string {
   return join(getOpenCodeDataDir(), OPENCODE_CONNECT_FILE)
@@ -142,29 +160,6 @@ export function isConnectCredentialExpiring(
   )
 }
 
-function getConfiguredOpenCodeKey(): string | undefined {
-  try {
-    const provider = loadOpenCodeConfig().providers.opencode
-    const settings = {
-      ...(provider?.options ?? {}),
-      ...(provider?.settings ?? {}),
-    }
-    const values = [settings.apiKey, settings.api_key, provider?.options?.apiKey]
-    for (const value of values) {
-      if (typeof value === 'string' && value.trim()) return value.trim()
-    }
-  } catch {
-    // A malformed config should not block free model access.
-  }
-  return undefined
-}
-
-export function hasOpenCodePaidAccess(): boolean {
-  if (readOpenCodeConnectCredential()?.access) return true
-  if (process.env.OPENCODE_API_KEY?.trim()) return true
-  return Boolean(getConfiguredOpenCodeKey())
-}
-
 export function getOpenCodeConnectStatus(): OpenCodeConnectStatus {
   const credential = readOpenCodeConnectCredential()
   if (!credential) return { connected: false }
@@ -204,6 +199,7 @@ async function readJson(response: Response): Promise<any> {
 
 export async function startOpenCodeDeviceAuth(
   target: OpenCodeConnectTarget = 'console',
+  options: OpenCodeConnectRequestOptions = {},
 ): Promise<OpenCodeDeviceSession> {
   const server = normalizeServer(process.env.OPENCODE_CONSOLE_URL)
   const response = await fetch(`${server}/auth/device/code`, {
@@ -217,8 +213,10 @@ export async function startOpenCodeDeviceAuth(
       client_id: OPENCODE_CLIENT_ID,
       supports_org_scope: true,
     }),
+    signal: withRequestTimeout(options),
   })
   const body = await readJson(response)
+  options.signal?.throwIfAborted()
   if (!response.ok) {
     throw new OpenCodeAuthError(
       `Could not start OpenCode sign-in (HTTP ${response.status})${body?.error ? `: ${body.error}` : ''}.`,
@@ -278,6 +276,7 @@ interface OrgResponse {
 async function fetchAccount(
   server: string,
   access: string,
+  options: OpenCodeConnectRequestOptions = {},
 ): Promise<{ user?: UserResponse; org?: OrgResponse; orgs: OrgResponse[] }> {
   const headers = {
     accept: 'application/json',
@@ -285,13 +284,26 @@ async function fetchAccount(
     'user-agent': OPENCODE_USER_AGENT,
   }
   const [userResult, orgsResult] = await Promise.all([
-    fetch(`${server}/api/user`, { headers })
+    fetch(`${server}/api/user`, {
+      headers,
+      signal: withRequestTimeout(options),
+    })
       .then(async response => (response.ok ? await readJson(response) : undefined))
-      .catch(() => undefined),
-    fetch(`${server}/api/orgs`, { headers })
+      .catch(() => {
+        options.signal?.throwIfAborted()
+        return undefined
+      }),
+    fetch(`${server}/api/orgs`, {
+      headers,
+      signal: withRequestTimeout(options),
+    })
       .then(async response => (response.ok ? await readJson(response) : undefined))
-      .catch(() => undefined),
+      .catch(() => {
+        options.signal?.throwIfAborted()
+        return undefined
+      }),
   ])
+  options.signal?.throwIfAborted()
   const orgs = Array.isArray(orgsResult)
     ? (orgsResult.filter(org => org && typeof org.id === 'string') as OrgResponse[])
     : []
@@ -305,6 +317,7 @@ async function fetchAccount(
 async function completeToken(
   session: OpenCodeDeviceSession,
   token: any,
+  options: OpenCodeConnectRequestOptions = {},
 ): Promise<OpenCodeConnectCredential> {
   const access = token?.access_token
   if (typeof access !== 'string' || !access) {
@@ -316,7 +329,7 @@ async function completeToken(
     Number.isFinite(expiresIn) && expiresIn > 0
       ? Date.now() + expiresIn * 1000
       : Date.now() + 3600 * 1000
-  const { user, orgs } = await fetchAccount(session.server, access)
+  const { user, orgs } = await fetchAccount(session.server, access, options)
   const selectedOrg =
     typeof token.org_id === 'string'
       ? orgs.find(item => item.id === token.org_id)
@@ -339,13 +352,16 @@ async function completeToken(
     orgName: selectedOrg?.name,
     connectedAt: Date.now(),
   }
+  options.signal?.throwIfAborted()
   writeOpenCodeConnectCredential(credential)
   return credential
 }
 
 export async function pollOpenCodeDeviceAuth(
   session: OpenCodeDeviceSession,
-  options: { signal?: AbortSignal; onSlowDown?: (intervalMs: number) => void } = {},
+  options: OpenCodeConnectRequestOptions & {
+    onSlowDown?: (intervalMs: number) => void
+  } = {},
 ): Promise<OpenCodeConnectCredential> {
   let intervalMs = session.intervalMs
   while (Date.now() < session.expiresAt) {
@@ -363,11 +379,12 @@ export async function pollOpenCodeDeviceAuth(
         device_code: session.deviceCode,
         client_id: OPENCODE_CLIENT_ID,
       }),
-      signal: options.signal,
+      signal: withRequestTimeout(options),
     })
     const body = await readJson(response)
+    options.signal?.throwIfAborted()
     if (response.ok && typeof body?.access_token === 'string') {
-      return completeToken(session, body)
+      return completeToken(session, body, options)
     }
     if (body?.error === 'authorization_pending') continue
     if (body?.error === 'slow_down') {
@@ -392,6 +409,7 @@ const inflightConnectRefresh = new Map<string, Promise<OpenCodeConnectCredential
 
 export async function refreshOpenCodeConnectCredential(
   credential: OpenCodeConnectCredential,
+  options: OpenCodeConnectRequestOptions = {},
 ): Promise<OpenCodeConnectCredential> {
   if (!credential.refresh) return credential
   const key = `${credential.server}\n${credential.refresh}`
@@ -411,6 +429,7 @@ export async function refreshOpenCodeConnectCredential(
         'user-agent': OPENCODE_USER_AGENT,
       },
       body,
+      signal: withRequestTimeout(options),
     })
     const text = await response.text()
     let json: any = {}
@@ -457,6 +476,7 @@ export async function refreshOpenCodeConnectCredential(
           }
         : {}),
     }
+    options.signal?.throwIfAborted()
     writeOpenCodeConnectCredential(next)
     return next
   })()

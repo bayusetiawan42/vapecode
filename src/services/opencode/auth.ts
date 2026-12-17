@@ -1,7 +1,15 @@
-import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import type { OpenCodeProviderConfig } from './config.js'
-import { getOpenCodeDataDir } from './config.js'
+import {
+  getConfiguredProviderApiKey,
+  getOpenCodeDataDir,
+  getProviderEnvCandidates,
+  isLocalOpenCodeUrl,
+  readOpenCodeDbCredential,
+  readOpenCodeLegacyCredential,
+  type OpenCodeProviderConfig,
+  type OpenCodeStoredCredentialRow as StoredCredentialRow,
+  type OpenCodeStoredCredentialValue as StoredCredentialValue,
+} from './config.js'
 import {
   isConnectCredentialExpiring,
   readOpenCodeConnectCredential,
@@ -17,153 +25,7 @@ import { OpenCodeAuthError } from './errors.js'
 export { OpenCodeAuthError } from './errors.js'
 
 const EXPIRY_MARGIN_MS = 5 * 60 * 1000
-
-interface StoredCredentialValue {
-  type: 'key' | 'oauth' | 'external' | 'api' | 'wellknown'
-  key?: string
-  token?: string
-  access?: string
-  refresh?: string
-  expires?: number
-  methodID?: string
-  metadata?: Record<string, any>
-}
-
-interface StoredCredentialRow {
-  id: string
-  value: StoredCredentialValue
-}
-
-const PROVIDER_ENV_VARS: Record<string, string[]> = {
-  opencode: ['OPENCODE_API_KEY'],
-  openai: ['OPENAI_API_KEY'],
-  anthropic: ['ANTHROPIC_API_KEY'],
-  openrouter: ['OPENROUTER_API_KEY'],
-  groq: ['GROQ_API_KEY'],
-  deepseek: ['DEEPSEEK_API_KEY'],
-  xai: ['XAI_API_KEY'],
-  mistral: ['MISTRAL_API_KEY'],
-  together: ['TOGETHER_API_KEY'],
-  fireworks: ['FIREWORKS_API_KEY'],
-  perplexity: ['PERPLEXITY_API_KEY'],
-  cerebras: ['CEREBRAS_API_KEY'],
-  deepinfra: ['DEEPINFRA_API_KEY'],
-  google: ['GOOGLE_GENERATIVE_AI_API_KEY', 'GEMINI_API_KEY'],
-  gemini: ['GEMINI_API_KEY', 'GOOGLE_GENERATIVE_AI_API_KEY'],
-  groq_ai: ['GROQ_API_KEY'],
-}
-
-function providerEnvCandidates(
-  providerID: string,
-  provider: OpenCodeProviderConfig | undefined,
-): string[] {
-  const candidates: string[] = []
-  if (Array.isArray(provider?.env)) {
-    for (const name of provider.env) {
-      if (typeof name === 'string' && name.trim()) candidates.push(name.trim())
-    }
-  }
-  for (const name of PROVIDER_ENV_VARS[providerID] ?? []) {
-    if (!candidates.includes(name)) candidates.push(name)
-  }
-  const derived = `${providerID.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}_API_KEY`
-  if (!candidates.includes(derived)) candidates.push(derived)
-  return candidates
-}
-
-function getConfiguredApiKey(provider: OpenCodeProviderConfig | undefined): string | undefined {
-  const settings = {
-    ...(provider?.options ?? {}),
-    ...(provider?.settings ?? {}),
-  }
-  const candidates = [settings.apiKey, settings.api_key, provider?.options?.apiKey]
-  for (const value of candidates) {
-    if (typeof value === 'string' && value.trim()) return value.trim()
-  }
-  return undefined
-}
-
-function readLegacyAuthJson(): Record<string, any> | undefined {
-  const path = join(getOpenCodeDataDir(), 'auth.json')
-  if (!existsSync(path)) return undefined
-  try {
-    const parsed = JSON.parse(readFileSync(path, 'utf8'))
-    return parsed && typeof parsed === 'object' ? parsed : undefined
-  } catch {
-    return undefined
-  }
-}
-
-function getLegacyEntry(providerID: string): StoredCredentialValue | undefined {
-  const auth = readLegacyAuthJson()
-  if (!auth) return undefined
-  const entry = auth[providerID] ?? auth[`${providerID}/`]
-  if (!entry || typeof entry !== 'object') return undefined
-  if (entry.type === 'api') {
-    return typeof entry.key === 'string' ? { type: 'key', key: entry.key, metadata: entry.metadata } : undefined
-  }
-  if (entry.type === 'wellknown') {
-    const token = entry.key ?? entry.token
-    return typeof token === 'string' ? { type: 'key', key: token, metadata: entry.metadata } : undefined
-  }
-  if (entry.type === 'oauth') {
-    if (typeof entry.access !== 'string') return undefined
-    return {
-      type: 'oauth',
-      access: entry.access,
-      refresh: typeof entry.refresh === 'string' ? entry.refresh : undefined,
-      expires: typeof entry.expires === 'number' ? entry.expires : 0,
-      methodID: entry.methodID,
-      metadata: {
-        ...(entry.metadata ?? {}),
-        ...(entry.accountId ? { accountID: entry.accountId } : {}),
-        ...(entry.enterpriseUrl ? { server: entry.enterpriseUrl } : {}),
-      },
-    }
-  }
-  return undefined
-}
-
-function parseStoredValue(raw: unknown): StoredCredentialValue | undefined {
-  try {
-    const value = typeof raw === 'string' ? JSON.parse(raw) : raw
-    if (!value || typeof value !== 'object' || typeof (value as any).type !== 'string') {
-      return undefined
-    }
-    return value as StoredCredentialValue
-  } catch {
-    return undefined
-  }
-}
-
-async function readDbCredential(providerID: string): Promise<StoredCredentialRow | undefined> {
-  const dbPath = join(getOpenCodeDataDir(), 'opencode.db')
-  if (!existsSync(dbPath)) return undefined
-  let db: any
-  try {
-    const sqlite = await import('node:sqlite')
-    const DatabaseSync = (sqlite as any).DatabaseSync
-    if (!DatabaseSync) return undefined
-    db = new DatabaseSync(dbPath, { readOnly: true })
-    const row = db
-      .prepare(
-        'SELECT id, value FROM credential WHERE integration_id = ? AND active = 1 ORDER BY time_created DESC, id DESC LIMIT 1',
-      )
-      .get(providerID)
-    if (!row || typeof row.id !== 'string') return undefined
-    const value = parseStoredValue(row.value)
-    if (!value) return undefined
-    return { id: row.id, value }
-  } catch {
-    return undefined
-  } finally {
-    try {
-      db?.close?.()
-    } catch {
-      // ignore close errors
-    }
-  }
-}
+const OAUTH_REQUEST_TIMEOUT_MS = 15_000
 
 async function writeDbCredentialValue(id: string, value: StoredCredentialValue): Promise<void> {
   const dbPath = join(getOpenCodeDataDir(), 'opencode.db')
@@ -213,7 +75,7 @@ async function refreshOpenCodeOAuth(
   const value = row.value
   if (value.type !== 'oauth' || !value.refresh) return value
   // Another caller may have refreshed while we were waiting for the DB read.
-  const latest = await readDbCredential('opencode')
+  const latest = readOpenCodeDbCredential('opencode')
   if (latest && latest.id === row.id) {
     const latestValue = latest.value
     if (
@@ -241,6 +103,7 @@ async function refreshOpenCodeOAuth(
         'user-agent': OPENCODE_USER_AGENT,
       },
       body,
+      signal: AbortSignal.timeout(OAUTH_REQUEST_TIMEOUT_MS),
     })
     if (!response.ok) {
       const text = await response.text().catch(() => '')
@@ -287,15 +150,6 @@ async function refreshOpenCodeOAuth(
   }
 }
 
-function isLocalUrl(url: string): boolean {
-  try {
-    const host = new URL(url).hostname.toLowerCase()
-    return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '0.0.0.0'
-  } catch {
-    return false
-  }
-}
-
 function isCredentialExpiring(value: StoredCredentialValue): boolean {
   return Boolean(value.expires && value.expires > 0 && value.expires <= Date.now() + EXPIRY_MARGIN_MS)
 }
@@ -307,14 +161,14 @@ export async function resolveOpenCodeCredential(params: {
 }): Promise<{ token: string | undefined; source: string }> {
   const { providerID, provider, baseURL } = params
 
-  for (const envName of providerEnvCandidates(providerID, provider)) {
+  for (const envName of getProviderEnvCandidates(providerID, provider)) {
     const envValue = process.env[envName]
     if (envValue && envValue.trim()) {
       return { token: envValue.trim(), source: `env:${envName}` }
     }
   }
 
-  const configuredKey = getConfiguredApiKey(provider)
+  const configuredKey = getConfiguredProviderApiKey(provider)
   if (configuredKey) return { token: configuredKey, source: 'config' }
 
   const connected = readOpenCodeConnectCredential()
@@ -331,7 +185,7 @@ export async function resolveOpenCodeCredential(params: {
     return { token: value.access, source: 'vapecode:connect' }
   }
 
-  const row = await readDbCredential(providerID)
+  const row = readOpenCodeDbCredential(providerID)
   if (row) {
     let value = row.value
     if (value.type === 'key' && value.key) {
@@ -350,7 +204,7 @@ export async function resolveOpenCodeCredential(params: {
     }
   }
 
-  const legacy = getLegacyEntry(providerID)
+  const legacy = readOpenCodeLegacyCredential(providerID)
   if (legacy) {
     if (legacy.type === 'key' && legacy.key) {
       return { token: legacy.key, source: 'auth.json:key' }
@@ -364,11 +218,11 @@ export async function resolveOpenCodeCredential(params: {
     return { token: 'public', source: 'opencode:public' }
   }
 
-  if (baseURL && isLocalUrl(baseURL)) {
+  if (baseURL && isLocalOpenCodeUrl(baseURL)) {
     return { token: undefined, source: 'local' }
   }
 
-  const envHint = providerEnvCandidates(providerID, provider)[0]
+  const envHint = getProviderEnvCandidates(providerID, provider)[0]
   throw new OpenCodeAuthError(
     `No credentials found for OpenCode provider "${providerID}". Configure it in OpenCode or set ${envHint}.`,
   )

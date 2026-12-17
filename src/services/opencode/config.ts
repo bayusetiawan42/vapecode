@@ -1,4 +1,5 @@
 import { existsSync, readFileSync, statSync } from 'node:fs'
+import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { dirname, join, resolve, sep } from 'node:path'
 import { parse as parseJsonc } from 'jsonc-parser'
@@ -73,6 +74,243 @@ export function getOpenCodeDataDir(): string {
   if (process.env.OPENCODE_DATA_DIR) return resolve(process.env.OPENCODE_DATA_DIR)
   const xdg = process.env.XDG_DATA_HOME
   return join(xdg ? resolve(xdg) : join(homedir(), '.local', 'share'), 'opencode')
+}
+
+export interface OpenCodeStoredCredentialValue {
+  type: 'key' | 'oauth' | 'external' | 'api' | 'wellknown'
+  key?: string
+  token?: string
+  access?: string
+  refresh?: string
+  expires?: number
+  methodID?: string
+  metadata?: Record<string, any>
+}
+
+export interface OpenCodeStoredCredentialRow {
+  id: string
+  value: OpenCodeStoredCredentialValue
+}
+
+const PROVIDER_ENV_VARS: Record<string, string[]> = {
+  opencode: ['OPENCODE_API_KEY'],
+  openai: ['OPENAI_API_KEY'],
+  anthropic: ['ANTHROPIC_API_KEY'],
+  openrouter: ['OPENROUTER_API_KEY'],
+  groq: ['GROQ_API_KEY'],
+  deepseek: ['DEEPSEEK_API_KEY'],
+  xai: ['XAI_API_KEY'],
+  mistral: ['MISTRAL_API_KEY'],
+  together: ['TOGETHER_API_KEY'],
+  fireworks: ['FIREWORKS_API_KEY'],
+  perplexity: ['PERPLEXITY_API_KEY'],
+  cerebras: ['CEREBRAS_API_KEY'],
+  deepinfra: ['DEEPINFRA_API_KEY'],
+  google: ['GOOGLE_GENERATIVE_AI_API_KEY', 'GEMINI_API_KEY'],
+  gemini: ['GEMINI_API_KEY', 'GOOGLE_GENERATIVE_AI_API_KEY'],
+  groq_ai: ['GROQ_API_KEY'],
+}
+
+export function getProviderEnvCandidates(
+  providerID: string,
+  provider: OpenCodeProviderConfig | undefined,
+): string[] {
+  const candidates: string[] = []
+  if (Array.isArray(provider?.env)) {
+    for (const name of provider.env) {
+      if (typeof name === 'string' && name.trim()) candidates.push(name.trim())
+    }
+  }
+  for (const name of PROVIDER_ENV_VARS[providerID] ?? []) {
+    if (!candidates.includes(name)) candidates.push(name)
+  }
+  const derived = `${providerID.toUpperCase().replace(/[^A-Z0-9]+/g, '_')}_API_KEY`
+  if (!candidates.includes(derived)) candidates.push(derived)
+  return candidates
+}
+
+export function getConfiguredProviderApiKey(
+  provider: OpenCodeProviderConfig | undefined,
+): string | undefined {
+  const settings = {
+    ...(provider?.options ?? {}),
+    ...(provider?.settings ?? {}),
+  }
+  const candidates = [settings.apiKey, settings.api_key, provider?.options?.apiKey]
+  for (const value of candidates) {
+    if (typeof value === 'string' && value.trim()) return value.trim()
+  }
+  return undefined
+}
+
+export function parseOpenCodeStoredCredential(
+  raw: unknown,
+): OpenCodeStoredCredentialValue | undefined {
+  try {
+    const value = typeof raw === 'string' ? JSON.parse(raw) : raw
+    if (!value || typeof value !== 'object' || typeof (value as any).type !== 'string') {
+      return undefined
+    }
+    return value as OpenCodeStoredCredentialValue
+  } catch {
+    return undefined
+  }
+}
+
+let nodeSqliteRequire: any
+function loadNodeSqlite(): any | undefined {
+  try {
+    if (!nodeSqliteRequire) nodeSqliteRequire = createRequire(import.meta.url)
+    return nodeSqliteRequire('node:sqlite')
+  } catch {
+    return undefined
+  }
+}
+
+export function readOpenCodeDbCredential(
+  providerID: string,
+): OpenCodeStoredCredentialRow | undefined {
+  const dbPath = join(getOpenCodeDataDir(), 'opencode.db')
+  if (!existsSync(dbPath)) return undefined
+  let db: any
+  try {
+    const sqlite = loadNodeSqlite()
+    const DatabaseSync = sqlite?.DatabaseSync
+    if (!DatabaseSync) return undefined
+    db = new DatabaseSync(dbPath, { readOnly: true })
+    const row = db
+      .prepare(
+        'SELECT id, value FROM credential WHERE integration_id = ? AND active = 1 ORDER BY time_created DESC, id DESC LIMIT 1',
+      )
+      .get(providerID)
+    if (!row || typeof row.id !== 'string') return undefined
+    const value = parseOpenCodeStoredCredential(row.value)
+    if (!value) return undefined
+    return { id: row.id, value }
+  } catch {
+    return undefined
+  } finally {
+    try {
+      db?.close?.()
+    } catch {
+      // ignore close errors
+    }
+  }
+}
+
+export function readOpenCodeLegacyCredential(
+  providerID: string,
+): OpenCodeStoredCredentialValue | undefined {
+  const path = join(getOpenCodeDataDir(), 'auth.json')
+  if (!existsSync(path)) return undefined
+  let auth: Record<string, any> | undefined
+  try {
+    const parsed = JSON.parse(readFileSync(path, 'utf8'))
+    auth = parsed && typeof parsed === 'object' ? parsed : undefined
+  } catch {
+    return undefined
+  }
+  if (!auth) return undefined
+  const entry = auth[providerID] ?? auth[`${providerID}/`]
+  if (!entry || typeof entry !== 'object') return undefined
+  if (entry.type === 'api') {
+    return typeof entry.key === 'string'
+      ? { type: 'key', key: entry.key, metadata: entry.metadata }
+      : undefined
+  }
+  if (entry.type === 'wellknown') {
+    const token = entry.key ?? entry.token
+    return typeof token === 'string'
+      ? { type: 'key', key: token, metadata: entry.metadata }
+      : undefined
+  }
+  if (entry.type === 'oauth') {
+    if (typeof entry.access !== 'string') return undefined
+    return {
+      type: 'oauth',
+      access: entry.access,
+      refresh: typeof entry.refresh === 'string' ? entry.refresh : undefined,
+      expires: typeof entry.expires === 'number' ? entry.expires : 0,
+      methodID: entry.methodID,
+      metadata: {
+        ...(entry.metadata ?? {}),
+        ...(entry.accountId ? { accountID: entry.accountId } : {}),
+        ...(entry.enterpriseUrl ? { server: entry.enterpriseUrl } : {}),
+      },
+    }
+  }
+  return undefined
+}
+
+export function isLocalOpenCodeUrl(url: string): boolean {
+  try {
+    const hostname = new URL(url).hostname.toLowerCase()
+    const host =
+      hostname.startsWith('[') && hostname.endsWith(']')
+        ? hostname.slice(1, -1)
+        : hostname
+    return host === 'localhost' || host === '127.0.0.1' || host === '::1' || host === '0.0.0.0'
+  } catch {
+    return false
+  }
+}
+
+function hasOpenCodeConnectCredentialSync(): boolean {
+  try {
+    const file = join(getOpenCodeDataDir(), OPENCODE_CONNECT_FILE)
+    if (!existsSync(file)) return false
+    const parsed = JSON.parse(readFileSync(file, 'utf8'))
+    return Boolean(typeof parsed?.access === 'string' && parsed.access)
+  } catch {
+    return false
+  }
+}
+
+function resolveOpenCodeCredentialSourceSync(params: {
+  providerID: string
+  provider?: OpenCodeProviderConfig
+  baseURL?: string
+}): string | undefined {
+  const { providerID, provider, baseURL } = params
+  for (const envName of getProviderEnvCandidates(providerID, provider)) {
+    const envValue = process.env[envName]
+    if (envValue && envValue.trim()) return `env:${envName}`
+  }
+  if (getConfiguredProviderApiKey(provider)) return 'config'
+  if (hasOpenCodeConnectCredentialSync()) return 'vapecode:connect'
+  const row = readOpenCodeDbCredential(providerID)
+  if (row) {
+    const value = row.value
+    if ((value.type === 'key' && value.key) || (value.type === 'oauth' && value.access)) {
+      return 'opencode.db'
+    }
+  }
+  const legacy = readOpenCodeLegacyCredential(providerID)
+  if (legacy) {
+    if (
+      (legacy.type === 'key' && legacy.key) ||
+      (legacy.type === 'oauth' && legacy.access)
+    ) {
+      return 'auth.json'
+    }
+  }
+  if (providerID === OPENCODE_DEFAULT_PROVIDER) return 'opencode:public'
+  if (baseURL && isLocalOpenCodeUrl(baseURL)) return 'local'
+  return undefined
+}
+
+export function hasOpenCodeResolvedCredentialAccess(
+  source: string | undefined,
+): boolean {
+  return Boolean(source && source !== 'opencode:public')
+}
+
+export function hasOpenCodeModelAccessSync(params: {
+  providerID: string
+  provider?: OpenCodeProviderConfig
+  baseURL?: string
+}): boolean {
+  return hasOpenCodeResolvedCredentialAccess(resolveOpenCodeCredentialSourceSync(params))
 }
 
 function getConfigFiles(cwd = process.cwd()): string[] {
@@ -254,26 +492,15 @@ function normalizeEnvModel(value: string | undefined): string | undefined {
   return trimmed
 }
 
-function hasConfiguredPaidAccess(config: OpenCodeConfig): boolean {
-  if (process.env.OPENCODE_API_KEY?.trim()) return true
+export function hasOpenCodePaidAccess(
+  config: OpenCodeConfig = loadOpenCodeConfig(),
+): boolean {
   const provider = config.providers[OPENCODE_DEFAULT_PROVIDER]
-  const settings = {
-    ...(provider?.options ?? {}),
-    ...(provider?.settings ?? {}),
-  }
-  for (const value of [settings.apiKey, settings.api_key]) {
-    if (typeof value === 'string' && value.trim()) return true
-  }
-  try {
-    const file = join(getOpenCodeDataDir(), OPENCODE_CONNECT_FILE)
-    if (existsSync(file)) {
-      const parsed = JSON.parse(readFileSync(file, 'utf8'))
-      if (typeof parsed?.access === 'string' && parsed.access) return true
-    }
-  } catch {
-    // A malformed or unreadable connect file should behave like a signed-out user.
-  }
-  return false
+  return hasOpenCodeModelAccessSync({
+    providerID: OPENCODE_DEFAULT_PROVIDER,
+    provider,
+    baseURL: getInferenceRoot(provider),
+  })
 }
 
 export function getDefaultOpenCodeSelection(): OpenCodeSelection {
@@ -291,7 +518,7 @@ export function getDefaultOpenCodeSelection(): OpenCodeSelection {
   if (!selection) return fallback
   if (selection.providerID === OPENCODE_DEFAULT_PROVIDER) {
     const catalog = getOpenCodeCatalogModel(selection.modelID)
-    if (catalog && !catalog.free && !hasConfiguredPaidAccess(config)) {
+    if (catalog && !catalog.free && !hasOpenCodePaidAccess(config)) {
       return fallback
     }
   }
@@ -337,18 +564,22 @@ function getConfiguredProviderSettings(provider: OpenCodeProviderConfig | undefi
   }
 }
 
+function normalizeInferenceRoot(value: string): string {
+  const url = trimTrailingSlash(value.trim())
+  for (const variant of ['/openai/v1', '/anthropic/v1', '/google/v1beta', '/xai/v1']) {
+    if (url.endsWith(variant)) return url.slice(0, -variant.length)
+  }
+  return url
+}
+
 function getInferenceRoot(provider: OpenCodeProviderConfig | undefined): string {
   const envRoot =
     process.env.OPENCODE_INFERENCE_URL ?? process.env.OPENCODE_BASE_URL
-  if (envRoot && envRoot.trim()) return trimTrailingSlash(envRoot.trim())
+  if (envRoot && envRoot.trim()) return normalizeInferenceRoot(envRoot)
   const settings = getConfiguredProviderSettings(provider)
   const configured = settings.baseURL ?? settings.baseUrl
   if (typeof configured === 'string' && configured.trim()) {
-    const url = trimTrailingSlash(configured.trim())
-    for (const variant of ['/openai/v1', '/anthropic/v1', '/google/v1beta', '/xai/v1']) {
-      if (url.endsWith(variant)) return url.slice(0, -variant.length)
-    }
-    return url
+    return normalizeInferenceRoot(configured)
   }
   return OPENCODE_DEFAULT_INFERENCE_URL
 }
@@ -434,6 +665,30 @@ function buildEndpoint(baseURL: string, api: OpenCodeApiKind): string {
     return `${base}/v1/responses`
   }
   return base
+}
+
+function isZeroCostEntry(entry: any): boolean {
+  return (
+    entry !== null &&
+    typeof entry === 'object' &&
+    typeof entry.input === 'number' &&
+    typeof entry.output === 'number' &&
+    entry.input === 0 &&
+    entry.output === 0
+  )
+}
+
+function isZeroCostModel(modelConfig: any): boolean {
+  const cost = modelConfig?.cost
+  if (cost && typeof cost === 'object' && !Array.isArray(cost)) {
+    if ('input' in cost || 'output' in cost) return isZeroCostEntry(cost)
+  } else if (Array.isArray(cost) && cost.length > 0) {
+    return cost.every(isZeroCostEntry)
+  }
+  return (
+    cost?.text?.input?.price === 0 &&
+    cost?.text?.output?.price === 0
+  )
 }
 
 function resolveModelConfig(
@@ -572,7 +827,7 @@ export function resolveOpenCodeModel(requestedModel?: string): ResolvedOpenCodeM
     provider,
     baseURL: buildEndpoint(base, api),
     authStyle: api === 'anthropic-messages' ? 'x-api-key' : 'bearer',
-    free: Boolean(modelConfig?.cost?.text?.input?.price === 0 && modelConfig?.cost?.text?.output?.price === 0),
+    free: isZeroCostModel(modelConfig),
   }
 }
 

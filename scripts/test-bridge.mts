@@ -43,6 +43,33 @@ async function call(anthropicBody: any): Promise<Response> {
   })
 }
 
+function withDeadline<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`${label} did not settle within ${ms}ms`))
+    }, ms)
+    promise.then(
+      value => {
+        clearTimeout(timer)
+        resolve(value)
+      },
+      error => {
+        clearTimeout(timer)
+        reject(error)
+      },
+    )
+  })
+}
+
+async function rejectionOf(promise: Promise<unknown>): Promise<any> {
+  try {
+    await promise
+  } catch (error) {
+    return error
+  }
+  throw new Error('Expected promise to reject')
+}
+
 function parseSSE(text: string): any[] {
   const events: any[] = []
   for (const block of text.split('\n\n')) {
@@ -453,6 +480,193 @@ try {
   assert.equal(error.error.type, 'rate_limit_error')
   assert.match(error.error.message, /Free usage limit reached/)
   console.log('PASS upstream error translation')
+
+  // 6. Inference root env URLs strip API variant suffixes before appending.
+  const originalBaseUrl = `http://127.0.0.1:${port}/inference`
+  respondWith = (_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(
+      JSON.stringify({
+        id: 'chatcmpl-root',
+        object: 'chat.completion',
+        model: 'deepseek-v4.1-flash-free',
+        choices: [
+          {
+            index: 0,
+            message: { role: 'assistant', content: 'root ok' },
+            finish_reason: 'stop',
+          },
+        ],
+        usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+      }),
+    )
+  }
+  for (const variant of ['/openai/v1', '/google/v1beta', '/xai/v1']) {
+    process.env.OPENCODE_BASE_URL = `http://127.0.0.1:${port}/inference${variant}`
+    res = await call({
+      model: 'opencode/deepseek-v4.1-flash-free',
+      max_tokens: 16,
+      messages: [{ role: 'user', content: 'root' }],
+      stream: false,
+    })
+    assert.equal(res.status, 200)
+    assert.equal(requests.at(-1)?.url, '/inference/openai/v1/chat/completions')
+  }
+  respondWith = (_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(
+      JSON.stringify({
+        id: 'msg_root',
+        type: 'message',
+        role: 'assistant',
+        model: 'claude-haiku-4-5',
+        content: [{ type: 'text', text: 'direct root ok' }],
+        stop_reason: 'end_turn',
+        stop_sequence: null,
+        usage: { input_tokens: 1, output_tokens: 1 },
+      }),
+    )
+  }
+  process.env.OPENCODE_BASE_URL = `http://127.0.0.1:${port}/inference/anthropic/v1`
+  res = await call({
+    model: 'opencode/claude-haiku-4-5',
+    max_tokens: 16,
+    messages: [{ role: 'user', content: 'root' }],
+    stream: false,
+  })
+  assert.equal(res.status, 200)
+  assert.equal(requests.at(-1)?.url, '/inference/anthropic/v1/messages')
+  process.env.OPENCODE_BASE_URL = originalBaseUrl
+  console.log('PASS inference root env URL suffix normalization')
+
+  // 7. A truncated stream with started content emits an Anthropic error event
+  // and does not finalize a partial message.
+  respondWith = (_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    res.write(
+      `data: ${JSON.stringify({
+        id: 'chatcmpl-trunc',
+        choices: [{ index: 0, delta: { role: 'assistant', content: 'partial' } }],
+      })}\n\n`,
+    )
+    res.end()
+  }
+  res = await call({
+    model: 'opencode/deepseek-v4.1-flash-free',
+    max_tokens: 16,
+    messages: [{ role: 'user', content: 'truncated' }],
+    stream: true,
+  })
+  assert.equal(res.status, 200)
+  const truncatedEvents = parseSSE(await res.text())
+  assert(truncatedEvents.some((event) => event.type === 'message_start'))
+  const truncatedError = truncatedEvents.find((event) => event.type === 'error')
+  assert(truncatedError, 'truncated stream should emit an Anthropic error event')
+  assert.match(truncatedError.error.message, /before completion|truncat|incomplete/i)
+  assert.equal(truncatedEvents.some((event) => event.type === 'message_stop'), false)
+  assert.equal(truncatedEvents.some((event) => event.type === 'message_delta'), false)
+  console.log('PASS truncated stream emits error event without finalizing')
+
+  // 8. A truncated stream before any content errors the response stream instead
+  // of fabricating an empty assistant message.
+  respondWith = (_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    res.end()
+  }
+  res = await call({
+    model: 'opencode/deepseek-v4.1-flash-free',
+    max_tokens: 16,
+    messages: [{ role: 'user', content: 'empty' }],
+    stream: true,
+  })
+  assert.equal(res.status, 200)
+  const preStartError = await rejectionOf(res.text())
+  assert.match(String(preStartError?.message ?? ''), /before completion|truncat|incomplete/i)
+  console.log('PASS truncated stream before start errors the response stream')
+
+  // 9. A finish_reason is a clean completion signal even without [DONE].
+  respondWith = (_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    res.write(
+      `data: ${JSON.stringify({
+        id: 'chatcmpl-nodone',
+        choices: [{ index: 0, delta: { content: 'done without marker' }, finish_reason: 'stop' }],
+      })}\n\n`,
+    )
+    res.end()
+  }
+  res = await call({
+    model: 'opencode/deepseek-v4.1-flash-free',
+    max_tokens: 16,
+    messages: [{ role: 'user', content: 'no done marker' }],
+    stream: true,
+  })
+  assert.equal(res.status, 200)
+  const noDoneEvents = parseSSE(await res.text())
+  assert.equal(noDoneEvents.some((event) => event.type === 'error'), false)
+  assert.equal(noDoneEvents.at(-1)?.type, 'message_stop')
+  assert.equal(
+    noDoneEvents.find((event) => event.type === 'message_delta')?.delta?.stop_reason,
+    'end_turn',
+  )
+  console.log('PASS stream with finish_reason completes without [DONE]')
+
+  // 10. An upstream transport failure mid-stream emits an error event instead of
+  // finalizing and then erroring the already-started stream.
+  respondWith = (_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    res.write(
+      `data: ${JSON.stringify({
+        id: 'chatcmpl-reset',
+        choices: [{ index: 0, delta: { content: 'before reset' } }],
+      })}\n\n`,
+    )
+    setTimeout(() => res.destroy(), 20)
+  }
+  res = await call({
+    model: 'opencode/deepseek-v4.1-flash-free',
+    max_tokens: 16,
+    messages: [{ role: 'user', content: 'reset' }],
+    stream: true,
+  })
+  assert.equal(res.status, 200)
+  const resetEvents = parseSSE(await res.text())
+  assert(resetEvents.some((event) => event.type === 'message_start'))
+  assert(resetEvents.some((event) => event.type === 'error'))
+  assert.equal(resetEvents.some((event) => event.type === 'message_stop'), false)
+  assert.equal(resetEvents.some((event) => event.type === 'message_delta'), false)
+  console.log('PASS upstream stream failure emits error event without finalizing')
+
+  // 11. Cancelling the downstream response cancels the upstream body reader.
+  let resolveUpstreamClosed: (() => void) | undefined
+  const upstreamClosed = new Promise<void>((resolve) => {
+    resolveUpstreamClosed = resolve
+  })
+  respondWith = (_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    res.write(
+      `data: ${JSON.stringify({
+        id: 'chatcmpl-cancel',
+        choices: [{ index: 0, delta: { content: 'hold open' } }],
+      })}\n\n`,
+    )
+    res.on('close', () => resolveUpstreamClosed?.())
+  }
+  res = await call({
+    model: 'opencode/deepseek-v4.1-flash-free',
+    max_tokens: 16,
+    messages: [{ role: 'user', content: 'cancel' }],
+    stream: true,
+  })
+  assert.equal(res.status, 200)
+  const cancelReader = res.body!.getReader()
+  const firstChunk = await withDeadline(cancelReader.read(), 2000, 'first stream chunk')
+  assert.equal(firstChunk.done, false)
+  await cancelReader.cancel('client cancelled')
+  await withDeadline(upstreamClosed, 2000, 'upstream cancel propagation')
+  console.log('PASS downstream cancellation cancels upstream reader')
 } finally {
-  await new Promise<void>((resolve) => server.close(() => resolve()))
+  const closed = new Promise<void>(resolve => server.close(() => resolve()))
+  server.closeAllConnections?.()
+  await closed
 }

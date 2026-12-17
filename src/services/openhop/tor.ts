@@ -16,16 +16,35 @@ export function torControlAddress(): string {
   return process.env.VAPECODE_OPENHOP_TOR_CONTROL?.trim() || '127.0.0.1:9051'
 }
 
-function parseHostPort(value: string, fallbackPort: number): { host: string; port: number } {
+function parsePort(raw: string): number | undefined {
+  if (!/^\d+$/.test(raw)) return undefined
+  const port = Number(raw)
+  return Number.isInteger(port) && port > 0 && port <= 65535 ? port : undefined
+}
+
+export function parseHostPort(value: string, fallbackPort: number): { host: string; port: number } {
   const trimmed = value.trim()
-  const ipv6 = trimmed.match(/^\[([^\]]+)\]:(\d+)$/)
-  if (ipv6) return { host: ipv6[1], port: Number(ipv6[2]) || fallbackPort }
-  const index = trimmed.lastIndexOf(':')
-  if (index > 0) {
-    const port = Number(trimmed.slice(index + 1))
-    if (Number.isFinite(port) && port > 0) {
-      return { host: trimmed.slice(0, index), port }
+  if (trimmed.startsWith('[')) {
+    const close = trimmed.indexOf(']')
+    if (close > 1) {
+      const host = trimmed.slice(1, close)
+      const rest = trimmed.slice(close + 1)
+      if (rest === '') return { host, port: fallbackPort }
+      if (rest.startsWith(':')) {
+        const port = parsePort(rest.slice(1))
+        if (port !== undefined) return { host, port }
+      }
     }
+  }
+  const firstColon = trimmed.indexOf(':')
+  if (firstColon !== -1 && firstColon !== trimmed.lastIndexOf(':')) {
+    const withoutZone = trimmed.split('%')[0]
+    if (net.isIP(withoutZone) === 6) return { host: trimmed, port: fallbackPort }
+  }
+  const index = trimmed.lastIndexOf(':')
+  if (index > 0 && firstColon === index) {
+    const port = parsePort(trimmed.slice(index + 1))
+    if (port !== undefined) return { host: trimmed.slice(0, index), port }
   }
   return { host: trimmed, port: fallbackPort }
 }

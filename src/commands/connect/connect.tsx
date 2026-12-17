@@ -34,7 +34,9 @@ function ConnectFlow({ onDone, target, skipBrowser }: Props): React.ReactNode {
 
     void (async () => {
       try {
-        const next = await startOpenCodeDeviceAuth(target)
+        const next = await startOpenCodeDeviceAuth(target, {
+          signal: controller.signal,
+        })
         if (!active) return
         setSession(next)
         setStatus('waiting')

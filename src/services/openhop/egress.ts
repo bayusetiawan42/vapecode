@@ -2,26 +2,43 @@ import { createServer, request as httpRequest, type Server } from 'node:http'
 import net from 'node:net'
 import { fetch as undiciFetch, ProxyAgent, type Dispatcher } from 'undici'
 import { hopWarpOnce } from './warp.js'
-import { hopTorOnce } from './tor.js'
+import { hopTorOnce, parseHostPort } from './tor.js'
 
 const DEFAULT_WARP_SOCKS = '127.0.0.1:40000'
+const DEFAULT_TOR_SOCKS = '127.0.0.1:9050'
 const WARP_RECHECK_MS = 30_000
 const DEFAULT_MAX_FREE_LIMIT_ROTATIONS = 6
 
 let gatewayServer: Server | undefined
 let gatewayPort = 0
+let gatewayStartPromise: Promise<number> | undefined
 let gatewayDispatcher: Dispatcher | undefined
+let dispatcherPromise: Promise<Dispatcher> | undefined
 let warpAvailable: boolean | undefined
 let warpCheckedAt = 0
+let warpCheckedAddress: string | undefined
 let rotationPromise: Promise<boolean> | undefined
 let lastRotationError: string | undefined
 
-function warpProxyAddress(): string {
-  return (
-    process.env.VAPECODE_OPENHOP_SOCKS ||
-    process.env.OPENHOP_SOCKS_PROXY ||
-    DEFAULT_WARP_SOCKS
-  )
+function explicitProxyAddress(): string | undefined {
+  const value =
+    process.env.VAPECODE_OPENHOP_SOCKS?.trim() ||
+    process.env.OPENHOP_SOCKS_PROXY?.trim()
+  return value || undefined
+}
+
+function explicitRotationMode(): 'warp' | 'tor' | 'none' | undefined {
+  const explicit = process.env.VAPECODE_OPENHOP_ROTATION?.trim().toLowerCase()
+  if (explicit === 'tor' || explicit === 'warp' || explicit === 'none') return explicit
+  if (explicit === 'off' || explicit === 'disabled' || explicit === 'false') return 'none'
+  if (process.env.VAPECODE_OPENHOP_TOR_CONTROL?.trim()) return 'tor'
+  return undefined
+}
+
+export function resolveEgressProxyAddress(): string {
+  const explicitAddress = explicitProxyAddress()
+  if (explicitAddress) return explicitAddress
+  return rotationMode() === 'tor' ? DEFAULT_TOR_SOCKS : DEFAULT_WARP_SOCKS
 }
 
 function isOpenHopDisabled(): boolean {
@@ -31,18 +48,52 @@ function isOpenHopDisabled(): boolean {
   )
 }
 
-function parseHostPort(value: string, fallbackPort: number): { host: string; port: number } {
-  const trimmed = value.trim()
-  const ipv6 = trimmed.match(/^\[([^\]]+)\]:(\d+)$/)
-  if (ipv6) return { host: ipv6[1], port: Number(ipv6[2]) || fallbackPort }
-  const index = trimmed.lastIndexOf(':')
-  if (index > 0 && trimmed.indexOf(':') === index) {
-    const port = Number(trimmed.slice(index + 1))
-    if (Number.isFinite(port) && port > 0) {
-      return { host: trimmed.slice(0, index), port }
+function stripIpv6Brackets(host: string): string {
+  return host.length >= 2 && host.startsWith('[') && host.endsWith(']')
+    ? host.slice(1, -1)
+    : host
+}
+
+function ipv6ToBuffer(host: string): Buffer {
+  let working = host.split('%')[0]
+  const lastColon = working.lastIndexOf(':')
+  if (lastColon !== -1 && working.slice(lastColon + 1).includes('.')) {
+    const octets = working.slice(lastColon + 1).split('.').map(Number)
+    if (
+      octets.length === 4 &&
+      octets.every(octet => Number.isInteger(octet) && octet >= 0 && octet <= 255)
+    ) {
+      const high = ((octets[0] << 8) | octets[1]).toString(16)
+      const low = ((octets[2] << 8) | octets[3]).toString(16)
+      working = `${working.slice(0, lastColon + 1)}${high}:${low}`
     }
   }
-  return { host: trimmed, port: fallbackPort }
+  const doubleColon = working.indexOf('::')
+  let groups: string[]
+  if (doubleColon !== -1) {
+    if (working.indexOf('::', doubleColon + 2) !== -1) {
+      throw new Error(`Invalid IPv6 address: ${host}`)
+    }
+    const left = working.slice(0, doubleColon)
+    const right = working.slice(doubleColon + 2)
+    const leftGroups = left ? left.split(':') : []
+    const rightGroups = right ? right.split(':') : []
+    const missing = 8 - leftGroups.length - rightGroups.length
+    if (missing < 1) throw new Error(`Invalid IPv6 address: ${host}`)
+    groups = [...leftGroups, ...Array<string>(missing).fill('0'), ...rightGroups]
+  } else {
+    groups = working.split(':')
+  }
+  if (groups.length !== 8) throw new Error(`Invalid IPv6 address: ${host}`)
+  const buffer = Buffer.alloc(16)
+  for (let index = 0; index < 8; index++) {
+    const group = groups[index]
+    if (!/^[0-9a-fA-F]{1,4}$/.test(group)) {
+      throw new Error(`Invalid IPv6 address: ${host}`)
+    }
+    buffer.writeUInt16BE(Number.parseInt(group, 16), index * 2)
+  }
+  return buffer
 }
 
 class SocketReader {
@@ -113,20 +164,46 @@ class SocketReader {
   }
 }
 
-async function connectDirect(host: string, port: number): Promise<net.Socket> {
+async function connectDirect(
+  host: string,
+  port: number,
+  signal?: AbortSignal,
+): Promise<net.Socket> {
+  if (signal?.aborted) throw abortReason(signal)
   return await new Promise((resolve, reject) => {
     const socket = net.connect({ host, port })
-    const timer = setTimeout(() => {
+    let settled = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const cleanup = () => {
+      if (timer) clearTimeout(timer)
+      signal?.removeEventListener('abort', onAbort)
+    }
+    const fail = (error: unknown) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      reject(error)
+    }
+    const onAbort = () => {
       socket.destroy()
-      reject(new Error(`Timed out connecting to ${host}:${port}`))
+      fail(signal?.reason ?? new DOMException('Aborted', 'AbortError'))
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+    timer = setTimeout(() => {
+      socket.destroy()
+      fail(new Error(`Timed out connecting to ${host}:${port}`))
     }, 15_000)
     socket.once('connect', () => {
-      clearTimeout(timer)
+      if (settled) {
+        socket.destroy()
+        return
+      }
+      settled = true
+      cleanup()
       resolve(socket)
     })
     socket.once('error', error => {
-      clearTimeout(timer)
-      reject(error)
+      fail(error)
     })
   })
 }
@@ -135,11 +212,19 @@ async function connectViaSocks5(
   proxy: string,
   host: string,
   port: number,
+  signal?: AbortSignal,
 ): Promise<net.Socket> {
+  throwIfAborted(signal)
   const address = parseHostPort(proxy, 1080)
-  const socket = await connectDirect(address.host, address.port)
+  const socket = await connectDirect(address.host, address.port, signal)
   let handshakeTimer: ReturnType<typeof setTimeout> | undefined
+  const onAbort = () => {
+    const reason = signal ? abortReason(signal) : new DOMException('Aborted', 'AbortError')
+    socket.destroy(reason instanceof Error ? reason : new Error(String(reason)))
+  }
   try {
+    throwIfAborted(signal)
+    signal?.addEventListener('abort', onAbort, { once: true })
     const reader = new SocketReader(socket)
     handshakeTimer = setTimeout(() => {
       socket.destroy(new Error(`SOCKS5 handshake with ${proxy} timed out`))
@@ -150,12 +235,19 @@ async function connectViaSocks5(
       throw new Error('SOCKS5 proxy rejected the no-auth method')
     }
 
-    const hostBuffer = Buffer.from(host, 'utf8')
-    const isIPv4 = net.isIP(host) === 4
-    const atyp = isIPv4 ? 0x01 : 0x03
-    const addressPart = isIPv4
-      ? Buffer.from(host.split('.').map(part => Number(part)))
-      : Buffer.concat([Buffer.from([hostBuffer.length]), hostBuffer])
+    const normalizedHost = stripIpv6Brackets(host)
+    const hostBuffer = Buffer.from(normalizedHost, 'utf8')
+    const ipVersion = net.isIP(normalizedHost)
+    const atyp = ipVersion === 4 ? 0x01 : ipVersion === 6 ? 0x04 : 0x03
+    let addressPart: Buffer
+    if (ipVersion === 4) {
+      addressPart = Buffer.from(normalizedHost.split('.').map(part => Number(part)))
+    } else if (ipVersion === 6) {
+      addressPart = ipv6ToBuffer(normalizedHost)
+    } else {
+      if (hostBuffer.length > 255) throw new Error('SOCKS5 target hostname is too long')
+      addressPart = Buffer.concat([Buffer.from([hostBuffer.length]), hostBuffer])
+    }
     const request = Buffer.concat([
       Buffer.from([0x05, 0x01, 0x00, atyp]),
       addressPart,
@@ -179,40 +271,61 @@ async function connectViaSocks5(
     return socket
   } catch (error) {
     socket.destroy()
+    if (signal?.aborted) throw abortReason(signal)
     throw error
   } finally {
     if (handshakeTimer) clearTimeout(handshakeTimer)
+    signal?.removeEventListener('abort', onAbort)
   }
 }
 
-async function warpIsAvailable(): Promise<boolean> {
+async function warpIsAvailable(
+  proxyAddress: string = resolveEgressProxyAddress(),
+  signal?: AbortSignal,
+): Promise<boolean> {
+  throwIfAborted(signal)
   const now = Date.now()
-  if (warpAvailable !== undefined && now - warpCheckedAt < WARP_RECHECK_MS) {
+  if (
+    warpAvailable !== undefined &&
+    warpCheckedAddress === proxyAddress &&
+    now - warpCheckedAt < WARP_RECHECK_MS
+  ) {
     return warpAvailable
   }
-  const address = parseHostPort(warpProxyAddress(), 40000)
+  const address = parseHostPort(proxyAddress, 40000)
   try {
-    const socket = await connectDirect(address.host, address.port)
+    const socket = await connectDirect(address.host, address.port, signal)
     socket.destroy()
     warpAvailable = true
-  } catch {
+  } catch (error) {
+    if (signal?.aborted) throw error
     warpAvailable = false
   }
   warpCheckedAt = now
+  warpCheckedAddress = proxyAddress
   return warpAvailable
 }
 
-async function connectEgress(host: string, port: number): Promise<net.Socket> {
-  if (!isOpenHopDisabled() && (await warpIsAvailable())) {
+async function connectEgress(
+  host: string,
+  port: number,
+  signal?: AbortSignal,
+): Promise<net.Socket> {
+  throwIfAborted(signal)
+  const proxyAddress = resolveEgressProxyAddress()
+  if (!isOpenHopDisabled() && (await warpIsAvailable(proxyAddress, signal))) {
     try {
-      return await connectViaSocks5(warpProxyAddress(), host, port)
-    } catch {
-      // WARP can be installed but disconnected; direct egress keeps the CLI usable.
+      return await connectViaSocks5(proxyAddress, host, port, signal)
+    } catch (error) {
+      if (signal?.aborted) throw error
+      // WARP/Tor can be installed but disconnected; direct egress keeps the CLI usable.
       warpAvailable = false
       warpCheckedAt = Date.now()
+      warpCheckedAddress = proxyAddress
     }
   }
-  return await connectDirect(host, port)
+  throwIfAborted(signal)
+  return await connectDirect(host, port, signal)
 }
 
 function parseConnectTarget(url: string): { host: string; port: number } {
@@ -225,6 +338,15 @@ function parseConnectTarget(url: string): { host: string; port: number } {
 
 async function startGateway(): Promise<number> {
   if (gatewayServer && gatewayPort) return gatewayPort
+  if (!gatewayStartPromise) {
+    gatewayStartPromise = startGatewayServer().finally(() => {
+      gatewayStartPromise = undefined
+    })
+  }
+  return await gatewayStartPromise
+}
+
+async function startGatewayServer(): Promise<number> {
   const requestedPort = Number(process.env.VAPECODE_OPENHOP_PORT)
   const port = Number.isFinite(requestedPort) && requestedPort >= 0 ? requestedPort : 0
   const server = createServer((request, response) => {
@@ -235,7 +357,7 @@ async function startGateway(): Promise<number> {
       response.writeHead(400).end('OpenHop gateway expects a proxy request.')
       return
     }
-    const host = target.hostname
+    const host = stripIpv6Brackets(target.hostname)
     const port = Number(target.port || (target.protocol === 'https:' ? 443 : 80))
     void connectEgress(host, port)
       .then(socket => {
@@ -285,24 +407,79 @@ async function startGateway(): Promise<number> {
       clientSocket.end('HTTP/1.1 400 Bad Request\r\n\r\n')
       return
     }
-    void connectEgress(target.host, target.port)
+    const controller = new AbortController()
+    let upstreamSocket: net.Socket | undefined
+    let tunnelEstablished = false
+    let clientClosed = false
+    const earlyData: Buffer[] = []
+    const onEarlyData = (chunk: Buffer) => {
+      if (!tunnelEstablished) earlyData.push(chunk)
+    }
+    const abortPending = () => {
+      if (!tunnelEstablished && !controller.signal.aborted) controller.abort()
+    }
+    const cleanupPreTunnelListeners = () => {
+      clientSocket.off('data', onEarlyData)
+      clientSocket.off('error', onClientError)
+      clientSocket.off('close', onClientClose)
+      clientSocket.off('end', onClientEnd)
+    }
+    const onClientError = () => {
+      clientClosed = true
+      abortPending()
+      upstreamSocket?.destroy()
+      if (!clientSocket.destroyed) clientSocket.destroy()
+    }
+    const onClientClose = () => {
+      clientClosed = true
+      abortPending()
+      upstreamSocket?.destroy()
+    }
+    const onClientEnd = () => {
+      if (tunnelEstablished) return
+      clientClosed = true
+      abortPending()
+      upstreamSocket?.destroy()
+      if (!clientSocket.destroyed) clientSocket.destroy()
+    }
+    clientSocket.on('data', onEarlyData)
+    clientSocket.on('error', onClientError)
+    clientSocket.on('close', onClientClose)
+    clientSocket.on('end', onClientEnd)
+    clientSocket.resume()
+    void connectEgress(target.host, target.port, controller.signal)
       .then(upstream => {
-        if (head?.length) upstream.write(head)
+        upstreamSocket = upstream
+        if (clientClosed || clientSocket.destroyed || controller.signal.aborted) {
+          upstream.destroy()
+          return
+        }
+        cleanupPreTunnelListeners()
+        tunnelEstablished = true
+        const destroyBoth = () => {
+          upstream.destroy()
+          if (!clientSocket.destroyed) clientSocket.destroy()
+        }
+        upstream.on('error', destroyBoth)
+        clientSocket.on('error', destroyBoth)
+        upstream.on('close', () => {
+          if (!clientSocket.destroyed && !clientSocket.writableEnded) {
+            clientSocket.destroy()
+          }
+        })
+        clientSocket.on('close', () => {
+          if (!upstream.destroyed) upstream.destroy()
+        })
         clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
+        if (head?.length) upstream.write(head)
+        for (const chunk of earlyData.splice(0)) upstream.write(chunk)
         upstream.pipe(clientSocket)
         clientSocket.pipe(upstream)
         upstream.resume()
-        const destroy = () => {
-          upstream.destroy()
-          clientSocket.destroy()
-        }
-        upstream.on('error', destroy)
-        clientSocket.on('error', destroy)
-        upstream.on('close', destroy)
-        clientSocket.on('close', destroy)
       })
       .catch(() => {
-        if (!clientSocket.destroyed) {
+        if (!clientClosed && !clientSocket.destroyed) {
+          cleanupPreTunnelListeners()
           clientSocket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n')
         }
       })
@@ -332,13 +509,23 @@ export async function getOpenHopGatewayUrl(): Promise<string> {
 
 async function getOpenHopDispatcher(): Promise<Dispatcher> {
   if (gatewayDispatcher) return gatewayDispatcher
-  const url = await getOpenHopGatewayUrl()
-  gatewayDispatcher = new ProxyAgent(url)
-  return gatewayDispatcher
+  if (!dispatcherPromise) {
+    dispatcherPromise = (async () => {
+      const url = await getOpenHopGatewayUrl()
+      const dispatcher = new ProxyAgent(url)
+      gatewayDispatcher = dispatcher
+      return dispatcher
+    })().finally(() => {
+      dispatcherPromise = undefined
+    })
+  }
+  return await dispatcherPromise
 }
 
-async function waitForEgressProxy(): Promise<boolean> {
-  const address = parseHostPort(warpProxyAddress(), 40000)
+async function waitForEgressProxy(
+  proxyAddress: string = resolveEgressProxyAddress(),
+): Promise<boolean> {
+  const address = parseHostPort(proxyAddress, 40000)
   const deadline = Date.now() + 12_000
   while (Date.now() < deadline) {
     try {
@@ -353,12 +540,13 @@ async function waitForEgressProxy(): Promise<boolean> {
 }
 
 function rotationMode(): 'warp' | 'tor' | 'none' {
-  const explicit = process.env.VAPECODE_OPENHOP_ROTATION?.trim().toLowerCase()
-  if (explicit === 'tor' || explicit === 'warp' || explicit === 'none') return explicit
-  if (explicit === 'off' || explicit === 'disabled' || explicit === 'false') return 'none'
-  if (process.env.VAPECODE_OPENHOP_TOR_CONTROL?.trim()) return 'tor'
-  const { port } = parseHostPort(warpProxyAddress(), 40000)
-  if (port === 9050 || port === 9150) return 'tor'
+  const explicit = explicitRotationMode()
+  if (explicit) return explicit
+  const explicitAddress = explicitProxyAddress()
+  if (explicitAddress) {
+    const { port } = parseHostPort(explicitAddress, 40000)
+    if (port === 9050 || port === 9150) return 'tor'
+  }
   return 'warp'
 }
 
@@ -388,13 +576,16 @@ async function rotateForFreeLimit(): Promise<boolean> {
         }
         warpAvailable = undefined
         warpCheckedAt = 0
-        const ready = await waitForEgressProxy()
+        warpCheckedAddress = undefined
+        const proxyAddress = resolveEgressProxyAddress()
+        const ready = await waitForEgressProxy(proxyAddress)
         if (!ready) {
-          lastRotationError = `egress proxy (${warpProxyAddress()}) is not accepting connections`
+          lastRotationError = `egress proxy (${proxyAddress}) is not accepting connections`
           return false
         }
         warpAvailable = true
         warpCheckedAt = Date.now()
+        warpCheckedAddress = proxyAddress
         lastRotationError = undefined
         return true
       } catch (error: any) {
@@ -433,16 +624,101 @@ function maxFreeLimitRotations(): number {
     : DEFAULT_MAX_FREE_LIMIT_ROTATIONS
 }
 
+function abortReason(signal: AbortSignal): unknown {
+  return signal.reason ?? new DOMException('Aborted', 'AbortError')
+}
+
+function throwIfAborted(signal: AbortSignal | null | undefined): void {
+  if (signal?.aborted) throw abortReason(signal)
+}
+
+function raceWithAbort<T>(
+  promise: Promise<T>,
+  signal: AbortSignal | null | undefined,
+): Promise<T> {
+  if (!signal) return promise
+  if (signal.aborted) {
+    promise.catch(() => {})
+    return Promise.reject(abortReason(signal))
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      signal.removeEventListener('abort', onAbort)
+      reject(abortReason(signal))
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      value => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(value)
+      },
+      error => {
+        signal.removeEventListener('abort', onAbort)
+        reject(error)
+      },
+    )
+  })
+}
+
+function isReplayableBody(body: unknown): boolean {
+  if (body == null || typeof body === 'string') return true
+  if (body instanceof URLSearchParams) return true
+  if (typeof Blob !== 'undefined' && body instanceof Blob) return true
+  if (body instanceof ArrayBuffer || ArrayBuffer.isView(body)) return true
+  if (typeof FormData !== 'undefined' && body instanceof FormData) return true
+  return false
+}
+
+function isReplayableInput(input: string | URL | Request, init?: RequestInit): boolean {
+  if (typeof Request !== 'undefined' && input instanceof Request) {
+    if (init?.body !== undefined) return isReplayableBody(init.body)
+    return input.body === null
+  }
+  return isReplayableBody(init?.body)
+}
+
+function normalizeFetchInput(
+  input: string | URL | Request,
+  init?: RequestInit,
+): { input: string | URL; init?: RequestInit } {
+  if (!(typeof Request !== 'undefined' && input instanceof Request)) {
+    return { input: input as string | URL, init }
+  }
+  const base = {
+    method: input.method,
+    headers: input.headers,
+    body: input.body ?? undefined,
+    signal: input.signal,
+    redirect: input.redirect,
+    integrity: input.integrity,
+    keepalive: input.keepalive,
+    referrer: input.referrer,
+    referrerPolicy: input.referrerPolicy,
+    ...(input.body ? { duplex: 'half' } : {}),
+  } as RequestInit
+  if (!init) return { input: input.url, init: base }
+  const merged = { ...base, ...init } as any
+  if (init.body !== undefined && isReplayableBody(init.body)) {
+    delete merged.duplex
+  }
+  return { input: input.url, init: merged }
+}
+
 export async function openHopFetch(
   input: string | URL | Request,
   init?: RequestInit,
 ): Promise<Response> {
   if (isOpenHopDisabled()) return fetch(input, init)
+  const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined)
+  throwIfAborted(signal)
+  const prepared = normalizeFetchInput(input, init)
   const maxRotations = maxFreeLimitRotations()
   for (let rotations = 0; ; rotations++) {
-    const dispatcher = await getOpenHopDispatcher()
-    const response = (await undiciFetch(input as any, {
-      ...(init as any),
+    throwIfAborted(signal)
+    const dispatcher = await raceWithAbort(getOpenHopDispatcher(), signal)
+    throwIfAborted(signal)
+    const response = (await undiciFetch(prepared.input as any, {
+      ...(prepared.init as any),
       dispatcher,
     })) as unknown as Response
     if (
@@ -451,7 +727,7 @@ export async function openHopFetch(
     ) {
       return response
     }
-    const text = await response.text()
+    const text = await raceWithAbort(response.text(), signal)
     const headers = new Headers(response.headers)
     if (!isFreeLimitResponse(response.status, text)) {
       return new Response(text, {
@@ -460,7 +736,11 @@ export async function openHopFetch(
         headers,
       })
     }
-    const rotated = await rotateForFreeLimit()
+    if (!isReplayableInput(input, init)) {
+      throw new TypeError('OpenHop cannot retry a request with a non-replayable body')
+    }
+    throwIfAborted(signal)
+    const rotated = await raceWithAbort(rotateForFreeLimit(), signal)
     if (!rotated) {
       return new Response(text, {
         status: response.status,
@@ -468,9 +748,7 @@ export async function openHopFetch(
         headers,
       })
     }
-    if (init?.signal?.aborted) {
-      throw new DOMException('Aborted', 'AbortError')
-    }
+    throwIfAborted(signal)
   }
 }
 
@@ -484,7 +762,7 @@ export function getOpenHopStatus(): {
   return {
     enabled: !isOpenHopDisabled(),
     gatewayUrl: gatewayPort ? `http://127.0.0.1:${gatewayPort}` : undefined,
-    warpConfigured: Boolean(warpProxyAddress()),
+    warpConfigured: Boolean(resolveEgressProxyAddress()),
     warpAvailable,
     lastRotationError,
   }

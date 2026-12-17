@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process'
+import { spawn, type ChildProcess } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { delimiter, join } from 'node:path'
@@ -62,39 +62,130 @@ export function findWarpCli(): string | undefined {
   return undefined
 }
 
-function runCommand(
+function quoteWindowsCommandArgument(value: string): string {
+  if (/[\0\r\n"%]/.test(value)) {
+    throw new Error('Invalid WARP command argument')
+  }
+  if (value.length > 0 && !/[\s&|<>^(),;!]/.test(value)) return value
+  return `"${value}"`
+}
+
+function spawnWarpProcess(file: string, args: string[]): ChildProcess {
+  if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(file)) {
+    const comspec = process.env.ComSpec?.trim() || 'cmd.exe'
+    const commandLine = `"${[file, ...args]
+      .map(quoteWindowsCommandArgument)
+      .join(' ')}"`
+    return spawn(comspec, ['/d', '/s', '/c', commandLine], {
+      windowsHide: true,
+      windowsVerbatimArguments: true,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+  }
+  return spawn(file, args, {
+    windowsHide: true,
+    detached: process.platform !== 'win32',
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+}
+
+function killProcessTree(child: ChildProcess): Promise<void> {
+  const pid = child.pid
+  if (!pid) {
+    try {
+      child.kill()
+    } catch {
+      // Process already exited.
+    }
+    return Promise.resolve()
+  }
+  if (process.platform === 'win32') {
+    const systemRoot = process.env.SystemRoot || process.env.windir || 'C:\\Windows'
+    const taskkillPath = join(systemRoot, 'System32', 'taskkill.exe')
+    const taskkill = existsSync(taskkillPath) ? taskkillPath : 'taskkill'
+    return new Promise(resolve => {
+      let settled = false
+      const done = () => {
+        if (settled) return
+        settled = true
+        resolve()
+      }
+      try {
+        const killer = spawn(taskkill, ['/pid', String(pid), '/T', '/F'], {
+          windowsHide: true,
+          stdio: 'ignore',
+        })
+        killer.once('error', () => {
+          try {
+            child.kill()
+          } catch {
+            // Process already exited.
+          }
+          done()
+        })
+        killer.once('close', done)
+      } catch {
+        try {
+          child.kill()
+        } catch {
+          // Process already exited.
+        }
+        done()
+      }
+    })
+  }
+  return new Promise(resolve => {
+    try {
+      process.kill(-pid, 'SIGKILL')
+    } catch {
+      try {
+        child.kill('SIGKILL')
+      } catch {
+        // Process already exited.
+      }
+    }
+    resolve()
+  })
+}
+
+export function runCommand(
   file: string,
   args: string[],
   timeoutMs: number,
 ): Promise<{ code: number; output: string }> {
   return new Promise(resolve => {
-    const useShell = process.platform === 'win32' && /\.(cmd|bat)$/i.test(file)
-    let child: ReturnType<typeof spawn>
+    let child: ChildProcess
     try {
-      child = spawn(file, args, {
-        windowsHide: true,
-        shell: useShell,
-        stdio: ['ignore', 'pipe', 'pipe'],
-      })
+      child = spawnWarpProcess(file, args)
     } catch (error: any) {
       resolve({ code: 1, output: error?.message ?? String(error) })
       return
     }
     let output = ''
     let settled = false
+    let timedOut = false
+    let childClosed = false
+    let killerDone = false
+    let timer: ReturnType<typeof setTimeout> | undefined
+    let fallbackTimer: ReturnType<typeof setTimeout> | undefined
     const finish = (code: number) => {
       if (settled) return
       settled = true
-      clearTimeout(timer)
+      if (timer) clearTimeout(timer)
+      if (fallbackTimer) clearTimeout(fallbackTimer)
       resolve({ code, output: output.trim() })
     }
-    const timer = setTimeout(() => {
-      try {
-        child.kill()
-      } catch {
-        // Process already exited.
-      }
-      finish(124)
+    const maybeFinishTimedOut = () => {
+      if (timedOut && childClosed && killerDone) finish(124)
+    }
+    timer = setTimeout(() => {
+      if (settled) return
+      timedOut = true
+      void killProcessTree(child).finally(() => {
+        killerDone = true
+        maybeFinishTimedOut()
+      })
+      fallbackTimer = setTimeout(() => finish(124), 2000)
     }, timeoutMs)
     child.stdout?.on('data', chunk => {
       output += chunk.toString()
@@ -106,9 +197,21 @@ function runCommand(
     })
     child.on('error', error => {
       output += `\n${error.message}`
-      finish(1)
+      if (timedOut) {
+        childClosed = true
+        maybeFinishTimedOut()
+      } else {
+        finish(1)
+      }
     })
-    child.on('close', code => finish(code ?? 1))
+    child.on('close', code => {
+      childClosed = true
+      if (timedOut) {
+        maybeFinishTimedOut()
+      } else {
+        finish(code ?? 1)
+      }
+    })
   })
 }
 
