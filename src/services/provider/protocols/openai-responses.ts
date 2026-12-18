@@ -9,6 +9,8 @@ import {
   mapAnthropicToolChoiceName,
   prepareWireTools,
   getSystemWithEnv,
+  parseToolResultContent,
+  toolResultMediaDataUrl,
   stringifyToolResultContent,
   requestedEffortFromBody,
   thinkingBudgetEffort,
@@ -101,11 +103,29 @@ export function buildResponsesRequest(
           if (!block || typeof block !== 'object') continue
           if (block.type === 'tool_result') {
             const callId = block.tool_use_id ?? block.toolUseId ?? ''
-            toolOutputs.push({
-              type: 'function_call_output',
-              call_id: callId,
-              output: stringifyToolResultContent(block.content),
-            })
+            const parsed = parseToolResultContent(block.content)
+            if (parsed.media.length === 0) {
+              toolOutputs.push({
+                type: 'function_call_output',
+                call_id: callId,
+                output: parsed.text,
+              })
+            } else {
+              const output: any[] = []
+              if (parsed.text) output.push({ type: 'input_text', text: parsed.text })
+              for (const media of parsed.media) {
+                output.push({
+                  type: 'input_image',
+                  image_url: toolResultMediaDataUrl(media),
+                  detail: 'auto',
+                })
+              }
+              toolOutputs.push({
+                type: 'function_call_output',
+                call_id: callId,
+                output,
+              })
+            }
           } else if (block.type === 'text' && typeof block.text === 'string') {
             pushText(block.text)
           } else if (block.type === 'image') {

@@ -8,6 +8,7 @@ import {
   mapToolUseForWire,
   prepareWireTools,
   getSystemWithEnv,
+  parseToolResultContent,
   stringifyToolResultContent,
   wireNameForOriginal,
   mapAnthropicToolChoiceName,
@@ -53,6 +54,18 @@ export function buildGeminiRequest(
   const omitIds = geminiOmitsCallIds(resolved.wireModelID || resolved.modelID)
   const system = getSystemWithEnv(body, resolved)
   const contents: any[] = []
+  let pendingToolMedia: any[] | undefined
+  const flushToolMedia = () => {
+    if (!pendingToolMedia || pendingToolMedia.length === 0) {
+      pendingToolMedia = undefined
+      return
+    }
+    contents.push({
+      role: 'user',
+      parts: [{ text: 'Attached media from tool result:' }, ...pendingToolMedia],
+    })
+    pendingToolMedia = undefined
+  }
 
   // Resolve tool_use ids to their original names for tool results.
   const toolNamesById = new Map<string, string>()
@@ -69,6 +82,11 @@ export function buildGeminiRequest(
   for (const message of messages) {
     if (!message || typeof message !== 'object') continue
     const role = message.role === 'assistant' ? 'model' : 'user'
+    const isToolMessage =
+      role === 'user' &&
+      Array.isArray(message.content) &&
+      message.content.some((block: any) => block?.type === 'tool_result')
+    if (!isToolMessage) flushToolMedia()
     const content = message.content
 
     if (role === 'user') {
@@ -98,12 +116,25 @@ export function buildGeminiRequest(
             const callId = block.tool_use_id ?? block.toolUseId ?? ''
             const originalName = toolNamesById.get(callId) ?? 'tool'
             const wireName = wireNameForOriginal(originalName, toolCompat)
-            const text = stringifyToolResultContent(block.content)
+            const parsed = parseToolResultContent(block.content)
+            const inlineParts: any[] = []
+            for (const media of parsed.media) {
+              if (media.data) {
+                inlineParts.push({
+                  inlineData: { mimeType: media.mediaType, data: media.data },
+                })
+              } else if (media.url) {
+                ;(pendingToolMedia ??= []).push({
+                  fileData: { mimeType: media.mediaType, fileUri: media.url },
+                })
+              }
+            }
             functionParts.push({
               functionResponse: {
                 ...(omitIds || !callId ? {} : { id: callId }),
                 name: wireName,
-                response: { name: wireName, content: text },
+                response: { name: wireName, content: parsed.text },
+                ...(inlineParts.length > 0 ? { parts: inlineParts } : {}),
               },
             })
           }
@@ -154,6 +185,7 @@ export function buildGeminiRequest(
     }
     if (parts.length > 0) contents.push({ role: 'model', parts })
   }
+  flushToolMedia()
 
   const request: Json = {
     contents,

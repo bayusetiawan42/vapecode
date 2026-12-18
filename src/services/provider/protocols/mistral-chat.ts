@@ -8,7 +8,9 @@ import {
   mapToolUseForWire,
   prepareWireTools,
   getSystemWithEnv,
+  parseToolResultContent,
   stringifyToolResultContent,
+  toolResultMediaDataUrl,
   wireNameForOriginal,
   mapAnthropicToolChoiceName,
   requestedEffortFromBody,
@@ -125,11 +127,27 @@ export function buildMistralRequest(
             const callId = block.tool_use_id ?? block.toolUseId ?? ''
             const originalName = toolNamesById.get(callId) ?? 'tool'
             const wireName = wireNameForOriginal(originalName, toolCompat)
+            const parsed = parseToolResultContent(block.content)
+            let contentValue: any = parsed.text
+            if (parsed.media.length > 0) {
+              const items: any[] = []
+              if (parsed.text) items.push({ type: 'text', text: parsed.text })
+              for (const media of parsed.media) {
+                const url = toolResultMediaDataUrl(media)
+                const mediaType = media.mediaType.toLowerCase()
+                if (mediaType.startsWith('image/')) {
+                  items.push({ type: 'image_url', image_url: url })
+                } else if (mediaType === 'application/pdf') {
+                  items.push({ type: 'document_url', document_url: url })
+                }
+              }
+              contentValue = items.length > 0 ? items : parsed.text
+            }
             toolMessages.push({
               role: 'tool',
               tool_call_id: normalizeId(callId),
               name: wireName,
-              content: stringifyToolResultContent(block.content),
+              content: contentValue,
             })
           }
         }

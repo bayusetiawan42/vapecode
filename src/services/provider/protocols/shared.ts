@@ -49,31 +49,70 @@ export function flattenSystem(system: unknown): string {
   return ''
 }
 
-export function stringifyToolResultContent(content: unknown): string {
-  if (typeof content === 'string') return content
-  if (Array.isArray(content)) {
-    return content
-      .map((block) => {
-        if (typeof block === 'string') return block
-        if (block && typeof block === 'object') {
-          if (block.type === 'text' && typeof block.text === 'string') return block.text
-          if (typeof block.text === 'string') return block.text
-          if (block.type === 'image') return '[image omitted]'
-        }
-        return ''
-      })
-      .filter(Boolean)
-      .join('\n')
+export type ToolResultMedia = {
+  mediaType: string
+  data?: string
+  url?: string
+}
+
+export type ParsedToolResultContent = {
+  text: string
+  media: ToolResultMedia[]
+}
+
+function mediaFromSource(source: any): ToolResultMedia | undefined {
+  if (!source || typeof source !== 'object') return undefined
+  if (source.type === 'base64' && typeof source.data === 'string' && source.data) {
+    return { mediaType: source.media_type || 'image/png', data: source.data }
   }
-  if (content == null) return ''
+  if (source.type === 'url' && typeof source.url === 'string' && source.url) {
+    return { mediaType: source.media_type || 'image/png', url: source.url }
+  }
+  return undefined
+}
+
+export function toolResultMediaDataUrl(media: ToolResultMedia): string {
+  if (media.data) return `data:${media.mediaType};base64,${media.data}`
+  return media.url ?? ''
+}
+
+export function parseToolResultContent(content: unknown): ParsedToolResultContent {
+  if (typeof content === 'string') return { text: content, media: [] }
+  if (Array.isArray(content)) {
+    const texts: string[] = []
+    const media: ToolResultMedia[] = []
+    for (const block of content) {
+      if (typeof block === 'string') {
+        if (block) texts.push(block)
+        continue
+      }
+      if (!block || typeof block !== 'object') continue
+      if (block.type === 'text' && typeof block.text === 'string') {
+        if (block.text) texts.push(block.text)
+        continue
+      }
+      if (block.type === 'image') {
+        const item = mediaFromSource(block.source)
+        if (item) media.push(item)
+        continue
+      }
+      if (typeof block.text === 'string' && block.text) texts.push(block.text)
+    }
+    return { text: texts.join('\n'), media }
+  }
+  if (content == null) return { text: '', media: [] }
   if (typeof content === 'object') {
     try {
-      return JSON.stringify(content)
+      return { text: JSON.stringify(content), media: [] }
     } catch {
-      return String(content)
+      return { text: String(content), media: [] }
     }
   }
-  return String(content)
+  return { text: String(content), media: [] }
+}
+
+export function stringifyToolResultContent(content: unknown): string {
+  return parseToolResultContent(content).text
 }
 
 export function normalizeOpenAIContentParts(parts: any[]): string | any[] {
@@ -126,12 +165,18 @@ export function convertAnthropicMessages(body: Json): any[] {
           if (!block || typeof block !== 'object') continue
           if (block.type === 'tool_result') {
             const toolCallId = block.tool_use_id ?? block.toolUseId ?? ''
-            const text = stringifyToolResultContent(block.content)
+            const parsed = parseToolResultContent(block.content)
             toolMessages.push({
               role: 'tool',
               tool_call_id: toolCallId,
-              content: text,
+              content: parsed.text,
             })
+            for (const media of parsed.media) {
+              parts.push({
+                type: 'image_url',
+                image_url: { url: toolResultMediaDataUrl(media) },
+              })
+            }
           } else if (block.type === 'text' && typeof block.text === 'string') {
             pushText(block.text)
           } else if (block.type === 'image') {

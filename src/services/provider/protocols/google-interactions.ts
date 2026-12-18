@@ -9,6 +9,7 @@ import {
   prepareWireTools,
   protocolSSEResponse,
   requestedEffortFromBody,
+  parseToolResultContent,
   stringifyToolResultContent,
   thinkingBudgetEffort,
   wireNameForOriginal,
@@ -101,12 +102,25 @@ export function buildInteractionsRequest(
           const callId = block.tool_use_id ?? block.toolUseId ?? ''
           const originalName = toolNamesById.get(callId) ?? 'tool'
           const wireName = wireNameForOriginal(originalName, toolCompat)
-          const resultText = stringifyToolResultContent(block.content)
+          const parsed = parseToolResultContent(block.content)
+          let result: any = parsed.text
+          if (parsed.media.length > 0) {
+            const items: any[] = []
+            if (parsed.text) items.push({ type: 'text', text: parsed.text })
+            for (const media of parsed.media) {
+              if (media.data) {
+                items.push({ type: 'image', data: media.data, mime_type: media.mediaType })
+              } else if (media.url) {
+                items.push({ type: 'image', uri: media.url, mime_type: media.mediaType })
+              }
+            }
+            result = items
+          }
           steps.push({
             type: 'function_result',
             call_id: callId,
             name: wireName,
-            result: resultText,
+            result,
             ...(block.is_error ? { is_error: true } : {}),
           })
           lastAuxStep = undefined

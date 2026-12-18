@@ -1530,6 +1530,182 @@ try {
   )
   assert.equal(waitClosed, true)
   console.log('PASS client abort signal propagates to upstream stream')
+
+  // 23. Vision input: image blocks nested inside tool_result content must reach
+  // every non-Anthropic protocol instead of being flattened to text.
+  const IMAGE_B64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='
+  const visionMessages = [
+    { role: 'user', content: 'Read the screenshot' },
+    {
+      role: 'assistant',
+      content: [
+        { type: 'tool_use', id: 'toolu_img', name: 'Read', input: { file_path: 'shot.png' } },
+      ],
+    },
+    {
+      role: 'user',
+      content: [
+        {
+          type: 'tool_result',
+          tool_use_id: 'toolu_img',
+          content: [
+            { type: 'text', text: 'screenshot contents' },
+            {
+              type: 'image',
+              source: { type: 'base64', media_type: 'image/png', data: IMAGE_B64 },
+            },
+          ],
+        },
+      ],
+    },
+  ]
+
+  // 23a. OpenAI Chat: media becomes an image_url user message after the tool message.
+  respondWith = (_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(
+      JSON.stringify({
+        id: 'chatcmpl-img',
+        object: 'chat.completion',
+        model: 'deepseek-v4.1-flash-free',
+        choices: [{ index: 0, message: { role: 'assistant', content: 'seen' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+      }),
+    )
+  }
+  res = await call({
+    model: 'opencode/deepseek-v4.1-flash-free',
+    max_tokens: 16,
+    messages: visionMessages,
+    stream: false,
+  })
+  assert.equal(res.status, 200)
+  const chatImgReq = requests.at(-1)!
+  const chatImgTool = chatImgReq.body.messages.find((m: any) => m.role === 'tool')
+  assert.equal(chatImgTool.content, 'screenshot contents')
+  const chatImgUser = chatImgReq.body.messages.find(
+    (m: any) => m.role === 'user' && Array.isArray(m.content),
+  )
+  const chatImgPart = chatImgUser.content.find((p: any) => p.type === 'image_url')
+  assert.equal(chatImgPart.image_url.url, `data:image/png;base64,${IMAGE_B64}`)
+  console.log('PASS vision tool_result media on OpenAI chat')
+
+  // 23b. OpenAI Responses: function_call_output carries input_image with detail auto.
+  respondWith = (_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(
+      JSON.stringify({
+        id: 'resp_img',
+        status: 'completed',
+        output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'seen' }] }],
+        usage: { input_tokens: 1, output_tokens: 1 },
+      }),
+    )
+  }
+  res = await call({
+    model: 'opencode/crouton-alpha-free',
+    max_tokens: 16,
+    messages: visionMessages,
+    stream: false,
+  })
+  assert.equal(res.status, 200)
+  const respImgReq = requests.at(-1)!
+  const respImgOutput = respImgReq.body.input.find((i: any) => i.type === 'function_call_output')
+  assert.equal(respImgOutput.call_id, 'toolu_img')
+  assert(Array.isArray(respImgOutput.output))
+  assert.equal(respImgOutput.output[0].type, 'input_text')
+  assert.equal(respImgOutput.output[0].text, 'screenshot contents')
+  assert.equal(respImgOutput.output[1].type, 'input_image')
+  assert.equal(respImgOutput.output[1].image_url, `data:image/png;base64,${IMAGE_B64}`)
+  assert.equal(respImgOutput.output[1].detail, 'auto')
+  console.log('PASS vision tool_result media on OpenAI responses')
+
+  // 23c. Gemini generate-content: inline image rides in functionResponse.parts.
+  respondWith = (_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    res.write(
+      `data: ${JSON.stringify({
+        candidates: [{ content: { role: 'model', parts: [{ text: 'seen' }] }, finishReason: 'STOP' }],
+      })}\n\n`,
+    )
+    res.end()
+  }
+  res = await call({
+    model: 'gemmock/gemini-2.0-flash',
+    max_tokens: 16,
+    messages: visionMessages,
+    stream: true,
+  })
+  assert.equal(res.status, 200)
+  await res.text()
+  const gemImgReq = requests.at(-1)!
+  const gemImgParts = gemImgReq.body.contents.flatMap((c: any) => c.parts)
+  const gemImgResponse = gemImgParts.find((p: any) => p.functionResponse)
+  assert.equal(gemImgResponse.functionResponse.response.content, 'screenshot contents')
+  assert.equal(gemImgResponse.functionResponse.parts[0].inlineData.mimeType, 'image/png')
+  assert.equal(gemImgResponse.functionResponse.parts[0].inlineData.data, IMAGE_B64)
+  console.log('PASS vision tool_result media on Gemini generate-content')
+
+  // 23d. Google Interactions: function_result.result holds text + image items.
+  respondWith = (_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    res.write(
+      `data: ${JSON.stringify({
+        event_type: 'interaction.completed',
+        interaction: {
+          id: 'int_img',
+          status: 'completed',
+          usage: { total_input_tokens: 1, total_output_tokens: 1 },
+        },
+      })}\n\n`,
+    )
+    res.end()
+  }
+  res = await call({
+    model: 'intmock/gemini-3-flash',
+    max_tokens: 16,
+    messages: visionMessages,
+    stream: true,
+  })
+  assert.equal(res.status, 200)
+  await res.text()
+  const intImgReq = requests.at(-1)!
+  const intImgResult = intImgReq.body.input.find((s: any) => s.type === 'function_result')
+  assert.equal(intImgResult.call_id, 'toolu_img')
+  assert.equal(intImgResult.result[0].type, 'text')
+  assert.equal(intImgResult.result[0].text, 'screenshot contents')
+  assert.equal(intImgResult.result[1].type, 'image')
+  assert.equal(intImgResult.result[1].data, IMAGE_B64)
+  assert.equal(intImgResult.result[1].mime_type, 'image/png')
+  console.log('PASS vision tool_result media on Google Interactions')
+
+  // 23e. Mistral chat: tool content becomes a text + image_url array.
+  respondWith = (_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(
+      JSON.stringify({
+        id: 'mist-img',
+        choices: [{ index: 0, message: { role: 'assistant', content: 'seen' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 1, completion_tokens: 1 },
+      }),
+    )
+  }
+  res = await call({
+    model: 'mistmock/mistral-small-latest',
+    max_tokens: 16,
+    messages: visionMessages,
+    stream: false,
+  })
+  assert.equal(res.status, 200)
+  const mistImgReq = requests.at(-1)!
+  const mistImgTool = mistImgReq.body.messages.find((m: any) => m.role === 'tool')
+  assert(Array.isArray(mistImgTool.content))
+  assert.deepEqual(mistImgTool.content[0], { type: 'text', text: 'screenshot contents' })
+  assert.deepEqual(mistImgTool.content[1], {
+    type: 'image_url',
+    image_url: `data:image/png;base64,${IMAGE_B64}`,
+  })
+  console.log('PASS vision tool_result media on Mistral chat')
 } finally {
   const closed = new Promise<void>(resolve => server.close(() => resolve()))
   server.closeAllConnections?.()
