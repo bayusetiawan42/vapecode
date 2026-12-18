@@ -71,7 +71,8 @@ function Show-Progress($Percent, $Label = "vapecode") {
   }
 }
 
-# Download with progress; falls back to Invoke-WebRequest when sizes are unknown.
+# Download with progress. When the server omits Content-Length, show an
+# indeterminate spinner with bytes downloaded instead of a frozen 0% bar.
 function Download-WithProgress($Url, $Dest, $Label = "vapecode") {
   $script:PbNext = 0
   try {
@@ -87,6 +88,8 @@ function Download-WithProgress($Url, $Dest, $Label = "vapecode") {
     try {
       $buffer = New-Object byte[] 131072
       $read = 0
+      $tick = 0
+      $unknownNext = 0
       Show-Progress 0 $Label
       while (($n = $in.Read($buffer, 0, $buffer.Length)) -gt 0) {
         $out.Write($buffer, 0, $n)
@@ -94,7 +97,26 @@ function Download-WithProgress($Url, $Dest, $Label = "vapecode") {
         if ($total -gt 0) {
           $pct = [int][Math]::Min(99, ($read * 100) / $total)
           Show-Progress $pct $Label
+        } elseif ($read -ge 1048576) {
+          $txt = "{0:N1} MB" -f ($read / 1048576)
+        } elseif ($read -ge 1024) {
+          $txt = "{0:N0} KB" -f ($read / 1024)
+        } else {
+          $txt = "$read B"
         }
+        if ($total -le 0) {
+          if ($Host.Name -eq "ConsoleHost" -and -not [Console]::IsOutputRedirected) {
+            $frames = '|', '/', '-', '\'
+            [Console]::Write("`r[$($frames[$tick % 4])] downloading $txt  $Label")
+          } elseif ($read -ge $unknownNext) {
+            Write-Host "downloading $txt  $Label"
+            if ($read -lt 1048576) { $unknownNext = $read + 262144 } else { $unknownNext = $read * 4 }
+          }
+        }
+        $tick++
+      }
+      if ($total -le 0 -and $Host.Name -eq "ConsoleHost" -and -not [Console]::IsOutputRedirected) {
+        [Console]::Write("`r$([char]27)[K")
       }
       Show-Progress 100 $Label
       if ($total -gt 0 -and $read -ne $total) {
@@ -144,6 +166,43 @@ function Invoke-WarpCli($Cli, $Arguments) {
   }
 }
 
+# Run a long-running command (winget install) while showing a spinner.
+function Invoke-WithSpinner($Label, $FilePath, $Arguments) {
+  $outFile = [IO.Path]::GetTempFileName()
+  $errFile = [IO.Path]::GetTempFileName()
+  try {
+    $quoted = $Arguments | ForEach-Object {
+      if ($_ -match '\s' -or $_ -match '"') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ }
+    }
+    $p = Start-Process -FilePath $FilePath -ArgumentList $quoted -NoNewWindow -PassThru -RedirectStandardOutput $outFile -RedirectStandardError $errFile
+    # Accessing Handle keeps Start-Process from dropping the exit code handle.
+    $null = $p.Handle
+    $frames = '|', '/', '-', '\'
+    $i = 0
+    while (-not $p.HasExited) {
+      if ($Host.Name -eq 'ConsoleHost' -and -not [Console]::IsOutputRedirected) {
+        [Console]::Write("`r[$($frames[$i % 4])] $Label ...")
+      } elseif ($i % 25 -eq 0) {
+        Write-Host "... $Label ..."
+      }
+      Start-Sleep -Milliseconds 200
+      $i++
+      $p.Refresh()
+    }
+    if ($Host.Name -eq 'ConsoleHost' -and -not [Console]::IsOutputRedirected) { [Console]::Write("`r$([char]27)[K") }
+    if ($p.ExitCode -eq 0) {
+      Write-Host "done: $Label"
+      return $true
+    }
+    Write-Host "warning: $Label failed"
+    return $false
+  } catch {
+    return $false
+  } finally {
+    Remove-Item $outFile, $errFile -Force -ErrorAction SilentlyContinue
+  }
+}
+
 function Test-WarpConnected($Cli) {
   $status = ""
   try { $status = (& $Cli --accept-tos status 2>$null | Out-String) } catch { }
@@ -159,10 +218,14 @@ function Setup-Warp {
   Write-Host "Checking Cloudflare WARP ..."
   $cli = Find-WarpCli
   if (-not $cli) {
-    if (Get-Command winget -ErrorAction SilentlyContinue) {
+    $winget = Get-Command winget -ErrorAction SilentlyContinue
+    if ($winget) {
       Write-Host "Installing Cloudflare WARP with winget ..."
       try {
-        & winget install --id Cloudflare.Warp -e --silent --accept-package-agreements --accept-source-agreements *> $null
+        Invoke-WithSpinner "Installing Cloudflare WARP with winget" $winget.Source @(
+          "install", "--id", "Cloudflare.Warp", "-e", "--silent",
+          "--accept-package-agreements", "--accept-source-agreements"
+        ) | Out-Null
       } catch { }
     }
     $cli = Find-WarpCli

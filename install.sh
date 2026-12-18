@@ -111,14 +111,41 @@ download_with_progress() {
   progress_bar 0 "$label"
   fetch_stdout "$url" > "$dest" 2>/dev/null &
   pid=$!
+  tick=0
+  unknown_next=0
   while kill -0 "$pid" 2>/dev/null; do
+    size=$(wc -c < "$dest" 2>/dev/null | tr -d ' ') || size=0
+    if [ -z "$size" ]; then size=0; fi
     if [ "${total:-0}" -gt 0 ] 2>/dev/null; then
-      size=$(wc -c < "$dest" 2>/dev/null | tr -d ' ') || size=0
-      if [ -z "$size" ]; then size=0; fi
       pct=$(( size * 100 / total ))
       if [ "$pct" -gt 99 ]; then pct=99; fi
       progress_bar "$pct" "$label"
+    else
+      if [ "$size" -ge 1048576 ]; then
+        txt="$((size / 1048576)) MB"
+      elif [ "$size" -ge 1024 ]; then
+        txt="$((size / 1024)) KB"
+      else
+        txt="${size} B"
+      fi
+      if [ -t 1 ]; then
+        case $((tick % 4)) in
+          0) sp='|' ;;
+          1) sp='/' ;;
+          2) sp='-' ;;
+          *) sp='\' ;;
+        esac
+        printf '\r[%s downloading] %s  %s\033[K' "$sp" "$txt" "$label"
+      elif [ "$size" -ge "$unknown_next" ]; then
+        printf 'downloading %s  %s\n' "$txt" "$label"
+        if [ "$size" -lt 1048576 ]; then
+          unknown_next=$((size + 262144))
+        else
+          unknown_next=$((size * 4))
+        fi
+      fi
     fi
+    tick=$((tick + 1))
     sleep 0.1 2>/dev/null || sleep 1
   done
   if wait "$pid"; then
@@ -128,6 +155,45 @@ download_with_progress() {
   if [ -t 1 ]; then printf '\r\033[K'; fi
   rm -f "$dest"
   return 1
+}
+
+# Run a long command (package install, git clone) while showing a spinner.
+run_task() {
+  task_label=$1
+  shift
+  log="$WORK_DIR/task.log"
+  : > "$log" 2>/dev/null || true
+  "$@" > "$log" 2>&1 &
+  task_pid=$!
+  tick=0
+  announced=0
+  while kill -0 "$task_pid" 2>/dev/null; do
+    if [ -t 1 ]; then
+      case $((tick % 4)) in
+        0) sp='|' ;;
+        1) sp='/' ;;
+        2) sp='-' ;;
+        *) sp='\' ;;
+      esac
+      printf '\r[%s] %s ...\033[K' "$sp" "$task_label"
+    elif [ "$announced" = "0" ]; then
+      printf '... %s ...\n' "$task_label"
+      announced=1
+    fi
+    tick=$((tick + 1))
+    sleep 0.2 2>/dev/null || sleep 1
+  done
+  rc=0
+  wait "$task_pid" || rc=$?
+  if [ -t 1 ]; then
+    printf '\r\033[K'
+  fi
+  if [ "$rc" -eq 0 ]; then
+    say "done: $task_label"
+  else
+    warn "$task_label failed"
+  fi
+  return "$rc"
 }
 
 # Compare the first x.y.z in each version string; true when $1 >= $2.
@@ -565,11 +631,11 @@ warp_run() {
 install_warp() {
   detect_sudo || return 1
   if command -v apt-get >/dev/null 2>&1; then
-    run_root apt-get update -qq >/dev/null 2>&1 || return 1
-    run_root apt-get install -y -qq curl gnupg ca-certificates lsb-release >/dev/null 2>&1 || return 1
+    run_task "Updating apt package lists" run_root apt-get update -qq || return 1
+    run_task "Installing apt prerequisites" run_root apt-get install -y -qq curl gnupg ca-certificates lsb-release || return 1
     tmp="$WORK_DIR/warp-apt"
     mkdir -p "$tmp" || return 1
-    fetch_stdout https://pkg.cloudflareclient.com/pubkey.gpg > "$tmp/key.gpg" 2>/dev/null || return 1
+    download_with_progress https://pkg.cloudflareclient.com/pubkey.gpg "$tmp/key.gpg" "warp-key" || return 1
     if [ ! -s "$tmp/key.gpg" ]; then return 1; fi
     run_root gpg --yes --dearmor -o /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg "$tmp/key.gpg" >/dev/null 2>&1 || return 1
     codename=$(sed -n 's/^VERSION_CODENAME=//p' /etc/os-release 2>/dev/null | head -n 1 | tr -d '"' | tr -d "'") || codename=""
@@ -579,50 +645,52 @@ install_warp() {
     if [ -z "$codename" ]; then return 1; fi
     printf 'deb [signed-by=/usr/share/keyrings/cloudflare-warp-archive-keyring.gpg] https://pkg.cloudflareclient.com/ %s main\n' "$codename" > "$tmp/cloudflare-client.list"
     run_root install -m 0644 "$tmp/cloudflare-client.list" /etc/apt/sources.list.d/cloudflare-client.list >/dev/null 2>&1 || return 1
-    run_root apt-get update -qq >/dev/null 2>&1 || return 1
-    run_root apt-get install -y -qq cloudflare-warp >/dev/null 2>&1 || return 1
+    run_task "Updating apt package lists" run_root apt-get update -qq || return 1
+    run_task "Installing Cloudflare WARP package" run_root apt-get install -y -qq cloudflare-warp || return 1
     return 0
   fi
   if command -v dnf >/dev/null 2>&1; then
-    if run_root dnf -y install cloudflare-warp >/dev/null 2>&1; then return 0; fi
+    if run_task "Installing Cloudflare WARP package" run_root dnf -y install cloudflare-warp; then return 0; fi
     case "$ARCH" in
       x64) rpm_arch="x86_64" ;;
       arm64) rpm_arch="aarch64" ;;
       *) rpm_arch="" ;;
     esac
     if [ -z "$rpm_arch" ]; then return 1; fi
-    api_json=$(fetch_stdout https://api.github.com/repos/cloudflare-warp/cloudflare-warp-rpm/releases/latest 2>/dev/null || true)
+    mkdir -p "$WORK_DIR" 2>/dev/null || true
+    api_file="$WORK_DIR/warp-rpm-release.json"
+    download_with_progress https://api.github.com/repos/cloudflare-warp/cloudflare-warp-rpm/releases/latest "$api_file" "warp-rpm-info" || return 1
+    api_json=$(cat "$api_file" 2>/dev/null || true)
     rpm_url=$(printf '%s' "$api_json" | grep -o "https://[^\"]*${rpm_arch}\.rpm" | head -n 1 || true)
     if [ -z "$rpm_url" ]; then return 1; fi
     tmp="$WORK_DIR/warp.rpm"
-    mkdir -p "$WORK_DIR" 2>/dev/null || true
-    fetch_stdout "$rpm_url" > "$tmp" 2>/dev/null || return 1
+    download_with_progress "$rpm_url" "$tmp" "warp-rpm" || return 1
     if [ ! -s "$tmp" ]; then return 1; fi
-    run_root dnf -y install "$tmp" >/dev/null 2>&1 && return 0
-    return 1
+    run_task "Installing Cloudflare WARP package" run_root dnf -y install "$tmp" || return 1
+    return 0
   fi
   if command -v pacman >/dev/null 2>&1; then
     helper=""
     if command -v yay >/dev/null 2>&1; then helper=yay; elif command -v paru >/dev/null 2>&1; then helper=paru; fi
     if [ -n "$helper" ]; then
-      "$helper" -S --noconfirm cloudflare-warp-bin >/dev/null 2>&1 && return 0
-      return 1
+      run_task "Installing Cloudflare WARP package" "$helper" -S --noconfirm cloudflare-warp-bin || return 1
+      return 0
     fi
     if command -v git >/dev/null 2>&1 && command -v makepkg >/dev/null 2>&1; then
       tmp="$WORK_DIR/cloudflare-warp-bin"
-      if git clone --depth 1 https://aur.archlinux.org/cloudflare-warp-bin.git "$tmp" >/dev/null 2>&1; then
-        if ( cd "$tmp" && makepkg -si --noconfirm >/dev/null 2>&1 ); then return 0; fi
+      if run_task "Downloading Cloudflare WARP AUR repository" git clone --depth 1 https://aur.archlinux.org/cloudflare-warp-bin.git "$tmp"; then
+        if run_task "Building Cloudflare WARP package" sh -c 'cd "$1" && makepkg -si --noconfirm' sh "$tmp"; then return 0; fi
       fi
     fi
     return 1
   fi
   if command -v zypper >/dev/null 2>&1; then
-    run_root zypper --non-interactive install cloudflare-warp >/dev/null 2>&1 && return 0
-    return 1
+    run_task "Installing Cloudflare WARP package" run_root zypper --non-interactive install cloudflare-warp || return 1
+    return 0
   fi
   if command -v brew >/dev/null 2>&1; then
-    brew install --cask cloudflare-warp >/dev/null 2>&1 && return 0
-    return 1
+    run_task "Installing Cloudflare WARP package" brew install --cask cloudflare-warp || return 1
+    return 0
   fi
   return 1
 }
