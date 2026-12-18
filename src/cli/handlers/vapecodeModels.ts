@@ -3,6 +3,7 @@ import {
   getCatalog,
   refreshCatalog,
 } from '../../services/provider/catalogSync.js';
+import { hasOpenCodePaidAccess } from '../../services/provider/config.js';
 import { writeToStdout } from '../../utils/process.js';
 
 function formatTimestamp(ms: number | undefined): string {
@@ -48,11 +49,17 @@ export async function vapecodeModelsListHandler(providerFilter?: string): Promis
     );
     return;
   }
+  const openCodeAuthorized = hasOpenCodePaidAccess();
   for (const provider of providers) {
     writeToStdout(`${provider.id}${provider.name && provider.name !== provider.id ? ` (${provider.name})` : ''}\n`);
     const models = Object.keys(provider.models).sort();
     for (const modelID of models) {
       const model = provider.models[modelID];
+      // Unauthorized users only see genuinely free OpenCode models; paid and
+      // zero-cost (`$0`) models stay hidden until /connect.
+      if (provider.id === 'opencode' && !openCodeAuthorized && !model?.catalog?.free) {
+        continue;
+      }
       const label = model?.catalog?.free
         ? `${modelID} (free)`
         : model?.catalog?.zeroCost
