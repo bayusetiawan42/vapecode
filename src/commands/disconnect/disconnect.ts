@@ -40,6 +40,6 @@ export const call: LocalCommandCall = async () => {
 
   return {
     type: 'text',
-    value: 'Disconnected OpenCode. Free models remain available through the OpenHop gateway.',
+    value: 'Disconnected OpenCode. Run /connect to sign in again before using Vapecode.',
   }
 }

@@ -50,6 +50,25 @@ export function isUpstreamModelNotFound(status: number, parsed: any, error: any,
   )
 }
 
+function isUpstreamFreeUsageLimit(
+  status: number,
+  rawText: string,
+  parsed: any,
+  error: any,
+  message: string,
+): boolean {
+  if (status !== 429) return false
+  const haystack = [
+    rawText,
+    typeof error?.type === 'string' ? error.type : '',
+    typeof error?.code === 'string' ? error.code : '',
+    typeof parsed?.type === 'string' ? parsed.type : '',
+    typeof parsed?.error === 'string' ? parsed.error : '',
+    typeof message === 'string' ? message : '',
+  ].join(' ')
+  return /free[\s_-]*(usage[\s_-]*)?limit/i.test(haystack)
+}
+
 export async function translateUpstreamError(response: Response): Promise<Response> {
   const text = await response.text().catch(() => '')
   let parsed: any
@@ -66,6 +85,12 @@ export async function translateUpstreamError(response: Response): Promise<Respon
     `Upstream request failed with HTTP ${response.status}`
   if (isUpstreamModelNotFound(response.status, parsed, error, message)) {
     message += ' Run `vapecode models refresh` if this model was recently removed or renamed.'
+  }
+  if (
+    isUpstreamFreeUsageLimit(response.status, text, parsed, error, message) &&
+    !message.includes('/connect')
+  ) {
+    message += ' Run /connect to sign in to OpenCode (and check your OpenCode plan).'
   }
   const type = mapErrorType(response.status, error?.type)
   const preserved = new Headers()

@@ -28,6 +28,7 @@ import {
 } from './registry.js'
 import { buildEndpoint, mapCatalogApi } from './route/endpoint.js'
 import { getAuthStyleForApi } from './route/auth.js'
+import { hasOpenCodePaidPlanSync } from './plan.js'
 
 export { buildEndpoint, mapCatalogApi } from './route/endpoint.js'
 export { getAuthStyleForApi } from './route/auth.js'
@@ -591,6 +592,10 @@ export function hasOpenCodePaidAccess(
   })
 }
 
+export function hasOpenCodePaidPlanAccess(): boolean {
+  return hasOpenCodeConnectAccessSync() && hasOpenCodePaidPlanSync()
+}
+
 export function getDefaultOpenCodeSelection(): OpenCodeSelection {
   const fallback: OpenCodeSelection = {
     providerID: OPENCODE_DEFAULT_PROVIDER,
@@ -606,7 +611,7 @@ export function getDefaultOpenCodeSelection(): OpenCodeSelection {
   if (!selection) return fallback
   if (selection.providerID === OPENCODE_DEFAULT_PROVIDER) {
     const catalog = getOpenCodeCatalogModel(selection.modelID)
-    if (catalog && !catalog.free && !hasOpenCodePaidAccess(config)) {
+    if (catalog && !catalog.free && !hasOpenCodePaidPlanAccess()) {
       return fallback
     }
   }

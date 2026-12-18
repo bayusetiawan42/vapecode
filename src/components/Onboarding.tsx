@@ -8,22 +8,25 @@ import { env } from '../utils/env.js';
 import type { ThemeSetting } from '../utils/theme.js';
 import { Select } from './CustomSelect/select.js';
 import { WelcomeV2 } from './LogoV2/WelcomeV2.js';
+import { OpenCodeSignIn } from './OpenCodeSignIn.js';
 import { PressEnterToContinue } from './PressEnterToContinue.js';
 import { ThemePicker } from './ThemePicker.js';
 import { OrderedList } from './ui/OrderedList.js';
-type StepId = 'theme' | 'security' | 'terminal-setup';
+import { isOpenCodeAuthBypassed } from '../services/provider/plan.js';
+type StepId = 'connect' | 'theme' | 'security' | 'terminal-setup';
 interface OnboardingStep {
   id: StepId;
   component: React.ReactNode;
 }
 type Props = {
-  onDone(): void;
+  onDone(cancelled?: boolean): void;
 };
 export function Onboarding({
   onDone
 }: Props): React.ReactNode {
   const [currentStepIndex, setCurrentStepIndex] = useState(0);
   const [theme, setTheme] = useTheme();
+  const showConnectStep = !isOpenCodeAuthBypassed();
   function goToNextStep() {
     if (currentStepIndex < steps.length - 1) {
       const nextIndex = currentStepIndex + 1;
@@ -39,7 +42,14 @@ export function Onboarding({
     setTheme(newTheme);
     goToNextStep();
   }
-  const exitState = useExitOnCtrlCDWithKeybindings();
+  // The connect step owns Esc/Ctrl-C itself so it can report cancellation
+  // instead of exiting silently; the global double-press exit stays disabled
+  // there so the sign-in gate cannot be bypassed.
+  const exitState = useExitOnCtrlCDWithKeybindings(
+    undefined,
+    undefined,
+    !(showConnectStep && currentStepIndex === 0)
+  );
 
   // Define all onboarding steps
   const themeStep = <Box marginX={1}>
@@ -77,9 +87,22 @@ export function Onboarding({
       </Box>
       <PressEnterToContinue />
     </Box>;
-  // Provider credentials are owned by OpenCode, so onboarding only covers
-  // appearance, security notes, and optional terminal setup.
+  const connectStep = <OpenCodeSignIn onDone={result => {
+    if (result.ok) {
+      goToNextStep();
+    } else {
+      onDone(true);
+    }
+  }} />;
+  // Signing in to OpenCode unlocks unlimited free models; onboarding then
+  // covers appearance, security notes, and optional terminal setup.
   const steps: OnboardingStep[] = [];
+  if (showConnectStep) {
+    steps.push({
+      id: 'connect',
+      component: connectStep
+    });
+  }
   steps.push({
     id: 'theme',
     component: themeStep

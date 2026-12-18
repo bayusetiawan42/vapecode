@@ -11,6 +11,13 @@
 # `version` line belongs to that release, so the file is both easy to read and
 # trivial to parse.
 
+version 0.3.3 2026-12-18
+- Required OpenCode sign-in via /connect at first interactive launch using the existing device OAuth UI (first-launch prompt, never during installation)
+- Verified the signed-in account's paid plan before showing or using OpenCode $0 non-free and paid models; hide them otherwise
+- Added clearer 401/403/429 guidance pointing to /connect for signed-out or unpaid requests
+- Updated /disconnect to instruct running /connect again before continuing
+- Updated docs and stats copy to reflect required sign-in and unlimited free models after signing in
+
 version 0.3.2 2026-12-18
 - Hardened protocol streaming, continuation, and credential routing
 - Preserved image blocks in tool_result across all wire protocols
@@ -55,10 +62,10 @@ version 0.1.1 2026-12-17
 version 0.1.0 2026-12-17
 - Added standalone bundle, native SEA binaries, and cross-OS installers
 - Rebranded CLI and welcome screen for Vapecode
-- Enabled local keyless WebSearch fallback
+- Enabled local WebSearch fallback
 - Added /yolo command and YOLO permission mode in the Shift+Tab cycle
 - Added embedded OpenHop gateway with WARP/Tor rotation for free models
-- Added standalone /connect OAuth and free-only model gating
+- Added standalone /connect OAuth and free-model gating
 - Routed Anthropic client and model defaults through OpenCode
 - Added OpenCode provider catalog, config, auth, and bridge; removed Anthropic auth surfaces
 - Added mock CLI E2E test harness and runtime ESM hooks

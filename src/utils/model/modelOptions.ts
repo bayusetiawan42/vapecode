@@ -5,6 +5,7 @@ import {
   getDefaultOpenCodeSelection,
   hasOpenCodeConnectAccessSync,
   hasOpenCodeModelAccessSync,
+  hasOpenCodePaidPlanAccess,
   isLocalOpenCodeUrl,
   loadOpenCodeConfig,
   resolveOpenCodeModel,
@@ -33,13 +34,13 @@ export type ModelOption = {
 export function getDefaultOptionForUser(): ModelOption {
   const selection = getDefaultOpenCodeSelection()
   const current = formatOpenCodeSelection(selection)
-  const paidAccess = hasOpenCodeConnectAccessSync()
+  const paidAccess = hasOpenCodePaidPlanAccess()
   return {
     value: null,
-    label: paidAccess ? 'Default (recommended)' : 'Default (free models only)',
+    label: paidAccess ? 'Default (recommended)' : 'Default (free models)',
     description: paidAccess
       ? `Use the selected OpenCode model (currently ${current})`
-      : `Free models are unlimited through the embedded OpenHop gateway (currently ${current}). Run /connect to unlock paid models.`,
+      : `Free models stay unlimited through OpenHop after signing in with /connect (currently ${current}). Paid and $0 models unlock when your OpenCode account has a paid plan.`,
     descriptionForModel: `Default model (currently ${current})`,
   }
 }
@@ -78,6 +79,11 @@ function isResolvedModelAvailable(model: string): boolean {
     const resolved = resolveOpenCodeModel(model)
     const catalogStatus = (resolved.catalog as { status?: string } | undefined)?.status
     if (catalogStatus === 'deprecated') return false
+    if (resolved.providerID === OPENCODE_DEFAULT_PROVIDER) {
+      return resolved.free
+        ? hasOpenCodeConnectAccessSync()
+        : hasOpenCodePaidPlanAccess()
+    }
     return (
       resolved.free ||
       hasOpenCodeModelAccessSync({
@@ -139,13 +145,13 @@ function addProviderModelOptions(
   // One credential check per provider, never per model: the sync checks read
   // the OpenCode DB and auth files, so scanning the whole catalog would freeze
   // the picker.
-  const paidAccess =
-    providerID === OPENCODE_DEFAULT_PROVIDER
-      ? hasOpenCodeConnectAccessSync()
-      : hasOpenCodeModelAccessSync({
-          providerID,
-          provider: loadOpenCodeConfig().providers[providerID],
-        })
+  const isOpenCodeProvider = providerID === OPENCODE_DEFAULT_PROVIDER
+  const paidAccess = isOpenCodeProvider
+    ? hasOpenCodePaidPlanAccess()
+    : hasOpenCodeModelAccessSync({
+        providerID,
+        provider: loadOpenCodeConfig().providers[providerID],
+      })
   const free: ModelOption[] = []
   const paid: ModelOption[] = []
   const seen = new Set<string>()
@@ -165,11 +171,11 @@ function addProviderModelOptions(
     const value = `${providerID}/${modelID}`
     if (seen.has(value)) continue
     seen.add(value)
-    if (
-      !paidAccess &&
-      !isZeroCostConfiguredModel(configuredModels?.[modelID]) &&
-      !isLocalResolvedModel(value)
-    ) {
+    const available =
+      paidAccess ||
+      isLocalResolvedModel(value) ||
+      (!isOpenCodeProvider && isZeroCostConfiguredModel(configuredModels?.[modelID]))
+    if (!available) {
       continue
     }
     paid.push({

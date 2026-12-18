@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url'
 const tempRoot = mkdtempSync(join(tmpdir(), 'vapecode-connect-'))
 const dataDir = join(tempRoot, 'data')
 const configDir = join(tempRoot, 'config')
+const planCachePath = join(dataDir, 'cache', 'opencode-plan.json')
 
 process.env.OPENCODE_DATA_DIR = dataDir
 process.env.OPENCODE_CONFIG_DIR = configDir
@@ -22,6 +23,10 @@ delete process.env.OPENCODE_API_KEY
 delete process.env.OPENCODE_CONSOLE_URL
 delete process.env.XDG_DATA_HOME
 delete process.env.XDG_CONFIG_HOME
+delete process.env.VAPECODE_OPENCODE_PLAN
+delete process.env.VAPECODE_OPENCODE_PLAN_TTL_MS
+delete process.env.VAPECODE_OPENCODE_PLAN_TIMEOUT_MS
+delete process.env.VAPECODE_SKIP_AUTH
 
 let pollCount = 0
 let refreshCount = 0
@@ -36,6 +41,19 @@ let stallDeviceCode = false
 let stallTokenPoll = false
 let stallRefresh = false
 let stallAccount = false
+let paidPlan = false
+let configBehavior: 'normal' | 'http500' | 'http404' | 'malformed' | 'stall' = 'normal'
+let budgetsBehavior: '404' | '403' | 'empty' | 'nonEmpty' | 'stall' = '404'
+let usageBehavior: '404' | '403' | 'ok' | 'stall' = '404'
+let configRequestCount = 0
+let budgetsRequestCount = 0
+let usageRequestCount = 0
+let lastConfigAuth: string | undefined
+let lastConfigOrgId: string | undefined
+
+function removePlanCacheFile(): void {
+  rmSync(planCachePath, { force: true })
+}
 
 function withDeadline<T>(promise: Promise<T>, ms: number, label: string): Promise<T> {
   return new Promise<T>((resolve, reject) => {
@@ -197,6 +215,76 @@ const server = createServer(async (req: IncomingMessage, res: ServerResponse) =>
     return
   }
 
+  if (req.method === 'GET' && url === '/api/v2/config') {
+    configRequestCount += 1
+    lastConfigAuth = req.headers.authorization
+    lastConfigOrgId =
+      typeof req.headers['x-org-id'] === 'string' ? req.headers['x-org-id'] : undefined
+    if (configBehavior === 'stall') return
+    if (configBehavior === 'http500') {
+      res.writeHead(500, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ error: 'internal_error' }))
+      return
+    }
+    if (configBehavior === 'http404') {
+      res.writeHead(404, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ error: 'not_found' }))
+      return
+    }
+    if (configBehavior === 'malformed') {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end('{not valid json')
+      return
+    }
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(
+      JSON.stringify({
+        providers: paidPlan ? { opencode: {}, 'opencode-go': {} } : { opencode: {} },
+      }),
+    )
+    return
+  }
+
+  if (req.method === 'GET' && url === '/api/policies/current-budgets') {
+    budgetsRequestCount += 1
+    if (budgetsBehavior === 'stall') return
+    if (budgetsBehavior === '403') {
+      res.writeHead(403, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ error: 'forbidden' }))
+      return
+    }
+    if (budgetsBehavior === '404') {
+      res.writeHead(404, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ error: 'not_found' }))
+      return
+    }
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(
+      JSON.stringify(
+        budgetsBehavior === 'empty' ? { budgets: [] } : { budgets: [{ id: 'budget-1' }] },
+      ),
+    )
+    return
+  }
+
+  if (req.method === 'GET' && url === '/zen/go/v1/usage') {
+    usageRequestCount += 1
+    if (usageBehavior === 'stall') return
+    if (usageBehavior === '403') {
+      res.writeHead(403, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ error: 'forbidden' }))
+      return
+    }
+    if (usageBehavior === '404') {
+      res.writeHead(404, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ error: 'not_found' }))
+      return
+    }
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({ usage: { requests: 1 } }))
+    return
+  }
+
   if (req.method === 'GET' && url === '/api/user') {
     if (stallAccount) return
     assert.equal(req.headers.authorization, 'Bearer access-initial')
@@ -231,11 +319,15 @@ try {
 
   const connect = await import('../src/services/provider/connect.ts')
   const auth = await import('../src/services/provider/auth.ts')
+  const plan = await import('../src/services/provider/plan.ts')
   const modelOptions = await import('../src/utils/model/modelOptions.ts')
   const catalog = await import('../src/services/provider/catalogSync.ts')
   const config = await import('../src/services/provider/config.ts')
   const bridge = await import('../src/services/provider/bridge.ts')
   const bridgeFetch = bridge.createOpenCodeFetch()
+
+  await plan.getOpenCodePlanStatus().then(status => assert.equal(status, 'unknown'))
+  assert.equal(existsSync(planCachePath), false)
 
   assert.equal(connect.getOpenCodeConnectStatus().connected, false)
   assert.equal(connect.hasOpenCodePaidAccess(), false)
@@ -278,9 +370,61 @@ try {
   assert(existsSync(connect.getOpenCodeConnectPath()))
   assert.equal(connect.getOpenCodeConnectStatus().connected, true)
   assert.equal(connect.hasOpenCodePaidAccess(), true)
-  assert.equal(config.getDefaultOpenCodeSelection().modelID, 'claude-haiku-4-5')
+  assert.equal(config.hasOpenCodeConnectAccessSync(), true)
+  assert.equal(plan.getCachedOpenCodePlanStatusSync(), 'unknown')
+  assert.equal(config.getDefaultOpenCodeSelection().modelID, 'deepseek-v4.1-flash-free')
+  // Paid status is not verified yet, so non-free models stay hidden.
+  const freeOptionsAfterConnect = modelOptions.getModelOptions().filter(option => {
+    if (typeof option.value !== 'string' || !option.value.startsWith('opencode/')) return false
+    const modelID = option.value.slice('opencode/'.length)
+    return catalogModels[modelID]?.free === false
+  })
+  assert.equal(freeOptionsAfterConnect.length, 0)
   console.log('PASS device polling, account lookup, and credential persistence')
 
+  // Free plan verification: paid models remain hidden, free models remain visible,
+  // and default selection still falls back to the free model.
+  writeConfigFile({
+    providers: {
+      opencode: {
+        models: { 'zero-paid': { cost: { input: 0, output: 0 } } },
+      },
+    },
+  })
+  const planConfigBefore = configRequestCount
+  assert.equal(await plan.refreshOpenCodePlanStatus(), 'free')
+  assert.equal(configRequestCount, planConfigBefore + 1)
+  assert.equal(lastConfigAuth, 'Bearer access-initial')
+  assert.equal(lastConfigOrgId, 'org-2')
+  assert.equal(plan.hasOpenCodePaidPlanSync(), false)
+  assert.equal(config.hasOpenCodePaidPlanAccess(), false)
+  assert.equal(config.getDefaultOpenCodeSelection().modelID, 'deepseek-v4.1-flash-free')
+  const freePlanOptions = modelOptions.getModelOptions()
+  const freePlanOpenCodeOptions = freePlanOptions.filter(option =>
+    typeof option.value === 'string' && option.value.startsWith('opencode/'),
+  )
+  assert.equal(freePlanOpenCodeOptions.length, freeCount)
+  assert(
+    freePlanOpenCodeOptions.every(option => {
+      const modelID = String(option.value).slice('opencode/'.length)
+      return catalogModels[modelID]?.free === true
+    }),
+  )
+  assert.equal(
+    freePlanOptions.some(option => option.value === 'opencode/zero-paid'),
+    false,
+  )
+  console.log('PASS free plan refresh keeps paid models hidden after /connect')
+
+  // Paid plan verification unlocks paid and non-free $0 models and the configured
+  // paid default.
+  paidPlan = true
+  const paidPlanConfigBefore = configRequestCount
+  assert.equal(await plan.refreshOpenCodePlanStatus(), 'paid')
+  assert.equal(configRequestCount, paidPlanConfigBefore + 1)
+  assert.equal(plan.hasOpenCodePaidPlanSync(), true)
+  assert.equal(config.hasOpenCodePaidPlanAccess(), true)
+  assert.equal(config.getDefaultOpenCodeSelection().modelID, 'claude-haiku-4-5')
   const afterOptions = modelOptions.getModelOptions()
   const paidOption = afterOptions.find(option => {
     if (typeof option.value !== 'string' || !option.value.startsWith('opencode/')) return false
@@ -288,6 +432,14 @@ try {
     return catalogModels[modelID]?.free === false
   })
   assert(paidOption, 'paid models should appear after /connect')
+  const zeroCostOption = afterOptions.find(option => option.value === 'opencode/zero-paid')
+  assert(zeroCostOption, 'non-free $0 models should appear with a verified paid plan')
+  const paidPlanFreeOptions = afterOptions.filter(option => {
+    if (typeof option.value !== 'string' || !option.value.startsWith('opencode/')) return false
+    return catalogModels[option.value.slice('opencode/'.length)]?.free === true
+  })
+  assert.equal(paidPlanFreeOptions.length, freeCount)
+  writeConfigFile(undefined)
   console.log('PASS model picker unlocks paid models after /connect')
 
   connect.writeOpenCodeConnectCredential({
@@ -402,7 +554,7 @@ try {
   process.env.CUSTOM_OPENCODE_KEY = 'custom-env-key'
   writeConfigFile({ providers: { opencode: { env: ['CUSTOM_OPENCODE_KEY'] } } })
   assert.equal(connect.hasOpenCodePaidAccess(), true)
-  assert.equal(config.getDefaultOpenCodeSelection().modelID, 'claude-haiku-4-5')
+  assert.equal(config.getDefaultOpenCodeSelection().modelID, 'deepseek-v4.1-flash-free')
   assert.equal(paidModelOptionPresent(), false)
   delete process.env.CUSTOM_OPENCODE_KEY
   assert.equal(connect.hasOpenCodePaidAccess(), false)
@@ -413,7 +565,7 @@ try {
   // Paid access must recognize configured provider keys (including settings.api_key).
   writeConfigFile({ providers: { opencode: { settings: { api_key: 'config-key' } } } })
   assert.equal(connect.hasOpenCodePaidAccess(), true)
-  assert.equal(config.getDefaultOpenCodeSelection().modelID, 'claude-haiku-4-5')
+  assert.equal(config.getDefaultOpenCodeSelection().modelID, 'deepseek-v4.1-flash-free')
   assert.equal(paidModelOptionPresent(), false)
   writeConfigFile(undefined)
   assert.equal(connect.hasOpenCodePaidAccess(), false)
@@ -443,7 +595,7 @@ try {
     db.close()
   }
   assert.equal(connect.hasOpenCodePaidAccess(), true)
-  assert.equal(config.getDefaultOpenCodeSelection().modelID, 'claude-haiku-4-5')
+  assert.equal(config.getDefaultOpenCodeSelection().modelID, 'deepseek-v4.1-flash-free')
   // opencode.db credentials do not count as /connect for the picker.
   assert.equal(paidModelOptionPresent(), false)
   const dbResolved = await auth.resolveOpenCodeCredential({ providerID: 'opencode' })
@@ -458,7 +610,7 @@ try {
   const authJsonPath = join(dataDir, 'auth.json')
   writeFileSync(authJsonPath, JSON.stringify({ opencode: { type: 'api', key: 'legacy-key' } }))
   assert.equal(connect.hasOpenCodePaidAccess(), true)
-  assert.equal(config.getDefaultOpenCodeSelection().modelID, 'claude-haiku-4-5')
+  assert.equal(config.getDefaultOpenCodeSelection().modelID, 'deepseek-v4.1-flash-free')
   const legacyResolved = await auth.resolveOpenCodeCredential({ providerID: 'opencode' })
   assert.equal(legacyResolved.source, 'auth.json:key')
   assert.equal(legacyResolved.token, 'legacy-key')
@@ -487,9 +639,39 @@ try {
   })
   assert.equal(bridgeResponse.status, 401)
   const rejectedPaid = await bridgeResponse.json()
-  assert.match(rejectedPaid.error.message, /paid/i)
+  assert.match(rejectedPaid.error.message, /sign-in|connect/i)
   assert.equal(chatRequestCount, chatRequestsBeforeRejected)
   console.log('PASS bridge paid gate honors legacy auth and rejects public fallback')
+
+  // Request-time plan gating: a connected credential with a cached free plan
+  // rejects non-free models with a paid-plan hint without hitting upstream.
+  paidPlan = false
+  connect.writeOpenCodeConnectCredential({
+    version: 1,
+    providerID: 'opencode',
+    target: 'console',
+    server: baseUrl,
+    access: 'access-bridge',
+    expires: Date.now() + 3600_000,
+    connectedAt: Date.now(),
+  })
+  process.env.OPENCODE_BASE_URL = baseUrl
+  assert.equal(await plan.refreshOpenCodePlanStatus(), 'free')
+  const chatRequestsBeforePlanGate = chatRequestCount
+  bridgeResponse = await bridgeFetch('http://opencode.local/v1/messages', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify(paidBody),
+  })
+  assert.equal(bridgeResponse.status, 403)
+  const rejectedFreePlan = await bridgeResponse.json()
+  assert.match(rejectedFreePlan.error.message, /paid plan/i)
+  assert.equal(chatRequestCount, chatRequestsBeforePlanGate)
+  process.env.OPENCODE_BASE_URL = 'https://opencode.ai/inference'
+  await connect.revokeOpenCodeConnectCredential()
+  assert.equal(existsSync(planCachePath), false)
+  assert.equal(plan.hasOpenCodePaidPlanSync(), false)
+  console.log('PASS bridge plan gate rejects non-free models on a verified free plan')
 
   // Configured custom providers are available according to their own
   // credentials or local endpoints, not only OpenCode account state.
@@ -734,6 +916,364 @@ try {
   assert.equal(existsSync(connect.getOpenCodeConnectPath()), false)
   stallAccount = false
   console.log('PASS account lookup honors caller abort without persisting credentials')
+
+  // -------------------------------------------------------------------------
+  // Paid-plan verification: cache, fail-closed probing, env overrides, and
+  // sign-in gating.
+  // -------------------------------------------------------------------------
+  removePlanCacheFile()
+  plan.clearOpenCodePlanCache()
+  configBehavior = 'normal'
+  budgetsBehavior = '404'
+  usageBehavior = '404'
+  paidPlan = false
+  delete process.env.VAPECODE_OPENCODE_PLAN
+  delete process.env.VAPECODE_OPENCODE_PLAN_TTL_MS
+  delete process.env.VAPECODE_OPENCODE_PLAN_TIMEOUT_MS
+  delete process.env.VAPECODE_SKIP_AUTH
+  connect.clearOpenCodeConnectCredential()
+
+  assert.equal(existsSync(planCachePath), false)
+  assert.equal(await plan.getOpenCodePlanStatus(), 'unknown')
+  assert.equal(plan.getCachedOpenCodePlanStatusSync(), 'unknown')
+  assert.equal(plan.hasOpenCodePaidPlanSync(), false)
+  assert.equal(config.hasOpenCodePaidPlanAccess(), false)
+  assert.equal(plan.isOpenCodeAuthBypassed(), false)
+  assert.equal(plan.needsOpenCodeSignInSync(), true)
+  assert.equal(await plan.needsOpenCodeSignIn(), true)
+  assert.equal(config.getDefaultOpenCodeSelection().modelID, 'deepseek-v4.1-flash-free')
+  console.log('PASS plan status is unknown and sign-in is required without a credential')
+
+  // Env overrides apply even without a credential for the sync plan getter,
+  // but picker/default access still requires /connect credentials.
+  process.env.VAPECODE_OPENCODE_PLAN = 'paid'
+  assert.equal(plan.getCachedOpenCodePlanStatusSync(), 'paid')
+  assert.equal(plan.hasOpenCodePaidPlanSync(), true)
+  assert.equal(config.hasOpenCodePaidPlanAccess(), false)
+  process.env.VAPECODE_OPENCODE_PLAN = 'free'
+  assert.equal(plan.getCachedOpenCodePlanStatusSync(), 'free')
+  assert.equal(plan.hasOpenCodePaidPlanSync(), false)
+  delete process.env.VAPECODE_OPENCODE_PLAN
+  console.log('PASS plan env override applies without a credential')
+
+  const writePlanCredential = (
+    overrides: Partial<connect.OpenCodeConnectCredential> = {},
+  ): void => {
+    connect.writeOpenCodeConnectCredential({
+      version: 1,
+      providerID: 'opencode',
+      target: 'console',
+      server: baseUrl,
+      access: 'access-plan',
+      refresh: 'refresh-plan',
+      expires: Date.now() + 3600_000,
+      connectedAt: Date.now(),
+      ...overrides,
+    })
+  }
+
+  writePlanCredential()
+  assert.equal(plan.hasOpenCodePaidPlanSync(), false)
+  assert.equal(plan.needsOpenCodeSignInSync(), false)
+  assert.equal(await plan.needsOpenCodeSignIn(), false)
+  assert.equal(existsSync(planCachePath), false)
+  console.log('PASS valid connect credential clears the sign-in requirement')
+
+  // Cache hit, TTL expiry, and force refresh.
+  removePlanCacheFile()
+  paidPlan = false
+  const cacheRequestsBefore = configRequestCount
+  assert.equal(await plan.refreshOpenCodePlanStatus(), 'free')
+  assert.equal(configRequestCount, cacheRequestsBefore + 1)
+  assert.equal(plan.getCachedOpenCodePlanStatusSync(), 'free')
+  assert.equal(await plan.getOpenCodePlanStatus(), 'free')
+  assert.equal(configRequestCount, cacheRequestsBefore + 1)
+  assert.equal(await plan.getOpenCodePlanStatus({ force: true }), 'free')
+  assert.equal(configRequestCount, cacheRequestsBefore + 2)
+  process.env.VAPECODE_OPENCODE_PLAN_TTL_MS = '20'
+  removePlanCacheFile()
+  paidPlan = true
+  assert.equal(await plan.getOpenCodePlanStatus({ force: true }), 'paid')
+  assert.equal(plan.getCachedOpenCodePlanStatusSync(), 'paid')
+  const beforeExpiryRequests = configRequestCount
+  await new Promise(resolve => setTimeout(resolve, 40))
+  paidPlan = false
+  assert.equal(await plan.getOpenCodePlanStatus(), 'free')
+  assert.equal(configRequestCount, beforeExpiryRequests + 1)
+  delete process.env.VAPECODE_OPENCODE_PLAN_TTL_MS
+  console.log('PASS plan cache hits, TTL expiry, and force refresh')
+
+  // Concurrent probes for the same credential share one request.
+  removePlanCacheFile()
+  paidPlan = true
+  configBehavior = 'normal'
+  const concurrentBefore = configRequestCount
+  const [concurrentA, concurrentB] = await Promise.all([
+    plan.getOpenCodePlanStatus({ force: true }),
+    plan.getOpenCodePlanStatus({ force: true }),
+  ])
+  assert.equal(concurrentA, 'paid')
+  assert.equal(concurrentB, 'paid')
+  assert.equal(configRequestCount, concurrentBefore + 1)
+  console.log('PASS concurrent plan probes are deduplicated')
+
+  // Caller abort signals cancel in-flight probes and fail closed.
+  removePlanCacheFile()
+  configBehavior = 'stall'
+  budgetsBehavior = 'stall'
+  usageBehavior = 'stall'
+  const planAbort = new AbortController()
+  setTimeout(() => planAbort.abort(), 50)
+  const abortedPlanResult = await withDeadline(
+    plan.getOpenCodePlanStatus({ force: true, signal: planAbort.signal }),
+    2000,
+    'plan probe abort',
+  )
+  assert.equal(abortedPlanResult, 'unknown')
+  configBehavior = 'normal'
+  budgetsBehavior = '404'
+  usageBehavior = '404'
+  console.log('PASS plan probe honors caller abort')
+
+  // Fail-closed: HTTP 500, malformed JSON, and timeouts yield unknown and hide
+  // paid models.
+  removePlanCacheFile()
+  configBehavior = 'http500'
+  assert.equal(await plan.getOpenCodePlanStatus({ force: true }), 'unknown')
+  assert.equal(existsSync(planCachePath), false)
+  assert.equal(plan.getCachedOpenCodePlanStatusSync(), 'unknown')
+  assert.equal(plan.hasOpenCodePaidPlanSync(), false)
+  assert.equal(config.hasOpenCodePaidPlanAccess(), false)
+  assert.equal(config.getDefaultOpenCodeSelection().modelID, 'deepseek-v4.1-flash-free')
+  assert.equal(paidModelOptionPresent(), false)
+  configBehavior = 'normal'
+  console.log('PASS plan probe fails closed on HTTP 500')
+
+  removePlanCacheFile()
+  configBehavior = 'malformed'
+  assert.equal(await plan.getOpenCodePlanStatus({ force: true }), 'unknown')
+  assert.equal(existsSync(planCachePath), false)
+  configBehavior = 'normal'
+  console.log('PASS plan probe fails closed on malformed config JSON')
+
+  removePlanCacheFile()
+  process.env.VAPECODE_OPENCODE_PLAN_TIMEOUT_MS = '50'
+  configBehavior = 'stall'
+  budgetsBehavior = 'stall'
+  usageBehavior = 'stall'
+  const timeoutStarted = Date.now()
+  const timeoutResult = await withDeadline(
+    plan.getOpenCodePlanStatus({ force: true }),
+    2000,
+    'plan probe timeout',
+  )
+  assert.equal(timeoutResult, 'unknown')
+  assert(Date.now() - timeoutStarted < 2000)
+  delete process.env.VAPECODE_OPENCODE_PLAN_TIMEOUT_MS
+  configBehavior = 'normal'
+  budgetsBehavior = '404'
+  usageBehavior = '404'
+  assert.equal(existsSync(planCachePath), false)
+  console.log('PASS plan probe times out as unknown')
+
+  // Fallback to /api/policies/current-budgets: 403 -> free, non-empty budgets
+  // -> paid, empty budgets -> free.
+  removePlanCacheFile()
+  configBehavior = 'http500'
+  budgetsBehavior = '403'
+  const budgetsBefore = budgetsRequestCount
+  assert.equal(await plan.getOpenCodePlanStatus({ force: true }), 'free')
+  assert.equal(budgetsRequestCount, budgetsBefore + 1)
+  assert.equal(plan.getCachedOpenCodePlanStatusSync(), 'free')
+  configBehavior = 'http404'
+  budgetsBehavior = 'nonEmpty'
+  removePlanCacheFile()
+  assert.equal(await plan.getOpenCodePlanStatus({ force: true }), 'paid')
+  assert.equal(plan.hasOpenCodePaidPlanSync(), true)
+  configBehavior = 'http500'
+  budgetsBehavior = 'empty'
+  removePlanCacheFile()
+  assert.equal(await plan.getOpenCodePlanStatus({ force: true }), 'free')
+  budgetsBehavior = '404'
+  configBehavior = 'normal'
+  console.log('PASS plan probe falls back to /api/policies/current-budgets')
+
+  // Fallback to /zen/go/v1/usage: 403 -> free, object -> paid.
+  removePlanCacheFile()
+  configBehavior = 'http500'
+  budgetsBehavior = '404'
+  usageBehavior = 'ok'
+  const usageBefore = usageRequestCount
+  assert.equal(await plan.getOpenCodePlanStatus({ force: true }), 'paid')
+  assert.equal(usageRequestCount, usageBefore + 1)
+  removePlanCacheFile()
+  usageBehavior = '403'
+  assert.equal(await plan.getOpenCodePlanStatus({ force: true }), 'free')
+  usageBehavior = '404'
+  configBehavior = 'normal'
+  console.log('PASS plan probe falls back to /zen/go/v1/usage')
+
+  // Env override values override both server results and cache writes.
+  writePlanCredential()
+  removePlanCacheFile()
+  paidPlan = false
+  const paidOverrideRequests = configRequestCount
+  for (const value of ['paid', '1', 'true', 'yes', 'PAID', ' Yes ']) {
+    process.env.VAPECODE_OPENCODE_PLAN = value
+    assert.equal(await plan.getOpenCodePlanStatus({ force: true }), 'paid')
+    assert.equal(plan.getCachedOpenCodePlanStatusSync(), 'paid')
+    assert.equal(plan.hasOpenCodePaidPlanSync(), true)
+  }
+  assert.equal(configRequestCount, paidOverrideRequests)
+  assert.equal(config.hasOpenCodePaidPlanAccess(), true)
+  assert.equal(config.getDefaultOpenCodeSelection().modelID, 'claude-haiku-4-5')
+  assert.equal(paidModelOptionPresent(), true)
+
+  paidPlan = true
+  const freeOverrideRequests = configRequestCount
+  for (const value of ['free', '0', 'false', 'no', 'FREE', ' No ']) {
+    process.env.VAPECODE_OPENCODE_PLAN = value
+    assert.equal(await plan.getOpenCodePlanStatus({ force: true }), 'free')
+    assert.equal(plan.getCachedOpenCodePlanStatusSync(), 'free')
+    assert.equal(plan.hasOpenCodePaidPlanSync(), false)
+  }
+  assert.equal(configRequestCount, freeOverrideRequests)
+  assert.equal(config.hasOpenCodePaidPlanAccess(), false)
+  assert.equal(config.getDefaultOpenCodeSelection().modelID, 'deepseek-v4.1-flash-free')
+  assert.equal(paidModelOptionPresent(), false)
+
+  // Unrecognized override values fall through to probing.
+  removePlanCacheFile()
+  paidPlan = true
+  process.env.VAPECODE_OPENCODE_PLAN = 'maybe'
+  const invalidOverrideRequests = configRequestCount
+  assert.equal(await plan.getOpenCodePlanStatus({ force: true }), 'paid')
+  assert.equal(configRequestCount, invalidOverrideRequests + 1)
+  delete process.env.VAPECODE_OPENCODE_PLAN
+  console.log('PASS VAPECODE_OPENCODE_PLAN overrides the probe result')
+
+  // Expired credentials are refreshed before probing and the probe uses the
+  // refreshed access token.
+  removePlanCacheFile()
+  paidPlan = true
+  const refreshBeforeProbe = refreshCount
+  writePlanCredential({ access: 'access-old-plan', expires: Date.now() - 1000 })
+  assert.equal(await plan.getOpenCodePlanStatus({ force: true }), 'paid')
+  assert.equal(refreshCount, refreshBeforeProbe + 1)
+  assert.equal(
+    connect.readOpenCodeConnectCredential()?.access,
+    `access-refreshed-${refreshCount}`,
+  )
+  assert.equal(lastConfigAuth, `Bearer access-refreshed-${refreshCount}`)
+  assert.equal(plan.hasOpenCodePaidPlanSync(), true)
+  console.log('PASS expired credential refreshes before plan probing')
+
+  // Expired credentials that cannot be refreshed fail closed.
+  removePlanCacheFile()
+  writePlanCredential({
+    access: 'access-unrefreshable',
+    refresh: undefined,
+    expires: Date.now() - 1000,
+  })
+  assert.equal(await plan.getOpenCodePlanStatus({ force: true }), 'unknown')
+  assert.equal(plan.hasOpenCodePaidPlanSync(), false)
+  assert.equal(existsSync(planCachePath), false)
+  console.log('PASS expired unrefreshable credential fails closed during probing')
+
+  // Revoke/disconnect and writing a new credential clear the plan cache and
+  // re-evaluate paid gating.
+  writePlanCredential()
+  removePlanCacheFile()
+  paidPlan = true
+  assert.equal(await plan.refreshOpenCodePlanStatus(), 'paid')
+  assert.equal(existsSync(planCachePath), true)
+  assert.equal(plan.hasOpenCodePaidPlanSync(), true)
+  assert.equal(plan.getCachedOpenCodePlanStatusSync(), 'paid')
+  await connect.revokeOpenCodeConnectCredential()
+  assert.equal(existsSync(planCachePath), false)
+  assert.equal(plan.getCachedOpenCodePlanStatusSync(), 'unknown')
+  assert.equal(plan.hasOpenCodePaidPlanSync(), false)
+  assert.equal(config.hasOpenCodePaidPlanAccess(), false)
+  assert.equal(config.getDefaultOpenCodeSelection().modelID, 'deepseek-v4.1-flash-free')
+  assert.equal(paidModelOptionPresent(), false)
+  console.log('PASS revoke/disconnect clears the plan cache and paid gating')
+
+  writePlanCredential()
+  assert.equal(await plan.refreshOpenCodePlanStatus(), 'paid')
+  assert.equal(existsSync(planCachePath), true)
+  writePlanCredential({ access: 'access-plan-2' })
+  assert.equal(existsSync(planCachePath), false)
+  assert.equal(plan.getCachedOpenCodePlanStatusSync(), 'unknown')
+  assert.equal(plan.hasOpenCodePaidPlanSync(), false)
+  console.log('PASS writing a new credential invalidates the plan cache')
+
+  // Cache entries are bound to the credential's access hash and org ID.
+  writePlanCredential({ access: 'access-bound-a', orgID: 'org-2' })
+  assert.equal(await plan.refreshOpenCodePlanStatus(), 'paid')
+  const connectPath = connect.getOpenCodeConnectPath()
+  const storedCredential = JSON.parse(readFileSync(connectPath, 'utf8'))
+  storedCredential.access = 'access-bound-b'
+  writeFileSync(connectPath, JSON.stringify(storedCredential, null, 2))
+  assert.equal(plan.getCachedOpenCodePlanStatusSync(), 'unknown')
+  assert.equal(plan.hasOpenCodePaidPlanSync(), false)
+  assert.equal(await plan.getOpenCodePlanStatus(), 'paid')
+  assert.equal(plan.getCachedOpenCodePlanStatusSync(), 'paid')
+  storedCredential.orgID = 'org-3'
+  writeFileSync(connectPath, JSON.stringify(storedCredential, null, 2))
+  assert.equal(plan.getCachedOpenCodePlanStatusSync(), 'unknown')
+  assert.equal(plan.hasOpenCodePaidPlanSync(), false)
+  console.log('PASS plan cache entries are bound to credential identity')
+
+  // Sign-in requirement checks.
+  writePlanCredential({ access: 'access-needs-expired', expires: Date.now() - 1000 })
+  const refreshBeforeNeeds = refreshCount
+  assert.equal(plan.needsOpenCodeSignInSync(), true)
+  assert.equal(await plan.needsOpenCodeSignIn(), false)
+  assert.equal(refreshCount, refreshBeforeNeeds + 1)
+  assert.equal(plan.needsOpenCodeSignInSync(), false)
+  console.log('PASS needsOpenCodeSignIn refreshes an expired refreshable credential')
+
+  writePlanCredential({
+    access: 'access-needs-unrefreshable',
+    refresh: undefined,
+    expires: Date.now() - 1000,
+  })
+  assert.equal(plan.needsOpenCodeSignInSync(), true)
+  assert.equal(await plan.needsOpenCodeSignIn(), true)
+  console.log('PASS needsOpenCodeSignIn reports expired unrefreshable credentials')
+
+  writePlanCredential({
+    access: 'access-needs-dead',
+    refresh: 'refresh-invalid-grant',
+    expires: Date.now() - 1000,
+  })
+  assert.equal(await plan.needsOpenCodeSignIn(), true)
+  assert.equal(existsSync(connect.getOpenCodeConnectPath()), false)
+  console.log('PASS needsOpenCodeSignIn reports dead refresh tokens')
+
+  connect.clearOpenCodeConnectCredential()
+  for (const value of ['1', 'true', 'yes', 'YES']) {
+    process.env.VAPECODE_SKIP_AUTH = value
+    assert.equal(plan.isOpenCodeAuthBypassed(), true)
+    assert.equal(plan.needsOpenCodeSignInSync(), false)
+    assert.equal(await plan.needsOpenCodeSignIn(), false)
+  }
+  delete process.env.VAPECODE_SKIP_AUTH
+  assert.equal(plan.isOpenCodeAuthBypassed(), false)
+  console.log('PASS VAPECODE_SKIP_AUTH bypasses the sign-in requirement')
+
+  // Clean up plan state so nothing leaks into later assertions.
+  await connect.revokeOpenCodeConnectCredential()
+  removePlanCacheFile()
+  assert.equal(existsSync(planCachePath), false)
+  paidPlan = false
+  configBehavior = 'normal'
+  budgetsBehavior = '404'
+  usageBehavior = '404'
+  delete process.env.VAPECODE_OPENCODE_PLAN
+  delete process.env.VAPECODE_OPENCODE_PLAN_TTL_MS
+  delete process.env.VAPECODE_OPENCODE_PLAN_TIMEOUT_MS
+  delete process.env.VAPECODE_SKIP_AUTH
 } finally {
   const closed = new Promise<void>(resolve => server.close(() => resolve()))
   server.closeAllConnections?.()

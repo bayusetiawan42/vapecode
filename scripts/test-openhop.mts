@@ -401,21 +401,28 @@ try {
   delete process.env.VAPECODE_OPENHOP_PORT
   console.log('PASS concurrent gateway startup shares one listener')
 
-  // 1. Free model before /connect: reaches upstream through the embedded OpenHop gateway + SOCKS5.
+  // 1. Free model before /connect: rejected with /connect guidance before any
+  //    upstream request or SOCKS connection is made.
+  const upstreamBeforeSignIn = upstreamRequests.length
+  const socksBeforeSignIn = socksConnections.length
   let response = await callBridge({
     model: 'opencode/deepseek-v4.1-flash-free',
     max_tokens: 16,
     messages: [{ role: 'user', content: 'free before connect' }],
     stream: false,
   })
-  assert.equal(response.status, 200)
-  assert.equal(upstreamRequests.length, 1)
-  assert.equal(upstreamRequests[0].authorization, 'Bearer public')
-  assert.equal(socksConnections.length, 1)
-  assert.equal(socksConnections[0].port, upstreamPort)
-  console.log('PASS free model routes through embedded OpenHop SOCKS5 gateway (before /connect)')
+  assert.equal(response.status, 401)
+  const freeBlocked = await response.json()
+  assert.equal(freeBlocked.error.type, 'authentication_error')
+  assert.match(freeBlocked.error.message, /requires an OpenCode sign-in/)
+  assert.match(freeBlocked.error.message, /\/connect/)
+  assert.equal(upstreamRequests.length, upstreamBeforeSignIn)
+  assert.equal(socksConnections.length, socksBeforeSignIn)
+  console.log('PASS free model blocked before /connect with no upstream or SOCKS traffic')
 
   // 2. Paid model before /connect: rejected with clear /connect guidance, no upstream request.
+  const upstreamBeforePaidSignIn = upstreamRequests.length
+  const socksBeforePaidSignIn = socksConnections.length
   response = await callBridge({
     model: 'opencode/claude-haiku-4-5',
     max_tokens: 16,
@@ -424,12 +431,15 @@ try {
   })
   assert.equal(response.status, 401)
   const blocked = await response.json()
+  assert.equal(blocked.error.type, 'authentication_error')
+  assert.match(blocked.error.message, /requires an OpenCode sign-in/)
   assert.match(blocked.error.message, /\/connect/)
-  assert.equal(upstreamRequests.length, 1)
-  assert.equal(socksConnections.length, 1)
-  console.log('PASS paid model blocked before /connect')
+  assert.equal(upstreamRequests.length, upstreamBeforePaidSignIn)
+  assert.equal(socksConnections.length, socksBeforePaidSignIn)
+  console.log('PASS paid model blocked before /connect with no upstream or SOCKS traffic')
 
-  // 3. After /connect: paid model goes directly to OpenCode, bypassing the gateway.
+  // 3. After /connect: free model routes through the embedded OpenHop SOCKS5
+  //    gateway (signed in, so request-time gating allows it).
   connect.writeOpenCodeConnectCredential({
     version: 1,
     providerID: 'opencode',
@@ -441,6 +451,25 @@ try {
     connectedAt: Date.now(),
   })
 
+  const upstreamBeforeFreeConnect = upstreamRequests.length
+  const socksBeforeFreeConnect = socksConnections.length
+  response = await callBridge({
+    model: 'opencode/deepseek-v4.1-flash-free',
+    max_tokens: 16,
+    messages: [{ role: 'user', content: 'free after connect' }],
+    stream: false,
+  })
+  assert.equal(response.status, 200)
+  assert.equal(upstreamRequests.length, upstreamBeforeFreeConnect + 1)
+  assert.equal(upstreamRequests[upstreamBeforeFreeConnect].authorization, 'Bearer connected-access-token')
+  assert.equal(socksConnections.length, socksBeforeFreeConnect + 1)
+  assert.equal(socksConnections[socksBeforeFreeConnect].port, upstreamPort)
+  console.log('PASS free model routes through embedded OpenHop SOCKS5 gateway after /connect')
+
+  const upstreamAfterFreeConnect = upstreamRequests.length
+  const socksAfterFreeConnect = socksConnections.length
+
+  // 4. After /connect: paid model goes directly to OpenCode, bypassing the gateway.
   response = await callBridge({
     model: 'opencode/claude-haiku-4-5',
     max_tokens: 16,
@@ -450,10 +479,13 @@ try {
   assert.equal(response.status, 200)
   const paidMessage = await response.json()
   assert.equal(paidMessage.content[0].text, 'paid ok')
-  assert.equal(upstreamRequests.length, 2)
-  assert.equal(upstreamRequests[1].url, '/inference/anthropic/v1/messages')
-  assert.equal(upstreamRequests[1].authorization, undefined)
-  assert.equal(socksConnections.length, 1)
+  assert.equal(upstreamRequests.length, upstreamAfterFreeConnect + 1)
+  assert.equal(
+    upstreamRequests[upstreamAfterFreeConnect].url,
+    '/inference/anthropic/v1/messages',
+  )
+  assert.equal(upstreamRequests[upstreamAfterFreeConnect].authorization, undefined)
+  assert.equal(socksConnections.length, socksAfterFreeConnect)
   console.log('PASS paid Anthropic route stays direct after /connect')
 
   const paidChatModel = Object.values(catalog.getOpenCodeModels()).find(
@@ -467,25 +499,27 @@ try {
     stream: false,
   })
   assert.equal(response.status, 200)
-  assert.equal(upstreamRequests.length, 3)
-  assert.equal(upstreamRequests[2].authorization, 'Bearer connected-access-token')
-  assert.equal(socksConnections.length, 1)
+  assert.equal(upstreamRequests.length, upstreamAfterFreeConnect + 2)
+  assert.equal(upstreamRequests[upstreamAfterFreeConnect + 1].authorization, 'Bearer connected-access-token')
+  assert.equal(socksConnections.length, socksAfterFreeConnect)
   console.log('PASS paid chat-completions route stays direct after /connect')
 
-  // 4. Free model still uses the gateway after /connect.
+  // 5. Free model keeps using the gateway after /connect.
+  const upstreamBeforeSecondFree = upstreamRequests.length
+  const socksBeforeSecondFree = socksConnections.length
   response = await callBridge({
     model: 'opencode/deepseek-v4.1-flash-free',
     max_tokens: 16,
-    messages: [{ role: 'user', content: 'free after connect' }],
+    messages: [{ role: 'user', content: 'free after connect again' }],
     stream: false,
   })
   assert.equal(response.status, 200)
-  assert.equal(upstreamRequests.length, 4)
-  assert.equal(socksConnections.length, 2)
-  assert.equal(socksConnections[1].port, upstreamPort)
+  assert.equal(upstreamRequests.length, upstreamBeforeSecondFree + 1)
+  assert.equal(socksConnections.length, socksBeforeSecondFree + 1)
+  assert.equal(socksConnections[socksBeforeSecondFree].port, upstreamPort)
   console.log('PASS free model keeps using OpenHop gateway after /connect')
 
-  // 5. Gateway CONNECT tunnel works for HTTPS-style proxy requests.
+  // 6. Gateway CONNECT tunnel works for HTTPS-style proxy requests.
   const gatewayUrl = await egress.getOpenHopGatewayUrl()
   const gatewayPort = Number(new URL(gatewayUrl).port)
   const gatewayToken = egress.getOpenHopGatewayToken()
@@ -522,7 +556,7 @@ try {
   assert.equal(egress.getOpenHopStatus().warpAvailable, true)
   console.log('PASS OpenHop gateway status reports configured egress')
 
-  // 6. Free usage limit 429 rotates the WARP /64 and retries the same request.
+  // 7. Free usage limit 429 rotates the WARP /64 and retries the same request.
   process.env.VAPECODE_OPENHOP_ROTATION = 'warp'
   const socksBeforeLimit = socksConnections.length
   response = await callBridge({
@@ -543,7 +577,7 @@ try {
   assert.match(warpLog, /connect/)
   console.log('PASS free limit 429 rotates WARP IP and retries the request')
 
-  // 7. In Tor rotation mode the 429 triggers SIGNAL NEWNYM and retries through
+  // 8. In Tor rotation mode the 429 triggers SIGNAL NEWNYM and retries through
   // Tor's default SOCKS endpoint when no explicit SOCKS address is configured.
   process.env.VAPECODE_OPENHOP_ROTATION = 'tor'
   process.env.VAPECODE_OPENHOP_TOR_CONTROL = `127.0.0.1:${torControlPort}`
@@ -591,7 +625,7 @@ try {
     }
   }
 
-  // 8. Shared host/port parser handles bracketed and bare IPv6 literals.
+  // 9. Shared host/port parser handles bracketed and bare IPv6 literals.
   const torModule = await import('../src/services/openhop/tor.ts')
   const parseHostPort = (torModule as any).parseHostPort as
     | ((value: string, fallbackPort: number) => { host: string; port: number })
@@ -605,7 +639,7 @@ try {
   assert.deepEqual(parseHostPort!('example.com', 80), { host: 'example.com', port: 80 })
   console.log('PASS host/port parser supports bracketed and bare IPv6 literals')
 
-  // 9. Gateway HTTP requests targeting an IPv6 literal use SOCKS5 ATYP 0x04.
+  // 10. Gateway HTTP requests targeting an IPv6 literal use SOCKS5 ATYP 0x04.
   try {
     const server = createHttpServer((_req, res) => {
       res.writeHead(200, { 'content-type': 'text/plain' })
@@ -655,7 +689,7 @@ try {
     }
   }
 
-  // 10. Active egress endpoint follows rotation mode, honoring explicit SOCKS overrides.
+  // 11. Active egress endpoint follows rotation mode, honoring explicit SOCKS overrides.
   const resolveEgressProxyAddress = (egress as any).resolveEgressProxyAddress as
     | (() => string)
     | undefined
@@ -696,7 +730,7 @@ try {
   }
   console.log('PASS egress proxy endpoint follows rotation mode and explicit SOCKS override')
 
-  // 11. Replayable string bodies are retried after free-limit rotation.
+  // 12. Replayable string bodies are retried after free-limit rotation.
   process.env.VAPECODE_OPENHOP_ROTATION = 'warp'
   process.env.VAPECODE_OPENHOP_TOR_WAIT_MS = '0'
   const directUrl = `http://127.0.0.1:${upstreamPort}/openai/v1/chat/completions`
@@ -711,7 +745,7 @@ try {
   assert.equal(upstreamRequests.length, directUpstreamBefore + 2)
   console.log('PASS openHopFetch retries replayable string body after rotation')
 
-  // 12. Non-replayable stream and Request bodies are rejected instead of retried consumed.
+  // 13. Non-replayable stream and Request bodies are rejected instead of retried consumed.
   const streamBody = new ReadableStream<Uint8Array>({
     start(controller) {
       controller.enqueue(
@@ -740,7 +774,7 @@ try {
   )
   console.log('PASS openHopFetch rejects non-replayable bodies before retry')
 
-  // 13. Aborting during a slow rotation rejects promptly instead of waiting it out.
+  // 14. Aborting during a slow rotation rejects promptly instead of waiting it out.
   process.env.VAPECODE_OPENHOP_ROTATION = 'tor'
   process.env.VAPECODE_OPENHOP_TOR_WAIT_MS = '1200'
   const torControlBeforeAbort = torControlCommands.length
@@ -778,7 +812,7 @@ try {
   process.env.VAPECODE_OPENHOP_TOR_WAIT_MS = '0'
   console.log('PASS aborting during free-limit rotation rejects promptly')
 
-  // 14. CONNECT forwards buffered head bytes through the tunnel after the 200 response.
+  // 15. CONNECT forwards buffered head bytes through the tunnel after the 200 response.
   const connectGatewayUrl = await egress.getOpenHopGatewayUrl()
   const connectGatewayPort = Number(new URL(connectGatewayUrl).port)
   const headTunnelRaw = await new Promise<string>((resolve, reject) => {
@@ -807,7 +841,7 @@ try {
   assert.match(headTunnelRaw, /"ok":true/)
   console.log('PASS gateway CONNECT forwards buffered head bytes after 200 response')
 
-  // 15. A client disconnect during a pending CONNECT aborts the upstream proxy connect.
+  // 16. A client disconnect during a pending CONNECT aborts the upstream proxy connect.
   socksReplyDelayMs = 800
   const socksRecordsBefore = socksHandshakeRecords.length
   try {
@@ -928,7 +962,7 @@ try {
   }
   console.log('PASS multi-egress proxy list parsing')
 
-  // 16. WARP command timeout kills the whole process tree and resolves with bounded wait.
+  // 17. WARP command timeout kills the whole process tree and resolves with bounded wait.
   const warpModule = await import('../src/services/openhop/warp.ts')
   const runCommand = (warpModule as any).runCommand as
     | ((

@@ -151,7 +151,7 @@ function OpenHopStatsView(): React.ReactNode {
             <Box flexDirection="row" justifyContent="space-between">
               <Text dimColor>Upstream</Text>
               <Text color={stats.enabled ? 'success' : 'error'}>
-                {stats.enabled ? 'Free models via OpenHop' : 'OpenHop disabled'}
+                {stats.enabled ? 'Free models via OpenHop gateway' : 'OpenHop disabled'}
               </Text>
             </Box>
             <Box flexDirection="row" justifyContent="space-between">
@@ -225,7 +225,7 @@ function OpenHopStatsView(): React.ReactNode {
       <Box flexDirection="column" marginTop={1}>
         <Text bold>Recent activity</Text>
         {events.length === 0 ? (
-          <Text dimColor>No events yet. Free-model requests will appear here.</Text>
+          <Text dimColor>No events yet. Signed-in requests will appear here.</Text>
         ) : (
           events.map((event, index) => (
             <Box key={`${event.at}-${index}`} flexDirection="row" gap={1}>

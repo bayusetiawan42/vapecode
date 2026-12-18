@@ -4,6 +4,7 @@ import {
   resolveOpenCodeModel,
   type ResolvedOpenCodeModel,
 } from '../config.js'
+import { getCachedOpenCodePlanStatusSync } from '../plan.js'
 import { OpenCodeAuthError, resolveOpenCodeCredential } from '../auth.js'
 import { OPENCODE_USER_AGENT } from '../constants.js'
 import {
@@ -61,16 +62,28 @@ export async function handleMessagesRequest(
   const incomingHeaders = init?.headers
   const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined)
 
-  if (
-    !resolved.free &&
-    !hasOpenCodeResolvedCredentialAccess(credentialSource)
-  ) {
+  if (resolved.providerID === 'opencode') {
+    if (!hasOpenCodeResolvedCredentialAccess(credentialSource)) {
+      return anthropicErrorResponse(
+        401,
+        `Model ${resolved.displayModel} requires an OpenCode sign-in. Run /connect to sign in to OpenCode.`,
+        'authentication_error',
+      )
+    }
+    if (!resolved.free && getCachedOpenCodePlanStatusSync() === 'free') {
+      return anthropicErrorResponse(
+        403,
+        `Model ${resolved.displayModel} requires an OpenCode paid plan. Run /connect to sign in or upgrade your OpenCode plan.`,
+        'permission_error',
+      )
+    }
+  } else if (!resolved.free && !hasOpenCodeResolvedCredentialAccess(credentialSource)) {
     const envHint = getProviderEnvCandidates(resolved.providerID, resolved.provider)[0]
-    const message =
-      resolved.providerID === 'opencode'
-        ? `Model ${resolved.displayModel} is paid. Run /connect to sign in to OpenCode.`
-        : `Model ${resolved.displayModel} is paid. Set ${envHint} or configure credentials for provider "${resolved.providerID}".`
-    return anthropicErrorResponse(401, message, 'authentication_error')
+    return anthropicErrorResponse(
+      401,
+      `Model ${resolved.displayModel} is paid. Set ${envHint} or configure credentials for provider "${resolved.providerID}".`,
+      'authentication_error',
+    )
   }
 
   if (resolved.api === 'unsupported') {

@@ -21,6 +21,7 @@ import {
   OPENCODE_USER_AGENT,
 } from './constants.js'
 import { OpenCodeAuthError } from './errors.js'
+import { clearOpenCodePlanCache } from './plan.js'
 
 export type OpenCodeConnectTarget = 'console' | 'zen' | 'go'
 
@@ -157,9 +158,11 @@ export function writeOpenCodeConnectCredential(
       // Best-effort cleanup of the temporary secret file.
     }
     pendingConnectCredentials.set(path, credential)
+    clearOpenCodePlanCache()
     throw error
   }
   pendingConnectCredentials.delete(path)
+  clearOpenCodePlanCache()
 }
 
 function openTempFileSync(path: string): number {
@@ -182,6 +185,7 @@ function closeFdSync(fd: number): void {
 
 export function clearOpenCodeConnectCredential(): void {
   pendingConnectCredentials.delete(connectFilePath())
+  clearOpenCodePlanCache()
   try {
     rmSync(connectFilePath(), { force: true })
   } catch {
@@ -350,6 +354,7 @@ export async function clearDeadOpenCodeCredentials(
   } catch {
     // Best-effort for dead legacy entries.
   }
+  clearOpenCodePlanCache()
 }
 
 export async function clearAllOpenCodeStoredCredentials(): Promise<CredentialCleanupResult> {
@@ -367,6 +372,7 @@ export async function clearAllOpenCodeStoredCredentials(): Promise<CredentialCle
   }
   const database = await removeDbCredentialRows('opencode')
   const legacy = removeLegacyCredentialEntry('opencode')
+  clearOpenCodePlanCache()
   return { connectFile: fileResult, database, legacyAuthJson: legacy }
 }
 
@@ -818,6 +824,7 @@ function persistRefreshedCredential(next: OpenCodeConnectCredential): void {
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       writeOpenCodeConnectCredential(next)
+      clearOpenCodePlanCache()
       return
     } catch (error) {
       lastError = error
@@ -983,6 +990,7 @@ export async function revokeOpenCodeConnectCredential(): Promise<void> {
     }
   }
   clearOpenCodeConnectCredential()
+  clearOpenCodePlanCache()
 }
 
 export function openBrowser(url: string): void {

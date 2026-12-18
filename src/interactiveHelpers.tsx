@@ -106,6 +106,11 @@ export async function showSetupScreens(root: Root, permissionMode: PermissionMod
     return false;
   }
   const config = getGlobalConfig();
+  const {
+    isOpenCodeAuthBypassed,
+    needsOpenCodeSignIn
+  } = await import('./services/provider/plan.js');
+  const signInRequiredMessage = 'OpenCode sign-in is required. Run /connect to sign in, then start Vapecode again.';
   let onboardingShown = false;
   if (!config.theme || !config.hasCompletedOnboarding // always show onboarding at least once
   ) {
@@ -113,12 +118,32 @@ export async function showSetupScreens(root: Root, permissionMode: PermissionMod
     const {
       Onboarding
     } = await import('./components/Onboarding.js');
-    await showSetupDialog(root, done => <Onboarding onDone={() => {
-      completeOnboarding();
-      void done();
+    const cancelled = await showSetupDialog<boolean>(root, done => <Onboarding onDone={wasCancelled => {
+      if (!wasCancelled) {
+        completeOnboarding();
+      }
+      void done(Boolean(wasCancelled));
     }} />, {
       onChangeAppState
     });
+    if (cancelled) {
+      await exitWithError(root, signInRequiredMessage);
+    }
+  }
+
+  // Interactive sessions require a valid OpenCode credential, even for users
+  // who already finished onboarding. Headless (-p) and bridge paths never
+  // reach showSetupScreens, so they keep their own request-time guidance.
+  if (!isOpenCodeAuthBypassed() && (await needsOpenCodeSignIn())) {
+    const {
+      OpenCodeSignIn
+    } = await import('./components/OpenCodeSignIn.js');
+    const result = await showSetupDialog<{ ok: boolean }>(root, done => <OpenCodeSignIn onDone={done} />, {
+      onChangeAppState
+    });
+    if (!result.ok) {
+      await exitWithError(root, signInRequiredMessage);
+    }
   }
 
   // Always show the trust dialog in interactive sessions, regardless of permission mode.
