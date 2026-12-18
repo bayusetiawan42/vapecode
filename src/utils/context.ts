@@ -4,6 +4,10 @@ import { getGlobalConfig } from './config.js'
 import { isEnvTruthy } from './envUtils.js'
 import { getCanonicalName } from './model/model.js'
 import { getModelCapability } from './model/modelCapabilities.js'
+import {
+  getOpenCodeCatalogModel,
+  getProviderCatalogModel,
+} from '../services/provider/catalogSync.js'
 
 // Model context window size (200k tokens for all models right now)
 export const MODEL_CONTEXT_WINDOW_DEFAULT = 200_000
@@ -48,6 +52,22 @@ export function modelSupports1M(model: string): boolean {
   return canonical.includes('claude-sonnet-4') || canonical.includes('opus-4-6')
 }
 
+function getCatalogContextWindow(model: string): number | undefined {
+  const bare = model.replace(/\[1m\]$/i, '').trim()
+  if (!bare) return undefined
+  const slash = bare.indexOf('/')
+  if (slash > 0) {
+    const providerID = bare.slice(0, slash)
+    const modelID = bare.slice(slash + 1)
+    const entry =
+      getProviderCatalogModel(providerID, modelID) ??
+      getOpenCodeCatalogModel(modelID)
+    return entry?.context ?? entry?.input
+  }
+  const entry = getOpenCodeCatalogModel(bare)
+  return entry?.context ?? entry?.input
+}
+
 export function getContextWindowForModel(
   model: string,
   betas?: string[],
@@ -80,6 +100,17 @@ export function getContextWindowForModel(
       return MODEL_CONTEXT_WINDOW_DEFAULT
     }
     return cap.max_input_tokens
+  }
+
+  const catalogContextWindow = getCatalogContextWindow(model)
+  if (catalogContextWindow && catalogContextWindow >= 100_000) {
+    if (
+      catalogContextWindow > MODEL_CONTEXT_WINDOW_DEFAULT &&
+      is1mContextDisabled()
+    ) {
+      return MODEL_CONTEXT_WINDOW_DEFAULT
+    }
+    return catalogContextWindow
   }
 
   if (betas?.includes(CONTEXT_1M_BETA_HEADER) && modelSupports1M(model)) {
