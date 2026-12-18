@@ -1,5 +1,4 @@
-import { randomBytes, randomUUID } from 'node:crypto'
-import type { OpenCodeProviderConfig } from './config.js'
+import { randomUUID } from 'node:crypto'
 import {
   getProviderEnvCandidates,
   hasOpenCodeResolvedCredentialAccess,
@@ -7,9 +6,28 @@ import {
   type ResolvedOpenCodeModel,
 } from './config.js'
 import { OpenCodeAuthError, resolveOpenCodeCredential } from './auth.js'
-import { getEgressRotationEpoch, openHopFetch, type OpenHopFetchInit } from '../openhop/egress.js'
-import { getSessionId } from '../../bootstrap/state.js'
 import { OPENCODE_USER_AGENT } from './constants.js'
+import {
+  buildProtocolHeaders,
+  getHeader,
+  mergeCustomHeaders,
+  setAuthHeader,
+  setOpenCodeSessionHeaders,
+} from './route/headers.js'
+import {
+  anthropicErrorResponse,
+  anthropicMessageResponse,
+  readNonStreamResponse,
+  translateUpstreamError,
+} from './route/errors.js'
+import {
+  openHopFetchFor,
+  postProtocolRequest,
+  ProtocolRequestError,
+  readRequestBody,
+  readSSEPayloads,
+} from './route/transport.js'
+import { makeAnthropicUsage } from './route/usage.js'
 
 type Json = Record<string, any>
 type ToolInputMaps = Map<string, Map<string, string>>
@@ -19,66 +37,6 @@ type ToolCompat = {
   nameMap: Map<string, string>
   // Wire function name -> (wire argument key -> original argument key).
   inputMap: ToolInputMaps
-}
-
-const OPENCODE_ID_CHARS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'
-let lastOpenCodeTimestamp = 0
-let openCodeIdCounter = 0
-let cachedOpenCodeSession: { source: string; epoch: number; id: string } | undefined
-
-function createOpenCodeSessionId(): string {
-  const timestamp = Date.now()
-  if (timestamp !== lastOpenCodeTimestamp) {
-    lastOpenCodeTimestamp = timestamp
-    openCodeIdCounter = 0
-  }
-  openCodeIdCounter += 1
-  const current = BigInt(timestamp) * 0x1000n + BigInt(openCodeIdCounter)
-  // OpenCode creates session IDs with descending identifiers; the free-model
-  // gateway rejects ascending-shaped IDs with the free-limit response.
-  const value = ~current
-  const time = Array.from({ length: 6 }, (_, index) =>
-    Number((value >> BigInt(40 - 8 * index)) & 0xffn)
-      .toString(16)
-      .padStart(2, '0'),
-  ).join('')
-  const random = Array.from(randomBytes(14), (byte) => OPENCODE_ID_CHARS[byte % 62]).join('')
-  return `ses_${time}${random}`
-}
-
-function openCodeSessionId(): string {
-  const override = process.env.VAPECODE_OPENCODE_SESSION_ID?.trim()
-  if (override) return override
-  const source = getSessionId()
-  const epoch = getEgressRotationEpoch()
-  if (
-    cachedOpenCodeSession?.source !== source ||
-    cachedOpenCodeSession.epoch !== epoch
-  ) {
-    cachedOpenCodeSession = { source, epoch, id: createOpenCodeSessionId() }
-  }
-  return cachedOpenCodeSession.id
-}
-
-function openHopFetchFor(
-  resolved: ResolvedOpenCodeModel,
-  url: string,
-  init: OpenHopFetchInit,
-): Promise<Response> {
-  if (!resolved.free || !resolved.freeEligible) return fetch(url, init)
-  return openHopFetch(url, {
-    ...init,
-    refreshHeaders: headers => setOpenCodeSessionHeaders(headers),
-  })
-}
-
-function setOpenCodeSessionHeaders(headers: Headers): void {
-  const session = openCodeSessionId()
-  headers.set('x-opencode-session-id', session)
-  headers.set('x-session-affinity', session)
-  headers.set('X-Session-Id', session)
-  headers.set('x-opencode-session', session)
-  headers.set('x-opencode-client', 'cli')
 }
 
 function createMessageId(): string {
@@ -603,45 +561,6 @@ function mapAnthropicToolChoiceName(choice: unknown, toolCompat: ToolCompat): st
   return wireNameForOriginal(name, toolCompat)
 }
 
-function setAuthHeader(headers: Headers, resolved: ResolvedOpenCodeModel, token: string | undefined): void {
-  if (!token) return
-  if (resolved.authStyle === 'x-api-key') headers.set('x-api-key', token)
-  else if (resolved.authStyle === 'x-goog-api-key') headers.set('x-goog-api-key', token)
-  else headers.set('authorization', `Bearer ${token}`)
-}
-
-function buildProtocolHeaders(
-  incomingHeaders: HeadersInit | undefined,
-  resolved: ResolvedOpenCodeModel,
-  token: string | undefined,
-): Headers {
-  const headers = new Headers()
-  headers.set('content-type', 'application/json')
-  setAuthHeader(headers, resolved, token)
-  headers.set('user-agent', OPENCODE_USER_AGENT)
-  setOpenCodeSessionHeaders(headers)
-  mergeCustomHeaders(headers, resolved.provider)
-  return headers
-}
-
-function makeAnthropicUsage(input?: {
-  input?: number
-  output?: number
-  cacheRead?: number
-  cacheWrite?: number
-}): Json {
-  return {
-    input_tokens: input?.input ?? 0,
-    output_tokens: input?.output ?? 0,
-    cache_creation_input_tokens: input?.cacheWrite ?? 0,
-    cache_read_input_tokens: input?.cacheRead ?? 0,
-    cache_creation: {
-      ephemeral_1h_input_tokens: 0,
-      ephemeral_5m_input_tokens: 0,
-    },
-  }
-}
-
 interface ProtocolSink {
   text(text: string): void
   thinking(text: string): void
@@ -1031,53 +950,6 @@ function createCollectorSink(
       rejectFn?.(new Error(message))
     },
   }
-}
-
-async function readSSEPayloads(
-  upstream: Response,
-  onPayload: (payload: string) => void,
-): Promise<void> {
-  const reader = upstream.body?.getReader()
-  if (!reader) return
-  const decoder = new TextDecoder()
-  let buffer = ''
-  try {
-    while (true) {
-      const { done, value } = await reader.read()
-      if (done) break
-      buffer += decoder.decode(value, { stream: true })
-      let newline = buffer.indexOf('\n')
-      while (newline !== -1) {
-        const line = buffer.slice(0, newline).replace(/\r$/, '')
-        buffer = buffer.slice(newline + 1)
-        if (line.startsWith('data:')) {
-          const data = line.slice(5).trimStart().trim()
-          if (data) onPayload(data)
-        }
-        newline = buffer.indexOf('\n')
-      }
-    }
-    if (buffer.length > 0) {
-      const line = buffer.replace(/\r$/, '')
-      if (line.startsWith('data:')) {
-        const data = line.slice(5).trimStart().trim()
-        if (data) onPayload(data)
-      }
-    }
-  } finally {
-    try {
-      reader.releaseLock()
-    } catch {
-      // ignore
-    }
-  }
-}
-
-function anthropicMessageResponse(message: Json): Response {
-  return new Response(JSON.stringify(message), {
-    status: 200,
-    headers: { 'content-type': 'application/json' },
-  })
 }
 
 function protocolSSEResponse(
@@ -3036,117 +2908,6 @@ function streamOpenAIToAnthropicSSE(
   })
 }
 
-function mapErrorType(status: number, upstreamType?: unknown): string {
-  const normalized = typeof upstreamType === 'string' ? upstreamType.toLowerCase() : ''
-  if (normalized.includes('rate') || normalized.includes('usage')) return 'rate_limit_error'
-  if (normalized.includes('overload')) return 'overloaded_error'
-  if (normalized.includes('auth')) return 'authentication_error'
-  if (status === 401) return 'authentication_error'
-  if (status === 403) return 'permission_error'
-  if (status === 404) return 'not_found_error'
-  if (status === 413) return 'request_too_large'
-  if (status === 429) return 'rate_limit_error'
-  if (status >= 500) return 'api_error'
-  if (status === 400) return 'invalid_request_error'
-  return 'api_error'
-}
-
-function anthropicErrorResponse(
-  status: number,
-  message: string,
-  type?: string,
-  extraHeaders?: HeadersInit,
-): Response {
-  const headers = new Headers(extraHeaders)
-  headers.set('content-type', 'application/json')
-  return new Response(
-    JSON.stringify({
-      type: 'error',
-      error: {
-        type: type ?? mapErrorType(status),
-        message,
-      },
-    }),
-    {
-      status,
-      headers,
-    },
-  )
-}
-
-function isUpstreamModelNotFound(status: number, parsed: any, error: any, message: string): boolean {
-  if (status !== 400 && status !== 404) return false
-  const code = typeof error?.code === 'string' ? error.code.toLowerCase() : ''
-  if (code === 'model_not_found') return true
-  const haystack = `${typeof message === 'string' ? message : ''} ${
-    typeof parsed?.message === 'string' ? parsed.message : ''
-  }`.toLowerCase()
-  return /model_not_found|model not found|does not exist|unknown model|invalid model/.test(
-    haystack,
-  )
-}
-
-async function translateUpstreamError(response: Response): Promise<Response> {
-  const text = await response.text().catch(() => '')
-  let parsed: any
-  try {
-    parsed = JSON.parse(text)
-  } catch {
-    parsed = undefined
-  }
-  const error = parsed?.error ?? parsed
-  let message =
-    (typeof error?.message === 'string' && error.message) ||
-    (typeof parsed?.message === 'string' && parsed.message) ||
-    (text && text.trim().slice(0, 2000)) ||
-    `Upstream request failed with HTTP ${response.status}`
-  if (isUpstreamModelNotFound(response.status, parsed, error, message)) {
-    message += ' Run `vapecode models refresh` if this model was recently removed or renamed.'
-  }
-  const type = mapErrorType(response.status, error?.type)
-  const preserved = new Headers()
-  for (const name of ['x-should-retry', 'retry-after']) {
-    const value = response.headers.get(name)
-    if (value) preserved.set(name, value)
-  }
-  return anthropicErrorResponse(response.status, message, type, preserved)
-}
-
-function getHeader(headers: HeadersInit | undefined, name: string): string | undefined {
-  if (!headers) return undefined
-  try {
-    return new Headers(headers).get(name) ?? undefined
-  } catch {
-    return undefined
-  }
-}
-
-async function readRequestBody(input: RequestInfo | URL, init?: RequestInit): Promise<Json> {
-  const body = init?.body
-  if (typeof body === 'string') return JSON.parse(body || '{}')
-  if (body instanceof Uint8Array || body instanceof ArrayBuffer) {
-    return JSON.parse(Buffer.from(body as any).toString('utf8') || '{}')
-  }
-  if (body && typeof (body as any).getReader === 'function') {
-    const reader = (body as ReadableStream<Uint8Array>).getReader()
-    const chunks: Uint8Array[] = []
-    while (true) {
-      const { done, value } = await reader.read()
-      if (done) break
-      if (value) chunks.push(value)
-    }
-    return JSON.parse(Buffer.concat(chunks.map((c) => Buffer.from(c))).toString('utf8') || '{}')
-  }
-  if (typeof Request !== 'undefined' && input instanceof Request) {
-    const text = await input.clone().text()
-    return JSON.parse(text || '{}')
-  }
-  if (input instanceof URL) {
-    return {}
-  }
-  return {}
-}
-
 async function resolveResolvedAndToken(
   requestedModel: string,
 ): Promise<{
@@ -3161,19 +2922,6 @@ async function resolveResolvedAndToken(
     baseURL: resolved.baseURL,
   })
   return { resolved, token: credential.token, credentialSource: credential.source }
-}
-
-function mergeCustomHeaders(
-  headers: Headers,
-  provider: OpenCodeProviderConfig | undefined,
-): void {
-  const custom = {
-    ...(provider?.headers ?? {}),
-    ...(((provider?.settings as any)?.headers ?? {}) as Record<string, string>),
-  }
-  for (const [name, value] of Object.entries(custom)) {
-    if (typeof value === 'string') headers.set(name, value)
-  }
 }
 
 async function handleMessagesRequest(
@@ -3271,53 +3019,6 @@ async function handleMessagesRequest(
   }
 
   return handleOpenAIChatRequest(body, resolved, token, signal)
-}
-
-async function postProtocolRequest(
-  resolved: ResolvedOpenCodeModel,
-  token: string | undefined,
-  payload: Json,
-  signal: AbortSignal | undefined,
-): Promise<Response> {
-  const headers = buildProtocolHeaders(undefined, resolved, token)
-  try {
-    return await openHopFetchFor(resolved, resolved.baseURL, {
-      method: 'POST',
-      headers,
-      body: JSON.stringify(payload),
-      signal,
-    })
-  } catch (error: any) {
-    throw new ProtocolRequestError(502, `OpenCode request failed: ${error?.message ?? String(error)}`)
-  }
-}
-
-class ProtocolRequestError extends Error {
-  status: number
-  constructor(status: number, message: string) {
-    super(message)
-    this.status = status
-  }
-  toResponse(): Response {
-    return anthropicErrorResponse(this.status, this.message, 'api_error')
-  }
-}
-
-async function readNonStreamResponse<T>(
-  upstream: Response,
-  parse: (json: Json) => Json,
-): Promise<Response> {
-  if (!upstream.ok) return translateUpstreamError(upstream)
-  try {
-    const json = await upstream.json()
-    return anthropicMessageResponse(parse(json))
-  } catch (error: any) {
-    return anthropicErrorResponse(
-      502,
-      `Invalid response from OpenCode: ${error?.message ?? String(error)}`,
-      'api_error',
-    )
-  }
 }
 
 async function handleResponsesRequest(

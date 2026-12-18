@@ -1,0 +1,114 @@
+import type { ResolvedOpenCodeModel } from '../config.js'
+import { openHopFetch, type OpenHopFetchInit } from '../../openhop/egress.js'
+import { buildProtocolHeaders, setOpenCodeSessionHeaders } from './headers.js'
+import { anthropicErrorResponse } from './errors.js'
+
+type Json = Record<string, any>
+
+export function openHopFetchFor(
+  resolved: ResolvedOpenCodeModel,
+  url: string,
+  init: OpenHopFetchInit,
+): Promise<Response> {
+  if (!resolved.free || !resolved.freeEligible) return fetch(url, init)
+  return openHopFetch(url, {
+    ...init,
+    refreshHeaders: headers => setOpenCodeSessionHeaders(headers),
+  })
+}
+
+export async function postProtocolRequest(
+  resolved: ResolvedOpenCodeModel,
+  token: string | undefined,
+  payload: Json,
+  signal: AbortSignal | undefined,
+): Promise<Response> {
+  const headers = buildProtocolHeaders(undefined, resolved, token)
+  try {
+    return await openHopFetchFor(resolved, resolved.baseURL, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+      signal,
+    })
+  } catch (error: any) {
+    throw new ProtocolRequestError(502, `OpenCode request failed: ${error?.message ?? String(error)}`)
+  }
+}
+
+export class ProtocolRequestError extends Error {
+  status: number
+  constructor(status: number, message: string) {
+    super(message)
+    this.status = status
+  }
+  toResponse(): Response {
+    return anthropicErrorResponse(this.status, this.message, 'api_error')
+  }
+}
+
+export async function readSSEPayloads(
+  upstream: Response,
+  onPayload: (payload: string) => void,
+): Promise<void> {
+  const reader = upstream.body?.getReader()
+  if (!reader) return
+  const decoder = new TextDecoder()
+  let buffer = ''
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      let newline = buffer.indexOf('\n')
+      while (newline !== -1) {
+        const line = buffer.slice(0, newline).replace(/\r$/, '')
+        buffer = buffer.slice(newline + 1)
+        if (line.startsWith('data:')) {
+          const data = line.slice(5).trimStart().trim()
+          if (data) onPayload(data)
+        }
+        newline = buffer.indexOf('\n')
+      }
+    }
+    if (buffer.length > 0) {
+      const line = buffer.replace(/\r$/, '')
+      if (line.startsWith('data:')) {
+        const data = line.slice(5).trimStart().trim()
+        if (data) onPayload(data)
+      }
+    }
+  } finally {
+    try {
+      reader.releaseLock()
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export async function readRequestBody(input: RequestInfo | URL, init?: RequestInit): Promise<Json> {
+  const body = init?.body
+  if (typeof body === 'string') return JSON.parse(body || '{}')
+  if (body instanceof Uint8Array || body instanceof ArrayBuffer) {
+    return JSON.parse(Buffer.from(body as any).toString('utf8') || '{}')
+  }
+  if (body && typeof (body as any).getReader === 'function') {
+    const reader = (body as ReadableStream<Uint8Array>).getReader()
+    const chunks: Uint8Array[] = []
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (value) chunks.push(value)
+    }
+    return JSON.parse(Buffer.concat(chunks.map((c) => Buffer.from(c))).toString('utf8') || '{}')
+  }
+  if (typeof Request !== 'undefined' && input instanceof Request) {
+    const text = await input.clone().text()
+    return JSON.parse(text || '{}')
+  }
+  if (input instanceof URL) {
+    return {}
+  }
+  return {}
+}
