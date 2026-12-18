@@ -141,6 +141,8 @@ interface CatalogCacheMeta {
   etag?: string
   digest?: string
   source?: string
+  /** Per-source ETags/digests so multi-source refreshes revalidate correctly. */
+  sources?: Record<string, { etag?: string; digest?: string }>
 }
 
 interface CatalogCacheFile {
@@ -365,33 +367,71 @@ function repoCatalogProviderID(source: string | undefined, raw: Record<string, a
   return 'opencode'
 }
 
+/**
+ * Pick the API bucket a model belongs to, mirroring OpenCode's `bundled()`
+ * catalog helper: the model's `recommended_api` when the provider serves it,
+ * else the first served API whose bucket contains the model.
+ */
+export function selectModelApi(
+  buckets: Record<string, Record<string, unknown> | undefined>,
+  modelID: string,
+  recommendedApi: string | undefined,
+  servedApis: readonly string[],
+): string | undefined {
+  const matches = (api: string) => {
+    const bucket = buckets[api]
+    return isRecord(bucket) && Object.hasOwn(bucket, modelID)
+  }
+  if (recommendedApi && servedApis.includes(recommendedApi) && matches(recommendedApi)) {
+    return recommendedApi
+  }
+  return servedApis.find(matches)
+}
+
 export function convertRepoCatalog(
   catalog: Record<string, Record<string, any>>,
   providerID: string,
 ): Record<string, any> {
-  const models: Record<string, any> = {}
+  const definition = resolveProviderDefinition(providerID)
+  const servedApis = SUPPORTED_APIS.filter((api) => definition.apis.includes(api))
+  const buckets: Record<string, Record<string, any>> = {}
   for (const api of SUPPORTED_APIS) {
     const bucket = catalog[api]
-    if (!isRecord(bucket)) continue
-    for (const [modelID, entry] of Object.entries(bucket)) {
-      if (!isRecord(entry) || models[modelID]) continue
-      const compatibility = isRecord(entry.compatibility) ? entry.compatibility : undefined
-      models[modelID] = {
-        id: modelID,
-        name: modelID,
-        type: 'chat',
-        modalities: entry.modalities,
-        capabilities: entry.capabilities,
-        limit: entry.limits,
-        cost: entry.cost,
-        recommended_api: api,
-        api: {
-          [api]: compatibility ? { compatibility } : {},
-        },
-      }
+    if (isRecord(bucket)) buckets[api] = bucket
+  }
+  const modelIDs = new Set<string>()
+  for (const bucket of Object.values(buckets)) {
+    for (const modelID of Object.keys(bucket)) modelIDs.add(modelID)
+  }
+  const models: Record<string, any> = {}
+  for (const modelID of modelIDs) {
+    const present: Record<string, Record<string, any>> = {}
+    let recommended: string | undefined
+    for (const api of SUPPORTED_APIS) {
+      const entry = buckets[api]?.[modelID]
+      if (!isRecord(entry)) continue
+      present[api] = entry
+      if (!recommended && typeof entry.recommended_api === 'string') recommended = entry.recommended_api
+    }
+    const api =
+      selectModelApi(present, modelID, recommended, servedApis) ?? Object.keys(present)[0]
+    if (!api) continue
+    const entry = present[api]
+    const compatibility = isRecord(entry.compatibility) ? entry.compatibility : undefined
+    models[modelID] = {
+      id: modelID,
+      name: modelID,
+      type: 'chat',
+      modalities: entry.modalities,
+      capabilities: entry.capabilities,
+      limit: entry.limits,
+      cost: entry.cost,
+      recommended_api: api,
+      api: {
+        [api]: compatibility ? { compatibility } : {},
+      },
     }
   }
-  const definition = resolveProviderDefinition(providerID)
   return {
     id: providerID,
     name: definition.name,
@@ -1116,43 +1156,110 @@ export async function refreshCatalog(
   const sources = getSources()
   const merged: Record<string, CatalogProviderInfo> = {}
   let mergedDigest: string | undefined
-  const mergedEtags: Array<string | undefined> = []
+  const sourceMeta: Record<string, { etag?: string; digest?: string }> = {}
+  const unchangedSources: string[] = []
+  const fetchedText = new Map<string, { text: string; etag?: string }>()
+  const previousSources = memoryMeta?.sources ?? {}
+
+  const previousMetaFor = (source: string): { etag?: string; digest?: string } => {
+    const stored = previousSources[source]
+    if (stored) return stored
+    // Legacy single-source cache files only carry a top-level etag.
+    if (memoryMeta && memoryMeta.source === source && memoryMeta.etag) {
+      return { etag: memoryMeta.etag, digest: memoryMeta.digest }
+    }
+    return {}
+  }
+
   for (const source of sources) {
-    const etag =
-      memoryMeta && memoryMeta.digest && memoryMeta.source === source ? memoryMeta.etag : undefined
+    const previous = previousMetaFor(source)
     try {
-      const outcome = await fetchSource(source, force ? undefined : etag, timeoutMs)
-      const now = Date.now()
+      const outcome = await fetchSource(
+        source,
+        force || !memoryCatalog ? undefined : previous.etag,
+        timeoutMs,
+      )
       if (outcome.status === 304 && memoryCatalog) {
-        // Nothing changed upstream: keep what we have and stop.
-        memoryMeta = {
-          ...(memoryMeta ?? { updatedAt: now }),
-          updatedAt: now,
-          etag: outcome.etag ?? memoryMeta?.etag,
-          source,
+        // This source is unchanged; keep its metadata and decide after all
+        // sources have answered whether a rebuild is needed.
+        unchangedSources.push(source)
+        sourceMeta[source] = {
+          etag: outcome.etag ?? previous.etag,
+          digest: previous.digest,
         }
-        memoryCatalog = buildSnapshot(memoryCatalog.providers, memoryMeta)
-        void writeCache(memoryCatalog.providers, memoryMeta).catch(() => {})
-        return {
-          ok: true,
-          source,
-          updatedAt: memoryMeta.updatedAt,
-          providers: Object.keys(memoryCatalog.providers).length,
-          models: countModels(memoryCatalog.providers),
-          fromCache: true,
-        }
+        continue
       }
       if (!outcome.text) throw new Error('Empty response')
-      const raw = decodeCatalogJson(outcome.text, source)
+      fetchedText.set(source, { text: outcome.text, etag: outcome.etag })
+      sourceMeta[source] = {
+        etag: outcome.etag,
+        digest: createHash('sha256').update(outcome.text).digest('hex'),
+      }
+    } catch (error: any) {
+      errors.push(`${source}: ${error?.message ?? String(error)}`)
+    }
+  }
+
+  const sourceSetUnchanged =
+    sources.length > 0 &&
+    unchangedSources.length === sources.length &&
+    Object.keys(previousSources).length === sources.length &&
+    sources.every((source) => source in previousSources)
+
+  if (sourceSetUnchanged && memoryCatalog) {
+    // Every source is unchanged and none were added or removed: reuse cache.
+    const now = Date.now()
+    const meta: CatalogCacheMeta = {
+      ...memoryMeta,
+      version: CACHE_VERSION,
+      updatedAt: now,
+      source: sources[0],
+      ...(sourceMeta[sources[0]]?.etag ? { etag: sourceMeta[sources[0]].etag } : {}),
+      sources: sourceMeta,
+    }
+    memoryMeta = meta
+    memoryCatalog = buildSnapshot(memoryCatalog.providers, meta)
+    void writeCache(memoryCatalog.providers, meta).catch(() => {})
+    return {
+      ok: true,
+      source: meta.source,
+      updatedAt: meta.updatedAt,
+      providers: Object.keys(memoryCatalog.providers).length,
+      models: countModels(memoryCatalog.providers),
+      fromCache: true,
+    }
+  }
+
+  // At least one source changed (or the source list changed). Re-fetch any
+  // source that answered 304 unconditionally so the merged catalog stays
+  // consistent instead of mixing stale and fresh sources.
+  for (const source of unchangedSources) {
+    try {
+      const outcome = await fetchSource(source, undefined, timeoutMs)
+      if (!outcome.text) throw new Error('Empty response')
+      fetchedText.set(source, { text: outcome.text, etag: outcome.etag })
+      sourceMeta[source] = {
+        etag: outcome.etag,
+        digest: createHash('sha256').update(outcome.text).digest('hex'),
+      }
+    } catch (error: any) {
+      errors.push(`${source}: ${error?.message ?? String(error)}`)
+    }
+  }
+
+  for (const source of sources) {
+    const fetched = fetchedText.get(source)
+    if (!fetched) continue
+    try {
+      const raw = decodeCatalogJson(fetched.text, source)
       const providers = normalizeCatalog(raw)
       if (Object.keys(providers).length === 0) throw new Error('Catalog contained no providers')
       // Sources are layered (OpenCode bundles first, then models.dev), so merge
       // instead of stopping at the first success. Later sources fill gaps and
       // override per model, keeping the richer bundled metadata when it exists.
       mergeCatalog(merged, providers)
-      mergedEtags.push(outcome.etag)
       mergedDigest = createHash('sha256')
-        .update(`${mergedDigest ?? ''}:${outcome.text}`)
+        .update(`${mergedDigest ?? ''}:${fetched.text}`)
         .digest('hex')
     } catch (error: any) {
       errors.push(`${source}: ${error?.message ?? String(error)}`)
@@ -1174,7 +1281,8 @@ export async function refreshCatalog(
       updatedAt: Date.now(),
       digest: mergedDigest,
       source: sources[0],
-      ...(mergedEtags[0] ? { etag: mergedEtags[0] } : {}),
+      ...(sourceMeta[sources[0]]?.etag ? { etag: sourceMeta[sources[0]].etag } : {}),
+      sources: sourceMeta,
     }
     memoryMeta = meta
     memoryCatalog = buildSnapshot(available, meta)

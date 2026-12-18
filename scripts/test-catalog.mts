@@ -4,6 +4,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
+  selectModelApi,
   getCatalog,
   getCatalogModel,
   getCatalogProvider,
@@ -260,6 +261,9 @@ let v2Etag = '"etag-v2-1"'
 let v2Requests = 0
 // Live OpenCode gateway model IDs served by the mock `/models` endpoint.
 let liveModelIds = ['dynamic-free', 'dynamic-paid', 'dynamic-only-served', 'deprecated-free']
+let mergeAEtag = '"merge-a-1"'
+let mergeBEtag = '"merge-b-1"'
+let mergeBLateModel = false
 
 const server = createServer((req: IncomingMessage, res: ServerResponse) => {
   requests.push({ url: req.url ?? '', headers: req.headers })
@@ -290,13 +294,41 @@ const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     return
   }
   if (req.url === '/merge-a') {
-    res.writeHead(200, { 'content-type': 'application/json' })
+    if (req.headers['if-none-match'] === mergeAEtag) {
+      res.writeHead(304, { etag: mergeAEtag })
+      res.end()
+      return
+    }
+    res.writeHead(200, { 'content-type': 'application/json', etag: mergeAEtag })
     res.end(JSON.stringify(mergeSourceA))
     return
   }
   if (req.url === '/merge-b') {
-    res.writeHead(200, { 'content-type': 'application/json' })
-    res.end(JSON.stringify(mergeSourceB))
+    if (req.headers['if-none-match'] === mergeBEtag) {
+      res.writeHead(304, { etag: mergeBEtag })
+      res.end()
+      return
+    }
+    const body = mergeBLateModel
+      ? {
+          ...mergeSourceB,
+          opencode: {
+            ...mergeSourceB.opencode,
+            models: {
+              ...mergeSourceB.opencode.models,
+              'merge-late-model': {
+                id: 'merge-late-model',
+                type: 'chat',
+                name: 'Merge Late Model',
+                cost: { text: { input: { price: 0 }, output: { price: 0 } } },
+                api: { 'chat-completions': {} },
+              },
+            },
+          },
+        }
+      : mergeSourceB
+    res.writeHead(200, { 'content-type': 'application/json', etag: mergeBEtag })
+    res.end(JSON.stringify(body))
     return
   }
   res.writeHead(404, { 'content-type': 'application/json' })
@@ -462,6 +494,85 @@ try {
   assert.equal(mergeKept.family, 'merge-family')
   assert.equal(mergeKept.releaseDate, '2026-01-01')
   assert.equal(mergeKept.catalog.status, 'active')
+
+  // 6c-2. selectModelApi mirrors OpenCode's bundled(): prefer recommended_api
+  // when served and present in its bucket, else the first served bucket.
+  const buckets = {
+    responses: { 'm-1': {} },
+    'chat-completions': { 'm-1': {}, 'm-2': {} },
+  }
+  assert.equal(
+    selectModelApi(buckets, 'm-1', 'responses', ['chat-completions', 'responses']),
+    'responses',
+  )
+  assert.equal(
+    selectModelApi(buckets, 'm-1', 'responses', ['chat-completions']),
+    'chat-completions',
+  )
+  assert.equal(
+    selectModelApi(buckets, 'm-2', 'responses', ['chat-completions', 'responses']),
+    'chat-completions',
+  )
+
+  // 6c-3. Multi-source ETag revalidation stores per-source ETags: all-304
+  // refreshes from cache; a changed source forces a fresh merge instead of
+  // mixing stale and fresh data.
+  const multiCacheFile = join(dataDir, 'cache', 'vapecode-models.json')
+  const multiCached = JSON.parse(readFileSync(multiCacheFile, 'utf8'))
+  assert.equal(multiCached.meta.sources[mergeAUrl].etag, mergeAEtag)
+  assert.equal(multiCached.meta.sources[mergeBUrl].etag, mergeBEtag)
+  writeFileSync(
+    multiCacheFile,
+    JSON.stringify({
+      ...multiCached,
+      meta: { ...multiCached.meta, updatedAt: Date.now() - 30 * 60 * 1000 },
+    }),
+  )
+  resetCatalogState()
+  const beforeMulti = requests.length
+  const multiCachedResult = await refreshCatalog()
+  assert.equal(multiCachedResult.ok, true)
+  assert.equal(multiCachedResult.fromCache, true)
+  const multiRequests = requests.slice(beforeMulti)
+  assert.equal(multiRequests.length, 2)
+  assert.equal(multiRequests[0].headers['if-none-match'], mergeAEtag)
+  assert.equal(multiRequests[1].headers['if-none-match'], mergeBEtag)
+
+  // Stale cache again, now with merge-b changed: merge-b's new model lands.
+  const multiStale = JSON.parse(readFileSync(multiCacheFile, 'utf8'))
+  writeFileSync(
+    multiCacheFile,
+    JSON.stringify({
+      ...multiStale,
+      meta: { ...multiStale.meta, updatedAt: Date.now() - 30 * 60 * 1000 },
+    }),
+  )
+  mergeBEtag = '"merge-b-2"'
+  mergeBLateModel = true
+  resetCatalogState()
+  const beforeMixed = requests.length
+  const mixedResult = await refreshCatalog()
+  assert.equal(mixedResult.ok, true)
+  assert.equal(mixedResult.fromCache, undefined)
+  assert.ok(getCatalogModel('opencode', 'merge-late-model'))
+  assert.ok(getCatalogModel('opencode', 'merge-kept'))
+  // merge-a was revalidated (304) and then re-fetched to keep the merge sound.
+  const mixedRequests = requests.slice(beforeMixed)
+  assert(
+    mixedRequests.some(
+      (req) => req.url === '/merge-a' && req.headers['if-none-match'] === mergeAEtag,
+    ),
+  )
+  assert(
+    mixedRequests.some(
+      (req) => req.url === '/merge-a' && req.headers['if-none-match'] === undefined,
+    ),
+  )
+  assert(
+    mixedRequests.some(
+      (req) => req.url === '/merge-b' && req.headers['if-none-match'] === '"merge-b-1"',
+    ),
+  )
 
   // 6d. Local-path refresh applies deprecation filtering without any network.
   const localCatalogPath = join(tempRoot, 'local-catalog.json')
