@@ -53,22 +53,19 @@ export function buildInteractionsRequest(
     }
   }
 
-  let lastAuxStep: any
-  const appendContentStep = (type: 'user_input' | 'model_output', content: any) => {
-    const last = steps[steps.length - 1]
-    if (last?.type === type && last === lastAuxStep) {
-      last.content.push(content)
-    } else {
-      const step = { type, content: [content] }
-      steps.push(step)
-      lastAuxStep = step
-    }
-  }
-
   for (const message of messages) {
     if (!message || typeof message !== 'object') continue
     const role = message.role === 'assistant' ? 'assistant' : 'user'
     const content = message.content
+    const messageStart = steps.length
+    const appendContentStep = (type: 'user_input' | 'model_output', content: any) => {
+      const last = steps[steps.length - 1]
+      if (steps.length > messageStart && last?.type === type) {
+        last.content.push(content)
+      } else {
+        steps.push({ type, content: [content] })
+      }
+    }
 
     if (role === 'user') {
       const blocks = typeof content === 'string' ? [{ type: 'text', text: content }] : Array.isArray(content) ? content : []
@@ -123,14 +120,13 @@ export function buildInteractionsRequest(
             result,
             ...(block.is_error ? { is_error: true } : {}),
           })
-          lastAuxStep = undefined
         }
       }
       continue
     }
 
     const blocks = typeof content === 'string' ? [{ type: 'text', text: content }] : Array.isArray(content) ? content : []
-    let hasSignedToolCall = false
+    let hasSignedStep = false
     for (const block of blocks) {
       if (typeof block === 'string') {
         if (block.length) appendContentStep('model_output', { type: 'text', text: block })
@@ -140,22 +136,26 @@ export function buildInteractionsRequest(
       if (block.type === 'text' && typeof block.text === 'string') {
         if (block.text.length) appendContentStep('model_output', { type: 'text', text: block.text })
       } else if (block.type === 'thinking' && typeof block.thinking === 'string') {
+        const thoughtSignature =
+          typeof block.signature === 'string' && block.signature ? block.signature : undefined
         steps.push({
           type: 'thought',
+          ...(thoughtSignature !== undefined ? { signature: thoughtSignature } : {}),
           summary: block.thinking ? [{ type: 'text', text: block.thinking }] : undefined,
         })
-        lastAuxStep = undefined
+        if (thoughtSignature !== undefined) hasSignedStep = true
       } else if (block.type === 'tool_use') {
         const mapped = mapToolUseForWire(block.name ?? '', normalizeToolInput(block.input), toolCompat)
+        const toolSignature =
+          typeof block.signature === 'string' && block.signature ? block.signature : undefined
         steps.push({
           type: 'function_call',
           id: block.id || createToolId(),
           name: mapped.name,
           arguments: mapped.input ?? {},
-          signature: !hasSignedToolCall ? 'skip_thought_signature_validator' : undefined,
+          signature: toolSignature ?? (!hasSignedStep ? 'skip_thought_signature_validator' : undefined),
         })
-        hasSignedToolCall = true
-        lastAuxStep = undefined
+        if (toolSignature !== undefined) hasSignedStep = true
       }
     }
   }
@@ -194,7 +194,7 @@ export function buildInteractionsRequest(
   }
   const interactionsEffort = requestedEffortFromBody(body)
   if (interactionsEffort) {
-    generationConfig.thinking_level = interactionsEffort
+    generationConfig.thinking_level = interactionsThinkingLevel(interactionsEffort)
     generationConfig.thinking_summaries = 'auto'
   } else if (body.thinking?.type === 'enabled') {
     const budgetEffort = thinkingBudgetEffort(body)
@@ -206,6 +206,7 @@ export function buildInteractionsRequest(
 }
 
 export interface InteractionsParserState {
+  hop: number
   hasToolCalls: boolean
   steps: Map<number, { type: string; id: string; name: string; hasArgs: boolean }>
   hopUsage?: any
@@ -214,6 +215,18 @@ export interface InteractionsParserState {
   continuationToken?: string
   terminal: boolean
   failed: boolean
+  failureMessage?: string
+}
+
+function interactionsThinkingLevel(effort: string): string {
+  if (effort === 'xhigh' || effort === 'max') return 'high'
+  if (effort === 'none') return 'minimal'
+  if (effort === 'minimal' || effort === 'low' || effort === 'medium' || effort === 'high') return effort
+  return 'medium'
+}
+
+function interactionsStepKey(state: InteractionsParserState, index: number): string {
+  return `interactions-${state.hop}-${index}`
 }
 
 export function mapInteractionsUsage(usages: any[]): { input?: number; output?: number; cacheRead?: number } {
@@ -294,7 +307,7 @@ export function processInteractionsPayload(
         }
       } else if (step.type === 'function_call') {
         state.hasToolCalls = true
-        const key = `interactions-${index}`
+        const key = interactionsStepKey(state, index)
         sink.toolStart(key, step.id || createToolId(), step.name ?? '')
         if (step.arguments && typeof step.arguments === 'object' && Object.keys(step.arguments).length > 0) {
           sink.toolArgs(key, JSON.stringify(step.arguments))
@@ -316,7 +329,7 @@ export function processInteractionsPayload(
         if (typeof text === 'string') sink.thinking(text)
       } else if (delta.type === 'arguments_delta' && step.type === 'function_call') {
         if (typeof delta.arguments === 'string') {
-          sink.toolArgs(`interactions-${index}`, delta.arguments)
+          sink.toolArgs(interactionsStepKey(state, index), delta.arguments)
           step.hasArgs = true
         }
       }
@@ -326,7 +339,7 @@ export function processInteractionsPayload(
       const index = typeof event.index === 'number' ? event.index : 0
       const step = state.steps.get(index)
       if (step?.type === 'function_call') {
-        sink.toolDone(`interactions-${index}`)
+        sink.toolDone(interactionsStepKey(state, index))
       }
       break
     }
@@ -340,6 +353,9 @@ export function processInteractionsPayload(
       }
       break
     }
+    case 'interaction.created':
+    case 'unknown':
+      break
     case 'interaction.completed': {
       const interaction = event.interaction ?? {}
       if (interaction.usage && typeof interaction.usage === 'object') {
@@ -358,8 +374,11 @@ export function processInteractionsPayload(
           .filter(Boolean)
         state.failed = true
         sink.fail(messages.length > 0 ? messages.join('\n') : `Google Interactions ${interaction.status}`)
-      } else {
+      } else if (interaction.status === 'completed' || interaction.status === 'requires_action' || interaction.status === 'incomplete') {
         state.terminal = true
+      } else {
+        state.failed = true
+        sink.fail(`Unexpected terminal Interactions status: ${interaction.status}`)
       }
       break
     }
@@ -384,7 +403,11 @@ export async function handleInteractionsRequest(
   token: string | undefined,
   signal: AbortSignal | undefined,
 ): Promise<Response> {
-  const { request, toolCompat } = buildInteractionsRequest(body, resolved)
+  const built = buildInteractionsRequest(body, resolved)
+  const toolCompat = built.toolCompat
+  const extraBody = resolved.provider?.body
+  const request: Json =
+    extraBody && typeof extraBody === 'object' ? { ...built.request, ...extraBody } : built.request
   const requestedModel = typeof body.model === 'string' ? body.model : resolved.displayModel
 
   const fetchHop = async (
@@ -418,14 +441,37 @@ export async function handleInteractionsRequest(
   ): Promise<InteractionsParserState> => {
     const usageList: any[] = []
     let hasToolCalls = false
-    const steps = new Map<number, { type: string; id: string; name: string; hasArgs: boolean }>()
     let status: string | undefined
+    let failureMessage: string | undefined
+    const trackedSink: ProtocolSink = {
+      text: (text) => sink.text(text),
+      thinking: (text) => sink.thinking(text),
+      toolStart: (key, id, wireName) => sink.toolStart(key, id, wireName),
+      toolArgs: (key, delta) => sink.toolArgs(key, delta),
+      toolDone: (key, fullArgs) => sink.toolDone(key, fullArgs),
+      toolCall: (key, id, wireName, argsJson) => sink.toolCall(key, id, wireName, argsJson),
+      finish: (stopReason, usage) => sink.finish(stopReason, usage),
+      fail: (message) => {
+        failureMessage = message
+        sink.fail(message)
+      },
+    }
     let current = await fetchHop(undefined, requestSignal)
     if (!current.ok) {
-      sink.fail(`Upstream request failed with HTTP ${current.status}`)
+      const translated = await translateUpstreamError(current)
+      const text = await translated.text().catch(() => '')
+      let message = `Upstream request failed with HTTP ${current.status}`
+      try {
+        const parsed = JSON.parse(text)
+        if (typeof parsed?.error?.message === 'string' && parsed.error.message) message = parsed.error.message
+      } catch {
+        if (text) message = text
+      }
+      trackedSink.fail(message)
       return {
+        hop: 0,
         hasToolCalls: false,
-        steps,
+        steps: new Map(),
         hopUsageList: usageList,
         status: undefined,
         terminal: false,
@@ -433,21 +479,23 @@ export async function handleInteractionsRequest(
       }
     }
     let state: InteractionsParserState = {
+      hop: 0,
       hasToolCalls: false,
-      steps,
+      steps: new Map(),
       hopUsageList: usageList,
       terminal: false,
       failed: false,
     }
     for (let hop = 0; hop < 16; hop += 1) {
       if (!current.body) {
-        sink.fail('OpenCode returned an empty response body.')
+        trackedSink.fail('OpenCode returned an empty response body.')
         state.failed = true
         return state
       }
       state = {
+        hop,
         hasToolCalls,
-        steps,
+        steps: new Map(),
         hopUsageList: usageList,
         status,
         continuationToken: undefined,
@@ -456,37 +504,54 @@ export async function handleInteractionsRequest(
       }
       await readSSEPayloads(
         current,
-        (payload) => processInteractionsPayload(payload, sink, state),
+        (payload) => processInteractionsPayload(payload, trackedSink, state),
         requestSignal,
       )
-      if (state.failed) return state
+      if (requestSignal?.aborted) {
+        state.failed = true
+        state.failureMessage = failureMessage
+        return state
+      }
+      if (state.failed) {
+        state.failureMessage = failureMessage
+        return state
+      }
       hasToolCalls = state.hasToolCalls
       status = state.status
       if (state.hopUsage) {
         usageList.push(state.hopUsage)
         state.hopUsage = undefined
       }
-      if (state.terminal || state.status !== 'requires_continuation') {
+      if (state.terminal) {
         state.hasToolCalls = hasToolCalls
         state.status = status
         return state
       }
+      if (state.status !== 'requires_continuation') {
+        trackedSink.fail('Google Interactions stream ended before completion.')
+        state.failed = true
+        state.failureMessage = failureMessage
+        return state
+      }
       const tokenValue = state.continuationToken
       if (!tokenValue) {
-        sink.fail('Google Interactions continued without a token.')
+        trackedSink.fail('Google Interactions continued without a token.')
         state.failed = true
+        state.failureMessage = failureMessage
         return state
       }
       const next = await fetchHop(tokenValue, requestSignal)
       if (!next.ok) {
-        sink.fail(`Upstream continuation failed with HTTP ${next.status}`)
+        trackedSink.fail(`Upstream continuation failed with HTTP ${next.status}`)
         state.failed = true
+        state.failureMessage = failureMessage
         return state
       }
       current = next
     }
-    sink.fail('Google Interactions exceeded the continuation limit.')
+    trackedSink.fail('Google Interactions exceeded the continuation limit.')
     state.failed = true
+    state.failureMessage = failureMessage
     return state
   }
 
@@ -495,7 +560,11 @@ export async function handleInteractionsRequest(
       const collector = createCollectorSink(resolved, requestedModel, toolCompat)
       const state = await runInteractions(collector, signal)
       if (state.failed) {
-        return anthropicErrorResponse(502, 'Google Interactions stream failed.', 'api_error')
+        return anthropicErrorResponse(
+          502,
+          state.failureMessage ?? 'Google Interactions stream failed.',
+          'api_error',
+        )
       }
       const message = collector.build(
         interactionsFinish(state),

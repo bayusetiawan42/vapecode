@@ -12,6 +12,7 @@ import {
   parseToolResultContent,
   toolResultMediaDataUrl,
   stringifyToolResultContent,
+  sseEvent,
   requestedEffortFromBody,
   thinkingBudgetEffort,
   protocolSSEResponse,
@@ -144,6 +145,15 @@ export function buildResponsesRequest(
     }
 
     const textParts: string[] = []
+    const flushTextParts = () => {
+      if (textParts.length === 0) return
+      input.push({
+        type: 'message',
+        role: 'assistant',
+        content: textParts.map((text) => ({ type: 'output_text', text })),
+      })
+      textParts.length = 0
+    }
     if (typeof content === 'string') {
       if (content.length) textParts.push(content)
     } else if (Array.isArray(content)) {
@@ -156,6 +166,7 @@ export function buildResponsesRequest(
         if (block.type === 'text' && typeof block.text === 'string') {
           textParts.push(block.text)
         } else if (block.type === 'tool_use') {
+          flushTextParts()
           const mapped = mapToolUseForWire(
             block.name ?? '',
             normalizeToolInput(block.input),
@@ -170,13 +181,7 @@ export function buildResponsesRequest(
         }
       }
     }
-    if (textParts.length > 0) {
-      input.push({
-        type: 'message',
-        role: 'assistant',
-        content: textParts.map((text) => ({ type: 'output_text', text })),
-      })
-    }
+    flushTextParts()
   }
 
   const request: Json = {
@@ -272,6 +277,22 @@ export function convertResponsesJsonToAnthropic(
   requestedModel: string,
   toolCompat: ToolCompat,
 ): Json {
+  if (data && typeof data === 'object' && (data as any).error) {
+    const err = (data as any).error
+    throw new Error(
+      (typeof err?.message === 'string' && err.message) ||
+        (typeof err === 'string' && err) ||
+        'Responses request failed',
+    )
+  }
+  if (data?.status === 'failed') {
+    const err = data?.error
+    throw new Error(
+      (typeof err?.message === 'string' && err.message) ||
+        (typeof err === 'string' && err) ||
+        'Responses request failed',
+    )
+  }
   const collector = createCollectorSink(resolved, requestedModel, toolCompat)
   processResponsesOutput(collector, data?.output ?? [])
   const hasToolCalls = Array.isArray(data?.output)
@@ -294,6 +315,7 @@ export function parseResponsesPayload(
     messageId?: string
     hasToolCalls: boolean
     sawContent: boolean
+    sawReasoning?: boolean
     completed: boolean
     failed: boolean
     stopReason: string
@@ -308,7 +330,10 @@ export function parseResponsesPayload(
   }
   if (!event || typeof event !== 'object') return
   const type = typeof event.type === 'string' ? event.type : ''
-  const itemKey = (event.item_id as string | undefined) ?? (event.item?.id as string | undefined)
+  const itemKey =
+    (event.item_id as string | undefined) ??
+    (event.item?.id as string | undefined) ??
+    (typeof event.output_index === 'number' ? `idx:${event.output_index}` : undefined)
 
   switch (type) {
     case 'response.output_item.added': {
@@ -343,10 +368,22 @@ export function parseResponsesPayload(
       }
       break
     }
-    case 'response.output_text.done':
-    case 'response.refusal.done': {
+    case 'response.output_text.done': {
       if (!state.sawContent && typeof event.text === 'string' && event.text) {
         sink.text(event.text)
+        state.sawContent = true
+      }
+      break
+    }
+    case 'response.refusal.done': {
+      const refusal =
+        typeof event.refusal === 'string' && event.refusal
+          ? event.refusal
+          : typeof event.text === 'string' && event.text
+            ? event.text
+            : undefined
+      if (!state.sawContent && refusal) {
+        sink.text(refusal)
         state.sawContent = true
       }
       break
@@ -356,7 +393,7 @@ export function parseResponsesPayload(
     case 'response.reasoning.delta': {
       if (typeof event.delta === 'string' && event.delta) {
         sink.thinking(event.delta)
-        state.sawContent = true
+        state.sawReasoning = true
       }
       break
     }
@@ -383,8 +420,11 @@ export function parseResponsesPayload(
         state.sawContent = true
       } else if (item?.type === 'message' && !state.sawContent) {
         processResponsesOutput(sink, [item])
-      } else if (item?.type === 'reasoning' && !state.sawContent) {
+        state.sawContent = true
+      } else if (item?.type === 'reasoning' && !state.sawReasoning) {
+        // Thinking may precede visible output, so this never counts as content.
         processResponsesOutput(sink, [item])
+        state.sawReasoning = true
       }
       break
     }
@@ -398,7 +438,13 @@ export function parseResponsesPayload(
         state.hasToolCalls,
       )
       if (!state.sawContent && Array.isArray(response.output) && response.output.length > 0) {
-        processResponsesOutput(sink, response.output)
+        const output = state.sawReasoning
+          ? response.output.filter((item: any) => item?.type !== 'reasoning')
+          : response.output
+        processResponsesOutput(sink, output)
+        state.sawContent = output.some(
+          (item: any) => item?.type === 'message' || item?.type === 'function_call',
+        )
         state.hasToolCalls =
           state.hasToolCalls ||
           response.output.some((item: any) => item?.type === 'function_call')
@@ -437,13 +483,85 @@ export function parseResponsesPayload(
   }
 }
 
+function responsesJsonToSSE(
+  data: Json,
+  resolved: ResolvedOpenCodeModel,
+  requestedModel: string,
+  toolCompat: ToolCompat,
+): Response {
+  const message = convertResponsesJsonToAnthropic(data, resolved, requestedModel, toolCompat)
+  let out = sseEvent({
+    type: 'message_start',
+    message: {
+      ...message,
+      content: [],
+      stop_reason: null,
+      usage: { ...message.usage, output_tokens: 0 },
+    },
+  })
+  let index = 0
+  for (const block of message.content) {
+    if (block.type === 'text') {
+      out += sseEvent({
+        type: 'content_block_start',
+        index,
+        content_block: { type: 'text', text: '' },
+      })
+      if (block.text) {
+        out += sseEvent({
+          type: 'content_block_delta',
+          index,
+          delta: { type: 'text_delta', text: block.text },
+        })
+      }
+    } else if (block.type === 'tool_use') {
+      out += sseEvent({
+        type: 'content_block_start',
+        index,
+        content_block: { type: 'tool_use', id: block.id, name: block.name, input: {} },
+      })
+      out += sseEvent({
+        type: 'content_block_delta',
+        index,
+        delta: { type: 'input_json_delta', partial_json: JSON.stringify(block.input ?? {}) },
+      })
+    } else {
+      continue
+    }
+    out += sseEvent({ type: 'content_block_stop', index })
+    index += 1
+  }
+  out += sseEvent({
+    type: 'message_delta',
+    delta: { stop_reason: message.stop_reason, stop_sequence: null },
+    usage: {
+      input_tokens: message.usage.input_tokens,
+      output_tokens: message.usage.output_tokens,
+      cache_read_input_tokens: message.usage.cache_read_input_tokens ?? 0,
+      cache_creation_input_tokens: message.usage.cache_creation_input_tokens ?? 0,
+    },
+  })
+  out += sseEvent({ type: 'message_stop' })
+  return new Response(out, {
+    status: 200,
+    headers: {
+      'content-type': 'text/event-stream; charset=utf-8',
+      'cache-control': 'no-cache',
+    },
+  })
+}
+
 export async function handleResponsesRequest(
   body: Json,
   resolved: ResolvedOpenCodeModel,
   token: string | undefined,
   signal: AbortSignal | undefined,
 ): Promise<Response> {
-  const { request, toolCompat } = buildResponsesRequest(body, resolved)
+  const built = buildResponsesRequest(body, resolved)
+  const toolCompat = built.toolCompat
+  const extraBody = resolved.provider?.body
+  const request: Json =
+    extraBody && typeof extraBody === 'object' ? { ...built.request, ...extraBody } : built.request
   let upstream: Response
   try {
     upstream = await postProtocolRequest(resolved, token, request, signal)
@@ -459,7 +577,16 @@ export async function handleResponsesRequest(
 
   const contentType = upstream.headers.get('content-type') ?? ''
   if (!contentType.includes('text/event-stream')) {
-    return readNonStreamResponse(upstream, parseJson)
+    try {
+      const json = await upstream.json()
+      return responsesJsonToSSE(json, resolved, requestedModel, toolCompat)
+    } catch (error: any) {
+      return anthropicErrorResponse(
+        502,
+        `Invalid response from OpenCode: ${error?.message ?? String(error)}`,
+        'api_error',
+      )
+    }
   }
   if (!upstream.body) {
     return anthropicErrorResponse(502, 'OpenCode returned an empty response body.', 'api_error')

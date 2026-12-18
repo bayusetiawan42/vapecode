@@ -97,6 +97,9 @@ export function buildOpenAIRequest(
   if (tools) {
     request.tools = tools
     if (toolChoice !== undefined) request.tool_choice = toolChoice
+    if ((body.tool_choice as any)?.disable_parallel_tool_use === true) {
+      request.parallel_tool_calls = false
+    }
   }
   if (stream) {
     // Only providers flagged as supporting stream_options (OpenCode gateway,
@@ -267,6 +270,8 @@ export function jsonToSSE(
     usage: {
       input_tokens: message.usage.input_tokens,
       output_tokens: message.usage.output_tokens,
+      cache_read_input_tokens: message.usage.cache_read_input_tokens ?? 0,
+      cache_creation_input_tokens: message.usage.cache_creation_input_tokens ?? 0,
     },
   })
   out += sseEvent({ type: 'message_stop' })
@@ -334,7 +339,7 @@ export function streamOpenAIToAnthropicSSE(
       let hasToolCalls = false
       let usage: Usage = {}
       const toolBlocks = new Map<
-        number,
+        number | string,
         {
           id: string
           wireName: string
@@ -343,6 +348,7 @@ export function streamOpenAIToAnthropicSSE(
           pendingArguments: string
         }
       >()
+      let lastToolKey: number | string | undefined
 
       const hasMappedInput = (wireName: string) =>
         Boolean(toolCompat?.inputMap.get(wireName)?.size)
@@ -416,16 +422,33 @@ export function streamOpenAIToAnthropicSSE(
         if (!choice) return
         const delta = choice.delta ?? choice.message ?? {}
         if (choice.finish_reason) finishReason = choice.finish_reason
+        if (finishReason === 'error' || finishReason === 'network_error') {
+          fail(new Error(String(choice.error?.message ?? `OpenCode stream ended with ${finishReason}`)))
+          return
+        }
 
         const reasoningField = resolved.compatibility?.reasoningField ?? 'reasoning_content'
+        const reasoningDetailsText = Array.isArray(delta.reasoning_details)
+          ? delta.reasoning_details
+              .map((detail: any) =>
+                typeof detail?.text === 'string'
+                  ? detail.text
+                  : typeof detail?.summary === 'string'
+                    ? detail.summary
+                    : '',
+              )
+              .join('')
+          : ''
         const reasoningText =
           typeof delta[reasoningField] === 'string' && delta[reasoningField].length > 0
             ? delta[reasoningField]
             : reasoningField !== 'reasoning' && typeof delta.reasoning === 'string' && delta.reasoning.length > 0
               ? delta.reasoning
-              : typeof delta.thinking === 'string' && delta.thinking.length > 0
-                ? delta.thinking
-                : undefined
+              : typeof delta.reasoning_text === 'string' && delta.reasoning_text.length > 0
+                ? delta.reasoning_text
+                : typeof delta.thinking === 'string' && delta.thinking.length > 0
+                  ? delta.thinking
+                  : reasoningDetailsText || undefined
         if (reasoningText) {
           startMessage()
           if (thinkingBlockIndex === undefined) {
@@ -465,8 +488,29 @@ export function streamOpenAIToAnthropicSSE(
         }
 
         const toolCallDeltas = Array.isArray(delta.tool_calls) ? delta.tool_calls : []
-        for (const toolDelta of toolCallDeltas) {
-          const openaiIndex = typeof toolDelta?.index === 'number' ? toolDelta.index : 0
+        for (let position = 0; position < toolCallDeltas.length; position += 1) {
+          const toolDelta = toolCallDeltas[position]
+          if (!toolDelta || typeof toolDelta !== 'object') continue
+          let openaiIndex: number | string | undefined
+          const rawIndex = toolDelta.index
+          if (typeof rawIndex === 'number' && Number.isFinite(rawIndex)) openaiIndex = rawIndex
+          else if (typeof rawIndex === 'string' && rawIndex.trim() && Number.isFinite(Number(rawIndex))) {
+            openaiIndex = Number(rawIndex)
+          } else {
+            const providedId = typeof toolDelta.id === 'string' ? toolDelta.id : ''
+            if (providedId) {
+              for (const [key, candidate] of toolBlocks) {
+                if (candidate.id === providedId) {
+                  openaiIndex = key
+                  break
+                }
+              }
+            }
+            if (openaiIndex === undefined && toolCallDeltas.length === 1 && lastToolKey !== undefined) {
+              openaiIndex = lastToolKey
+            }
+            if (openaiIndex === undefined) openaiIndex = `pos:${position}`
+          }
           let state = toolBlocks.get(openaiIndex)
           const rawName = toolDelta?.function?.name || toolDelta?.name || ''
           if (!state) {
@@ -484,12 +528,14 @@ export function streamOpenAIToAnthropicSSE(
               state.name = mapResponseToolName(state.wireName, toolCompat)
             }
           }
-          if (toolDelta?.function?.arguments) {
-            state.pendingArguments += toolDelta.function.arguments
-          } else if (typeof toolDelta?.arguments === 'string') {
-            state.pendingArguments += toolDelta.arguments
+          lastToolKey = openaiIndex
+          const rawArguments = toolDelta?.function?.arguments ?? toolDelta?.arguments
+          if (typeof rawArguments === 'string') {
+            state.pendingArguments += rawArguments
+          } else if (rawArguments && typeof rawArguments === 'object') {
+            state.pendingArguments += JSON.stringify(rawArguments)
           }
-          hasToolCalls = true
+          if (state.name) hasToolCalls = true
           if (state.blockIndex === undefined && state.name) {
             startToolBlock(state)
           } else if (
@@ -542,27 +588,32 @@ export function streamOpenAIToAnthropicSSE(
         if (textBlockIndex !== undefined) {
           emit({ type: 'content_block_stop', index: textBlockIndex })
         }
+        const incomplete = finishReason === 'length' || finishReason === 'content_filter'
         for (const state of toolBlocks.values()) {
-          if (state.blockIndex === undefined && state.name) startToolBlock(state)
-          if (state.blockIndex !== undefined) {
-            if (hasMappedInput(state.wireName)) {
-              const input = mapResponseToolInput(
-                state.wireName,
-                normalizeToolInput(state.pendingArguments),
-                toolCompat,
-              )
-              state.pendingArguments = ''
-              emit({
-                type: 'content_block_delta',
-                index: state.blockIndex,
-                delta: { type: 'input_json_delta', partial_json: JSON.stringify(input) },
-              })
-            }
-            emit({ type: 'content_block_stop', index: state.blockIndex })
+          if (state.blockIndex === undefined) {
+            if (!state.name || incomplete) continue
+            startToolBlock(state)
           }
+          if (state.blockIndex === undefined) continue
+          if (!incomplete && hasMappedInput(state.wireName)) {
+            const input = mapResponseToolInput(
+              state.wireName,
+              normalizeToolInput(state.pendingArguments),
+              toolCompat,
+            )
+            state.pendingArguments = ''
+            emit({
+              type: 'content_block_delta',
+              index: state.blockIndex,
+              delta: { type: 'input_json_delta', partial_json: JSON.stringify(input) },
+            })
+          }
+          emit({ type: 'content_block_stop', index: state.blockIndex })
         }
         const inputTokens = typeof usage.input === 'number' ? usage.input : 0
         const outputTokens = typeof usage.output === 'number' ? usage.output : 0
+        const cacheReadTokens = typeof usage.cacheRead === 'number' ? usage.cacheRead : 0
+        const cacheWriteTokens = typeof usage.cacheWrite === 'number' ? usage.cacheWrite : 0
         stopReason = mapStopReason(finishReason, hasToolCalls)
         emit({
           type: 'message_delta',
@@ -570,6 +621,8 @@ export function streamOpenAIToAnthropicSSE(
           usage: {
             input_tokens: inputTokens,
             output_tokens: outputTokens,
+            cache_read_input_tokens: cacheReadTokens,
+            cache_creation_input_tokens: cacheWriteTokens,
           },
         })
         emit({ type: 'message_stop' })
@@ -698,7 +751,7 @@ export async function handleOpenAIChatRequest(
         return jsonToSSE(json, resolved, resolved.displayModel, toolCompat)
       } catch (error: any) {
         return anthropicErrorResponse(
-          502,
+          error?.status ?? 502,
           `Invalid response from OpenCode: ${error?.message ?? String(error)}`,
           'api_error',
         )

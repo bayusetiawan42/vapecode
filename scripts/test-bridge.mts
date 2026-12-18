@@ -1706,6 +1706,486 @@ try {
     image_url: `data:image/png;base64,${IMAGE_B64}`,
   })
   console.log('PASS vision tool_result media on Mistral chat')
+
+  // 24a. Chat: parallel tool deltas that omit `index` stay distinct when they
+  // carry ids, and cache usage survives into message_delta.
+  respondWith = (_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    const chunks: any[] = [
+      { choices: [{ index: 0, delta: { content: 'checking' } }] },
+      {
+        choices: [
+          {
+            index: 0,
+            delta: {
+              tool_calls: [
+                { id: 'call_a', type: 'function', function: { name: 'Bash', arguments: '{"command":' } },
+                { id: 'call_b', type: 'function', function: { name: 'Grep', arguments: '{"pattern":' } },
+              ],
+            },
+          },
+        ],
+      },
+      { choices: [{ index: 0, delta: { tool_calls: [{ id: 'call_a', function: { arguments: '"ls"}' } }] } }] },
+      { choices: [{ index: 0, delta: { tool_calls: [{ id: 'call_b', function: { arguments: '"foo"}' } }] } }] },
+      { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] },
+      {
+        choices: [],
+        usage: { prompt_tokens: 20, completion_tokens: 7, prompt_tokens_details: { cached_tokens: 3 } },
+      },
+    ]
+    for (const chunk of chunks) res.write(`data: ${JSON.stringify(chunk)}\n\n`)
+    res.end('data: [DONE]\n\n')
+  }
+  res = await call({
+    model: 'opencode/deepseek-v4.1-flash-free',
+    max_tokens: 100,
+    tools: [
+      { name: 'Bash', description: 'Run', input_schema: { type: 'object', properties: { command: { type: 'string' } } } },
+      { name: 'Grep', description: 'Search', input_schema: { type: 'object', properties: { pattern: { type: 'string' } } } },
+    ],
+    messages: [{ role: 'user', content: 'parallel tools' }],
+    stream: true,
+  })
+  assert.equal(res.status, 200)
+  const parallelEvents = parseSSE(await res.text())
+  const parallelStarts = parallelEvents.filter(
+    (event) => event.type === 'content_block_start' && event.content_block.type === 'tool_use',
+  )
+  assert.equal(parallelStarts.length, 2)
+  assert.deepEqual(
+    parallelStarts.map((event) => event.content_block.id),
+    ['call_a', 'call_b'],
+  )
+  assert.deepEqual(
+    parallelStarts.map((event) => event.content_block.name),
+    ['Bash', 'Grep'],
+  )
+  const parallelArgs = parallelStarts.map((start) =>
+    parallelEvents
+      .filter((event) => event.type === 'content_block_delta' && event.index === start.index)
+      .map((event) => event.delta.partial_json)
+      .join(''),
+  )
+  assert.deepEqual(
+    parallelArgs.map((json) => JSON.parse(json)),
+    [{ command: 'ls' }, { pattern: 'foo' }],
+  )
+  const parallelDelta = parallelEvents.find((event) => event.type === 'message_delta')
+  assert.equal(parallelDelta.delta.stop_reason, 'tool_use')
+  assert.equal(parallelDelta.usage.input_tokens, 20)
+  assert.equal(parallelDelta.usage.output_tokens, 7)
+  assert.equal(parallelDelta.usage.cache_read_input_tokens, 3)
+  console.log('PASS chat parallel tool deltas without index + cache usage')
+
+  // 24b. Chat: a `length` finish must not confirm truncated mapped tool args.
+  respondWith = (_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    res.write(
+      `data: ${JSON.stringify({
+        choices: [
+          {
+            index: 0,
+            delta: {
+              tool_calls: [
+                { index: 0, id: 'call_len', function: { name: 'read', arguments: '{"path":"READ' } },
+              ],
+            },
+          },
+        ],
+      })}\n\n`,
+    )
+    res.write(
+      `data: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: 'length' }] })}\n\n`,
+    )
+    res.end('data: [DONE]\n\n')
+  }
+  res = await call({
+    model: 'opencode/deepseek-v4.1-flash-free',
+    max_tokens: 20,
+    tools: [
+      { name: 'Read', description: 'Read', input_schema: { type: 'object', properties: { file_path: { type: 'string' } } } },
+    ],
+    messages: [{ role: 'user', content: 'truncate' }],
+    stream: true,
+  })
+  assert.equal(res.status, 200)
+  const truncEvents = parseSSE(await res.text())
+  const truncStart = truncEvents.find(
+    (event) => event.type === 'content_block_start' && event.content_block.type === 'tool_use',
+  )
+  assert(truncStart)
+  assert.equal(truncStart.content_block.id, 'call_len')
+  assert.equal(
+    truncEvents.some(
+      (event) => event.type === 'content_block_delta' && event.delta.type === 'input_json_delta',
+    ),
+    false,
+  )
+  const truncDelta = truncEvents.find((event) => event.type === 'message_delta')
+  assert.equal(truncDelta.delta.stop_reason, 'max_tokens')
+  console.log('PASS chat length finish does not confirm truncated tool args')
+
+  // 24c. Responses: reasoning deltas do not suppress terminal output recovery.
+  respondWith = (_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    const events = [
+      { type: 'response.created', response: { id: 'resp_reason', status: 'in_progress' } },
+      { type: 'response.reasoning_summary_text.delta', item_id: 'rs_1', delta: 'pondering' },
+      {
+        type: 'response.completed',
+        response: {
+          id: 'resp_reason',
+          status: 'completed',
+          output: [
+            { type: 'reasoning', id: 'rs_1', summary: [{ type: 'summary_text', text: 'pondering' }] },
+            { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'final answer' }] },
+          ],
+          usage: { input_tokens: 5, output_tokens: 2 },
+        },
+      },
+    ]
+    for (const event of events) {
+      res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
+    }
+    res.end()
+  }
+  res = await call({
+    model: 'opencode/crouton-alpha-free',
+    max_tokens: 50,
+    messages: [{ role: 'user', content: 'reason then answer' }],
+    stream: true,
+  })
+  assert.equal(res.status, 200)
+  const reasonEvents = parseSSE(await res.text())
+  const reasonThinking = reasonEvents
+    .filter((event) => event.type === 'content_block_delta' && event.delta.type === 'thinking_delta')
+    .map((event) => event.delta.thinking)
+    .join('')
+  assert.equal(reasonThinking, 'pondering')
+  const reasonText = reasonEvents
+    .filter((event) => event.type === 'content_block_delta' && event.delta.type === 'text_delta')
+    .map((event) => event.delta.text)
+    .join('')
+  assert.equal(reasonText, 'final answer')
+  console.log('PASS responses reasoning delta keeps terminal output recovery')
+
+  // 24d. Responses: assistant text is replayed before the tool call it precedes.
+  respondWith = (_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(
+      JSON.stringify({
+        id: 'resp_order_history',
+        status: 'completed',
+        output: [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'ok' }] }],
+        usage: { input_tokens: 2, output_tokens: 1 },
+      }),
+    )
+  }
+  res = await call({
+    model: 'opencode/crouton-alpha-free',
+    max_tokens: 20,
+    messages: [
+      { role: 'user', content: 'inspect' },
+      {
+        role: 'assistant',
+        content: [
+          { type: 'text', text: 'Let me look' },
+          { type: 'tool_use', id: 'call_order_hist', name: 'Read', input: { file_path: 'a.txt' } },
+        ],
+      },
+      {
+        role: 'user',
+        content: [{ type: 'tool_result', tool_use_id: 'call_order_hist', content: 'a contents' }],
+      },
+    ],
+    stream: false,
+  })
+  assert.equal(res.status, 200)
+  const orderReq = requests.at(-1)!
+  const orderInput = orderReq.body.input
+  const orderTextIndex = orderInput.findIndex(
+    (item: any) =>
+      item.type === 'message' && item.role === 'assistant' && item.content?.[0]?.text === 'Let me look',
+  )
+  const orderCallIndex = orderInput.findIndex((item: any) => item.type === 'function_call')
+  assert(orderTextIndex >= 0)
+  assert(orderCallIndex > orderTextIndex)
+  console.log('PASS responses replays assistant text before tool call')
+
+  // 24e. Gemini 2.5 routes tool-result media to a separate user turn, and a
+  // CONTINUATION finish without a token is a hard error.
+  writeFileSync(
+    join(testConfigDir, 'opencode.json'),
+    JSON.stringify({
+      providers: {
+        gemmock: {
+          api: 'generate-content',
+          baseURL: `${customBase}/gemini`,
+          options: { apiKey: 'gem-key' },
+          models: { 'gemini-2.0-flash': {}, 'gemini-2.5-pro': {} },
+        },
+        intmock: {
+          api: 'interactions',
+          baseURL: `${customBase}/google`,
+          options: { apiKey: 'int-key' },
+          models: { 'gemini-3-flash': {} },
+        },
+        mistmock: {
+          api: 'mistral-chat',
+          baseURL: `${customBase}/mistral`,
+          options: { apiKey: 'mist-key' },
+          models: { 'mistral-small-latest': {} },
+        },
+      },
+    }),
+  )
+  respondWith = (_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(
+      JSON.stringify({
+        candidates: [{ content: { role: 'model', parts: [{ text: 'legacy seen' }] }, finishReason: 'STOP' }],
+        usageMetadata: { promptTokenCount: 2, candidatesTokenCount: 2 },
+      }),
+    )
+  }
+  res = await call({
+    model: 'gemmock/gemini-2.5-pro',
+    max_tokens: 16,
+    messages: visionMessages,
+    stream: false,
+  })
+  assert.equal(res.status, 200)
+  const legacyReq = requests.at(-1)!
+  assert.equal(legacyReq.url, '/custom/gemini/models/gemini-2.5-pro:generateContent')
+  const legacyResponsePart = legacyReq.body.contents[2].parts[0]
+  assert(legacyResponsePart.functionResponse)
+  assert.equal(legacyResponsePart.functionResponse.id, undefined)
+  assert.equal(legacyResponsePart.functionResponse.parts, undefined)
+  const legacyMediaTurn = legacyReq.body.contents[3]
+  assert.equal(legacyMediaTurn.role, 'user')
+  assert.equal(legacyMediaTurn.parts[0].text, 'Attached media from tool result:')
+  assert.equal(legacyMediaTurn.parts[1].inlineData.data, IMAGE_B64)
+
+  respondWith = (_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    res.write(
+      `data: ${JSON.stringify({
+        candidates: [
+          { content: { role: 'model', parts: [{ text: 'partial' }] }, finishReason: 'CONTINUATION' },
+        ],
+      })}\n\n`,
+    )
+    res.end()
+  }
+  res = await call({
+    model: 'gemmock/gemini-2.0-flash',
+    max_tokens: 16,
+    messages: [{ role: 'user', content: 'continue without token' }],
+    stream: true,
+  })
+  assert.equal(res.status, 200)
+  const noTokenEvents = parseSSE(await res.text())
+  const noTokenError = noTokenEvents.find((event) => event.type === 'error')
+  assert(noTokenError)
+  assert.match(noTokenError.error.message, /continued the response without a token/)
+  assert.equal(noTokenEvents.some((event) => event.type === 'message_stop'), false)
+  console.log('PASS gemini 2.5 legacy tool media + continuation without token error')
+
+  // 24f. Interactions: per-hop step keys keep both hops' tool calls, and a
+  // stream that ends without a terminal status is an error.
+  let hopToolHops = 0
+  respondWith = (_req, res) => {
+    hopToolHops += 1
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    const events: any[] =
+      hopToolHops === 1
+        ? [
+            {
+              event_type: 'step.start',
+              index: 0,
+              step: {
+                type: 'function_call',
+                id: 'int_hop_1',
+                name: 'Read',
+                arguments: { file_path: 'a.txt' },
+              },
+            },
+            { event_type: 'step.stop', index: 0 },
+            {
+              event_type: 'interaction.completed',
+              interaction: {
+                id: 'int_h1',
+                status: 'requires_continuation',
+                continuation_token: 'int-hop-token',
+                usage: { total_input_tokens: 3, total_output_tokens: 1 },
+              },
+            },
+          ]
+        : [
+            {
+              event_type: 'step.start',
+              index: 0,
+              step: {
+                type: 'function_call',
+                id: 'int_hop_2',
+                name: 'Read',
+                arguments: { file_path: 'b.txt' },
+              },
+            },
+            { event_type: 'step.stop', index: 0 },
+            {
+              event_type: 'interaction.completed',
+              interaction: {
+                id: 'int_h2',
+                status: 'completed',
+                usage: { total_input_tokens: 3, total_output_tokens: 2 },
+              },
+            },
+          ]
+    for (const event of events) {
+      res.write(`event: ${event.event_type}\ndata: ${JSON.stringify(event)}\n\n`)
+    }
+    res.end()
+  }
+  res = await call({
+    model: 'intmock/gemini-3-flash',
+    max_tokens: 64,
+    messages: [{ role: 'user', content: 'two hops' }],
+    stream: true,
+  })
+  assert.equal(res.status, 200)
+  const hopEvents = parseSSE(await res.text())
+  const hopStarts = hopEvents.filter(
+    (event) => event.type === 'content_block_start' && event.content_block.type === 'tool_use',
+  )
+  assert.equal(hopStarts.length, 2)
+  assert.deepEqual(
+    hopStarts.map((event) => event.content_block.id),
+    ['int_hop_1', 'int_hop_2'],
+  )
+  const hopArgs = hopStarts.map((start) =>
+    hopEvents
+      .filter((event) => event.type === 'content_block_delta' && event.index === start.index)
+      .map((event) => event.delta.partial_json)
+      .join(''),
+  )
+  assert.deepEqual(
+    hopArgs.map((json) => JSON.parse(json)),
+    [{ file_path: 'a.txt' }, { file_path: 'b.txt' }],
+  )
+
+  respondWith = (_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    res.write(
+      `event: step.start\ndata: ${JSON.stringify({
+        event_type: 'step.start',
+        index: 0,
+        step: { type: 'model_output', content: [{ type: 'text', text: 'partial' }] },
+      })}\n\n`,
+    )
+    res.write(
+      `event: interaction.status_update\ndata: ${JSON.stringify({
+        event_type: 'interaction.status_update',
+        status: 'in_progress',
+      })}\n\n`,
+    )
+    res.end()
+  }
+  res = await call({
+    model: 'intmock/gemini-3-flash',
+    max_tokens: 64,
+    messages: [{ role: 'user', content: 'unterminated' }],
+    stream: true,
+  })
+  assert.equal(res.status, 200)
+  const eofEvents = parseSSE(await res.text())
+  const eofError = eofEvents.find((event) => event.type === 'error')
+  assert(eofError)
+  assert.match(eofError.error.message, /ended before completion/)
+  console.log('PASS interactions per-hop tool keys + non-terminal EOF error')
+
+  // 24g. Mistral: assistant thinking is not replayed as text, and a
+  // finish_reason error fails the stream.
+  respondWith = (_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(
+      JSON.stringify({
+        choices: [{ index: 0, message: { role: 'assistant', content: 'seen' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 2, completion_tokens: 1 },
+      }),
+    )
+  }
+  res = await call({
+    model: 'mistmock/mistral-small-latest',
+    max_tokens: 16,
+    messages: [
+      { role: 'user', content: 'first' },
+      {
+        role: 'assistant',
+        content: [
+          { type: 'thinking', thinking: 'secret reasoning' },
+          { type: 'text', text: 'visible answer' },
+        ],
+      },
+      { role: 'user', content: 'second' },
+    ],
+    stream: false,
+  })
+  assert.equal(res.status, 200)
+  const mistHistoryReq = requests.at(-1)!
+  const mistHistoryAssistant = mistHistoryReq.body.messages.find((m: any) => m.role === 'assistant')
+  assert.equal(mistHistoryAssistant.content, 'visible answer')
+  assert.doesNotMatch(JSON.stringify(mistHistoryReq.body.messages), /secret reasoning/)
+
+  respondWith = (_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    res.write(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: 'partial' } }] })}\n\n`)
+    res.write(
+      `data: ${JSON.stringify({
+        choices: [
+          { index: 0, delta: {}, finish_reason: 'error', error: { message: 'mistral exploded' } },
+        ],
+      })}\n\n`,
+    )
+    res.end()
+  }
+  res = await call({
+    model: 'mistmock/mistral-small-latest',
+    max_tokens: 16,
+    messages: [{ role: 'user', content: 'fail' }],
+    stream: true,
+  })
+  assert.equal(res.status, 200)
+  const mistErrorEvents = parseSSE(await res.text())
+  const mistError = mistErrorEvents.find((event) => event.type === 'error')
+  assert(mistError)
+  assert.match(mistError.error.message, /mistral exploded/)
+  assert.equal(mistErrorEvents.some((event) => event.type === 'message_stop'), false)
+  console.log('PASS mistral drops assistant thinking + finish_reason error')
+
+  // 24h. SSE parser joins multi-line data fields and ignores comment lines.
+  respondWith = (_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    res.write(': keepalive\n\n')
+    res.write('data: {"choices":[{"index":0,\ndata: "delta":{"content":"joined"},"finish_reason":"stop"}]}\n\n')
+    res.end('data: [DONE]\n\n')
+  }
+  res = await call({
+    model: 'mistmock/mistral-small-latest',
+    max_tokens: 16,
+    messages: [{ role: 'user', content: 'multiline' }],
+    stream: true,
+  })
+  assert.equal(res.status, 200)
+  const multiEvents = parseSSE(await res.text())
+  const multiText = multiEvents
+    .filter((event) => event.type === 'content_block_delta' && event.delta.type === 'text_delta')
+    .map((event) => event.delta.text)
+    .join('')
+  assert.equal(multiText, 'joined')
+  assert.equal(multiEvents.at(-1)?.type, 'message_stop')
+  console.log('PASS SSE parser joins multi-line data')
 } finally {
   const closed = new Promise<void>(resolve => server.close(() => resolve()))
   server.closeAllConnections?.()

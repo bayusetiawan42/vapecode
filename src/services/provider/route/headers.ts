@@ -66,10 +66,10 @@ export function buildProtocolHeaders(
 ): Headers {
   const headers = new Headers()
   headers.set('content-type', 'application/json')
+  mergeCustomHeaders(headers, resolved.provider)
   setAuthHeader(headers, resolved, token)
   headers.set('user-agent', OPENCODE_USER_AGENT)
   setOpenCodeSessionHeaders(headers)
-  mergeCustomHeaders(headers, resolved.provider)
   return headers
 }
 
@@ -87,8 +87,9 @@ export function mergeCustomHeaders(
   provider: OpenCodeProviderConfig | undefined,
 ): void {
   const custom = {
-    ...(provider?.headers ?? {}),
+    ...((provider?.headers ?? {}) as Record<string, string>),
     ...(((provider?.settings as any)?.headers ?? {}) as Record<string, string>),
+    ...(((provider?.options as any)?.headers ?? {}) as Record<string, string>),
   }
   for (const [name, value] of Object.entries(custom)) {
     if (typeof value === 'string') headers.set(name, value)

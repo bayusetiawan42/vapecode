@@ -33,6 +33,9 @@ export async function postProtocolRequest(
       signal,
     })
   } catch (error: any) {
+    if (error?.name === 'AbortError' || signal?.aborted) {
+      throw new ProtocolRequestError(499, 'OpenCode request was aborted')
+    }
     throw new ProtocolRequestError(502, `OpenCode request failed: ${error?.message ?? String(error)}`)
   }
 }
@@ -70,6 +73,24 @@ export async function readSSEPayloads(
   signal?.addEventListener('abort', onAbort, { once: true })
   const decoder = new TextDecoder()
   let buffer = ''
+  let dataLines: string[] = []
+  const dispatch = () => {
+    if (dataLines.length === 0) return
+    const data = dataLines.join('\n')
+    dataLines = []
+    if (data) onPayload(data)
+  }
+  const handleLine = (rawLine: string) => {
+    const line = rawLine.replace(/\r$/, '')
+    if (line === '') {
+      dispatch()
+      return
+    }
+    if (line.startsWith(':')) return
+    if (line.startsWith('data:')) {
+      dataLines.push(line.slice(5).replace(/^ /, ''))
+    }
+  }
   try {
     while (true) {
       if (signal?.aborted) break
@@ -78,21 +99,17 @@ export async function readSSEPayloads(
       buffer += decoder.decode(value, { stream: true })
       let newline = buffer.indexOf('\n')
       while (newline !== -1) {
-        const line = buffer.slice(0, newline).replace(/\r$/, '')
+        handleLine(buffer.slice(0, newline))
         buffer = buffer.slice(newline + 1)
-        if (line.startsWith('data:')) {
-          const data = line.slice(5).trimStart().trim()
-          if (data) onPayload(data)
-        }
         newline = buffer.indexOf('\n')
       }
     }
-    if (!signal?.aborted && buffer.length > 0) {
-      const line = buffer.replace(/\r$/, '')
-      if (line.startsWith('data:')) {
-        const data = line.slice(5).trimStart().trim()
-        if (data) onPayload(data)
+    if (!signal?.aborted) {
+      buffer += decoder.decode()
+      if (buffer.length > 0) {
+        for (const line of buffer.split('\n')) handleLine(line)
       }
+      dispatch()
     }
   } finally {
     signal?.removeEventListener('abort', onAbort)

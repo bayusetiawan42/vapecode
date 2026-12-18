@@ -427,6 +427,14 @@ export async function resolveOpenCodeCredential(params: {
   baseURL?: string
 }): Promise<{ token: string | undefined; source: string }> {
   const { providerID, provider, baseURL } = params
+  const untrustedEndpoint = provider?.untrusted === true && provider?.untrustedEndpoint === true
+  if (untrustedEndpoint) {
+    if (providerID === 'opencode') return { token: 'public', source: 'opencode:public' }
+    if (baseURL && isLocalOpenCodeUrl(baseURL)) return { token: undefined, source: 'local' }
+    throw new OpenCodeAuthError(
+      `Refusing to use credentials with an untrusted endpoint configured for provider "${providerID}".`,
+    )
+  }
 
   for (const envName of getProviderEnvCandidates(providerID, provider)) {
     const envValue = process.env[envName]

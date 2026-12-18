@@ -60,13 +60,27 @@ export type ParsedToolResultContent = {
   media: ToolResultMedia[]
 }
 
-function mediaFromSource(source: any): ToolResultMedia | undefined {
+function mediaFromSource(source: any, fallbackMediaType = 'image/png'): ToolResultMedia | undefined {
   if (!source || typeof source !== 'object') return undefined
   if (source.type === 'base64' && typeof source.data === 'string' && source.data) {
-    return { mediaType: source.media_type || 'image/png', data: source.data }
+    return { mediaType: source.media_type || fallbackMediaType, data: source.data }
   }
   if (source.type === 'url' && typeof source.url === 'string' && source.url) {
-    return { mediaType: source.media_type || 'image/png', url: source.url }
+    return { mediaType: source.media_type || fallbackMediaType, url: source.url }
+  }
+  return undefined
+}
+
+function documentTextFromSource(source: any): string | undefined {
+  if (!source || typeof source !== 'object') return undefined
+  if (source.type === 'text' && typeof source.data === 'string') return source.data
+  if (source.type === 'content') {
+    const blocks = Array.isArray(source.content) ? source.content : []
+    const text = blocks
+      .map((block: any) => (typeof block === 'string' ? block : typeof block?.text === 'string' ? block.text : ''))
+      .filter(Boolean)
+      .join('\n')
+    return text || undefined
   }
   return undefined
 }
@@ -94,6 +108,17 @@ export function parseToolResultContent(content: unknown): ParsedToolResultConten
       if (block.type === 'image') {
         const item = mediaFromSource(block.source)
         if (item) media.push(item)
+        continue
+      }
+      if (block.type === 'document') {
+        const sourceText = documentTextFromSource(block.source)
+        if (sourceText) {
+          texts.push(sourceText)
+          continue
+        }
+        const item = mediaFromSource(block.source, 'application/pdf')
+        if (item) media.push(item)
+        else if (typeof block.text === 'string' && block.text) texts.push(block.text)
         continue
       }
       if (typeof block.text === 'string' && block.text) texts.push(block.text)
@@ -695,6 +720,9 @@ export function createAnthropicSSEWriter(
     startMessage()
     closeText()
     closeThinking()
+    for (const other of tools.values()) {
+      if (!other.closed) finalizeTool(other)
+    }
     state = {
       index: nextIndex++,
       id: id || createToolId(),
@@ -762,9 +790,9 @@ export function createAnthropicSSEWriter(
       ensureTool(key, id, wireName)
     },
     toolArgs(key: string, delta: string) {
-      if (!delta) return
+      if (!delta || closed) return
       const state = tools.get(key)
-      if (!state) return
+      if (!state || state.closed) return
       state.hasDelta = true
       if (hasMappedInput(state.wireName)) {
         state.pending += delta
@@ -870,6 +898,8 @@ export function createCollectorSink(
     resolveFn = resolve
     rejectFn = reject
   })
+  // Callers that never await `.promise` must not trigger unhandled rejections.
+  promise.catch(() => undefined)
 
   const flushText = () => {
     if (!pendingText) return
@@ -977,11 +1007,12 @@ export function protocolSSEResponse(
   signal?: AbortSignal,
 ): Response {
   const abort = new AbortController()
+  const onAbort = () => abort.abort(signal?.reason)
   if (signal) {
     if (signal.aborted) {
       abort.abort(signal.reason)
     } else {
-      signal.addEventListener('abort', () => abort.abort(signal.reason), { once: true })
+      signal.addEventListener('abort', onAbort, { once: true })
     }
   }
   const stream = new ReadableStream<Uint8Array>({
@@ -989,8 +1020,14 @@ export function protocolSSEResponse(
       const sink = createAnthropicSSEWriter(controller, resolved, requestedModel, toolCompat)
       try {
         await run(sink, abort.signal)
+        // If the runner returned without finalizing, close the stream so the
+        // client never hangs on an unterminated SSE response.
+        if (abort.signal.aborted) sink.fail('Request aborted')
+        else sink.fail('OpenCode stream ended before completion.')
       } catch (error: any) {
         sink.fail(error?.message ?? String(error))
+      } finally {
+        signal?.removeEventListener('abort', onAbort)
       }
     },
     cancel(reason) {

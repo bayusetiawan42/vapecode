@@ -90,10 +90,10 @@ export async function handleMessagesRequest(
     )
     const beta = getHeader(incomingHeaders, 'anthropic-beta')
     if (beta) headers.set('anthropic-beta', beta)
+    mergeCustomHeaders(headers, resolved.provider)
     setAuthHeader(headers, resolved, token)
     headers.set('user-agent', OPENCODE_USER_AGENT)
     setOpenCodeSessionHeaders(headers)
-    mergeCustomHeaders(headers, resolved.provider)
 
     const upstreamBody = {
       ...body,

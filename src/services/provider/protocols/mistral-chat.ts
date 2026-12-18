@@ -17,8 +17,8 @@ import {
   thinkingBudgetEffort,
   protocolSSEResponse,
   createCollectorSink,
+  sseEvent,
 } from './shared.js'
-import { jsonToSSE } from './openai-chat.js'
 import {
   anthropicErrorResponse,
   readNonStreamResponse,
@@ -49,16 +49,17 @@ export function hashMistralToolId(value: string): string {
 export function createMistralToolIdNormalizer(ids: string[]): (id: string) => string {
   const used = new Set(ids.filter((id) => MISTRAL_TOOL_ID_VALID.test(id)))
   const normalized = new Map<string, string>()
+  let emptyCounter = 0
   return (id: string) => {
-    if (!id) return '000000000'
-    if (MISTRAL_TOOL_ID_VALID.test(id)) return id
-    const previous = normalized.get(id)
+    const key = id || `__empty_${emptyCounter++}`
+    if (id && MISTRAL_TOOL_ID_VALID.test(id)) return id
+    const previous = normalized.get(key)
     if (previous) return previous
     let attempt = 0
-    let candidate = hashMistralToolId(id)
-    while (used.has(candidate)) candidate = hashMistralToolId(`${id}:${++attempt}`)
+    let candidate = hashMistralToolId(key)
+    while (used.has(candidate)) candidate = hashMistralToolId(`${key}:${++attempt}`)
     used.add(candidate)
-    normalized.set(id, candidate)
+    normalized.set(key, candidate)
     return candidate
   }
 }
@@ -177,7 +178,7 @@ export function buildMistralRequest(
         if (block.type === 'text' && typeof block.text === 'string') {
           textParts.push(block.text)
         } else if (block.type === 'thinking' && typeof block.thinking === 'string') {
-          textParts.push(block.thinking)
+          // Assistant reasoning is provider-internal and must not replay as text.
         } else if (block.type === 'tool_use') {
           const mapped = mapToolUseForWire(
             block.name ?? '',
@@ -262,7 +263,8 @@ export interface MistralParserState {
   finishReason?: string
   hasToolCalls: boolean
   usage: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number }
-  tools: Map<number, { id: string; name: string; args: string; started: boolean }>
+  tools: Map<number | string, { id: string; name: string; args: string; started: boolean }>
+  latestToolKey?: number | string
   normalizeId: (id: string) => string
   done: boolean
   failed: boolean
@@ -283,7 +285,10 @@ export function mistralUsage(usage: any): { input?: number; output?: number; cac
   return {
     input,
     output,
-    cacheRead: reported !== undefined && input !== undefined ? Math.max(0, Math.min(input, reported)) : reported,
+    cacheRead:
+      reported !== undefined && input !== undefined
+        ? Math.max(0, Math.min(input, reported))
+        : undefined,
   }
 }
 
@@ -391,7 +396,10 @@ export function processMistralChunk(chunk: any, sink: ProtocolSink, state: Mistr
 
   // Reasoning can arrive under several Mistral/OpenRouter-style field names.
   for (const field of ['reasoning_content', 'reasoning', 'thinking', 'thoughts'] as const) {
-    if (delta[field] != null) pushMistralThinking(sink, delta[field])
+    if (delta[field] != null) {
+      pushMistralThinking(sink, delta[field])
+      break
+    }
   }
 
   if (delta.content != null) processMistralContent(sink, delta.content)
@@ -400,17 +408,33 @@ export function processMistralChunk(chunk: any, sink: ProtocolSink, state: Mistr
     for (let position = 0; position < toolDeltas.length; position += 1) {
       const toolDelta = toolDeltas[position]
       if (!toolDelta || typeof toolDelta !== 'object') continue
-      const index = typeof toolDelta.index === 'number' ? toolDelta.index : position
+      const rawId =
+        typeof toolDelta.id === 'string' && toolDelta.id.trim() && toolDelta.id.trim() !== 'null'
+          ? toolDelta.id.trim()
+          : undefined
+      let index: number | string
+      if (typeof toolDelta.index === 'number' && Number.isFinite(toolDelta.index)) {
+        index = toolDelta.index
+      } else if (rawId !== undefined) {
+        index = `id:${rawId}`
+      } else if (toolDeltas.length === 1 && state.latestToolKey !== undefined) {
+        index = state.latestToolKey
+      } else {
+        index = `pos:${position}`
+      }
       let entry = state.tools.get(index)
       if (!entry) {
-        const rawId = typeof toolDelta.id === 'string' && toolDelta.id.trim() && toolDelta.id.trim() !== 'null'
-          ? toolDelta.id.trim()
-          : `generated:${index}`
-        entry = { id: state.normalizeId(rawId), name: '', args: '', started: false }
+        entry = {
+          id: state.normalizeId(rawId ?? `generated:${String(index)}`),
+          name: '',
+          args: '',
+          started: false,
+        }
         state.tools.set(index, entry)
-      } else if (typeof toolDelta.id === 'string' && toolDelta.id.trim()) {
-        entry.id = state.normalizeId(toolDelta.id.trim())
+      } else if (rawId !== undefined) {
+        entry.id = state.normalizeId(rawId)
       }
+      state.latestToolKey = index
       if (typeof toolDelta.function?.name === 'string' && toolDelta.function.name) {
         entry.name = toolDelta.function.name
       }
@@ -420,16 +444,23 @@ export function processMistralChunk(chunk: any, sink: ProtocolSink, state: Mistr
       if (entry.name && !entry.started) {
         entry.started = true
         state.hasToolCalls = true
-        sink.toolStart(`mistral-tool-${index}`, entry.id, entry.name)
+        sink.toolStart(`mistral-tool-${String(index)}`, entry.id, entry.name)
       }
       if (entry.started && entry.args) {
-        sink.toolArgs(`mistral-tool-${index}`, entry.args)
+        sink.toolArgs(`mistral-tool-${String(index)}`, entry.args)
         entry.args = ''
       }
     }
   }
   if (typeof choice.finish_reason === 'string' && choice.finish_reason) {
     state.finishReason = choice.finish_reason
+    if (choice.finish_reason === 'error' || choice.finish_reason === 'network_error') {
+      state.failed = true
+      sink.fail(
+        (typeof choice.error?.message === 'string' && choice.error.message) ||
+          `Mistral stream ended with ${choice.finish_reason}`,
+      )
+    }
   }
 }
 
@@ -440,17 +471,121 @@ export function finalizeMistralState(sink: ProtocolSink, state: MistralParserSta
     if (!entry.started) {
       entry.started = true
       state.hasToolCalls = true
-      sink.toolStart(`mistral-tool-${index}`, entry.id, entry.name)
-      if (entry.args) sink.toolArgs(`mistral-tool-${index}`, entry.args)
+      sink.toolStart(`mistral-tool-${String(index)}`, entry.id, entry.name)
+      if (entry.args) sink.toolArgs(`mistral-tool-${String(index)}`, entry.args)
       entry.args = ''
     }
-    sink.toolDone(`mistral-tool-${index}`)
+    sink.toolDone(`mistral-tool-${String(index)}`)
   }
   state.tools.clear()
   sink.finish(
     mistralFinishReason(state.finishReason, state.hasToolCalls),
     state.usage,
   )
+}
+
+function mistralJsonToSSE(
+  json: Json,
+  resolved: ResolvedOpenCodeModel,
+  requestedModel: string,
+  toolCompat: ToolCompat,
+  normalizeId: (id: string) => string,
+): Response {
+  const collector = createCollectorSink(resolved, requestedModel, toolCompat)
+  const state: MistralParserState = {
+    hasToolCalls: false,
+    usage: {},
+    tools: new Map(),
+    normalizeId,
+    done: false,
+    failed: false,
+  }
+  const choice = json?.choices?.[0]
+  const message = choice?.message ?? {}
+  const nonStream: Json = {
+    choices: [{ delta: message, finish_reason: choice?.finish_reason }],
+    usage: json?.usage,
+  }
+  processMistralChunk(nonStream, collector, state)
+  if (state.failed) {
+    throw new Error(json?.error?.message || 'Mistral request failed')
+  }
+  const message2 = collector.build(
+    mistralFinishReason(state.finishReason, state.hasToolCalls),
+    state.usage,
+  )
+  let out = sseEvent({
+    type: 'message_start',
+    message: {
+      ...message2,
+      content: [],
+      stop_reason: null,
+      usage: { ...message2.usage, output_tokens: 0 },
+    },
+  })
+  let index = 0
+  for (const block of message2.content) {
+    if (block.type === 'text') {
+      out += sseEvent({
+        type: 'content_block_start',
+        index,
+        content_block: { type: 'text', text: '' },
+      })
+      if (block.text) {
+        out += sseEvent({
+          type: 'content_block_delta',
+          index,
+          delta: { type: 'text_delta', text: block.text },
+        })
+      }
+    } else if (block.type === 'thinking') {
+      out += sseEvent({
+        type: 'content_block_start',
+        index,
+        content_block: { type: 'thinking', thinking: '' },
+      })
+      if (block.thinking) {
+        out += sseEvent({
+          type: 'content_block_delta',
+          index,
+          delta: { type: 'thinking_delta', thinking: block.thinking },
+        })
+      }
+    } else if (block.type === 'tool_use') {
+      out += sseEvent({
+        type: 'content_block_start',
+        index,
+        content_block: { type: 'tool_use', id: block.id, name: block.name, input: {} },
+      })
+      out += sseEvent({
+        type: 'content_block_delta',
+        index,
+        delta: { type: 'input_json_delta', partial_json: JSON.stringify(block.input ?? {}) },
+      })
+    } else {
+      continue
+    }
+    out += sseEvent({ type: 'content_block_stop', index })
+    index += 1
+  }
+  out += sseEvent({
+    type: 'message_delta',
+    delta: { stop_reason: message2.stop_reason, stop_sequence: null },
+    usage: {
+      input_tokens: message2.usage.input_tokens,
+      output_tokens: message2.usage.output_tokens,
+      cache_read_input_tokens: message2.usage.cache_read_input_tokens ?? 0,
+      cache_creation_input_tokens: message2.usage.cache_creation_input_tokens ?? 0,
+    },
+  })
+  out += sseEvent({ type: 'message_stop' })
+  return new Response(out, {
+    status: 200,
+    headers: {
+      'content-type': 'text/event-stream; charset=utf-8',
+      'cache-control': 'no-cache',
+    },
+  })
 }
 
 export async function handleMistralRequest(
@@ -510,7 +645,7 @@ export async function handleMistralRequest(
   if (!contentType.includes('text/event-stream')) {
     try {
       const json = await upstream.json()
-      return jsonToSSE(json, resolved, requestedModel, toolCompat)
+      return mistralJsonToSSE(json, resolved, requestedModel, toolCompat, normalizeId)
     } catch (error: any) {
       return anthropicErrorResponse(
         502,
@@ -553,7 +688,7 @@ export async function handleMistralRequest(
       )
       if (streamSignal.aborted) return
       if (state.failed) return
-      if (!sawDone && state.finishReason === undefined) {
+      if (state.finishReason === undefined) {
         sink.fail('OpenCode stream ended before completion.')
         return
       }

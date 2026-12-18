@@ -951,7 +951,8 @@ function resolveApiBaseURL(
     const subPath = languageApi ? definition.apiPaths?.[languageApi] : undefined
     return subPath ? `${root}${subPath}` : `${root}/openai/v1`
   }
-  const configured = getConfiguredProviderBaseURL(provider)
+  const configured =
+    provider?.untrustedEndpoint === true ? undefined : getConfiguredProviderBaseURL(provider)
   if (configured) return configured
   if (metadata) {
     const entry = apiCatalogProtocol(api)

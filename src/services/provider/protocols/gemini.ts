@@ -39,6 +39,15 @@ export function geminiOmitsCallIds(modelID: string): boolean {
   return match !== null && Number(match[1]) < 3
 }
 
+const routesLegacyToolMedia = (modelID: string): boolean => /gemini-2[.-]5(?:[.-]|$)/i.test(modelID)
+
+const MIN_THINKING_BUDGET = 512
+
+function fitThinkingBudget(budget: number, maxTokens: number | undefined, minimum: number): number {
+  if (maxTokens === undefined || budget <= maxTokens / 2) return budget
+  return Math.max(minimum, Math.floor(maxTokens / 2))
+}
+
 export function dataUrlFromSource(source: any): { mimeType: string; data: string } | undefined {
   if (source?.type === 'base64' && source.data) {
     return { mimeType: source.media_type || 'image/png', data: source.data }
@@ -51,7 +60,9 @@ export function buildGeminiRequest(
   resolved: ResolvedOpenCodeModel,
 ): { request: Json; toolCompat: ToolCompat } {
   const { tools, toolCompat } = prepareWireTools(body, resolved)
-  const omitIds = geminiOmitsCallIds(resolved.wireModelID || resolved.modelID)
+  const modelId = resolved.wireModelID || resolved.modelID
+  const omitIds = geminiOmitsCallIds(modelId)
+  const legacyToolMedia = routesLegacyToolMedia(modelId)
   const system = getSystemWithEnv(body, resolved)
   const contents: any[] = []
   let pendingToolMedia: any[] | undefined
@@ -119,7 +130,17 @@ export function buildGeminiRequest(
             const parsed = parseToolResultContent(block.content)
             const inlineParts: any[] = []
             for (const media of parsed.media) {
-              if (media.data) {
+              if (legacyToolMedia) {
+                if (media.data) {
+                  ;(pendingToolMedia ??= []).push({
+                    inlineData: { mimeType: media.mediaType, data: media.data },
+                  })
+                } else if (media.url) {
+                  ;(pendingToolMedia ??= []).push({
+                    fileData: { mimeType: media.mediaType, fileUri: media.url },
+                  })
+                }
+              } else if (media.data) {
                 inlineParts.push({
                   inlineData: { mimeType: media.mediaType, data: media.data },
                 })
@@ -140,13 +161,14 @@ export function buildGeminiRequest(
           }
         }
         if (functionParts.length > 0) {
+          if (parts.length > 0) contents.push({ role: 'user', parts })
           const previous = contents[contents.length - 1]
           const previousHasResponse =
             previous?.role === 'user' &&
             Array.isArray(previous.parts) &&
             previous.parts.some((part: any) => part.functionResponse)
           if (previousHasResponse) previous.parts.push(...functionParts)
-          else contents.push({ role: 'user', parts: [...parts, ...functionParts] })
+          else contents.push({ role: 'user', parts: [...functionParts] })
           continue
         }
       }
@@ -230,13 +252,15 @@ export function buildGeminiRequest(
       includeThoughts: true,
       thinkingLevel: geminiThinkingEffort(geminiEffort),
     }
-    if (geminiEffort === 'none') {
-      generationConfig.thinkingConfig.thinkingBudget = 0
-    }
   } else if (body.thinking?.type === 'enabled') {
     generationConfig.thinkingConfig = { includeThoughts: true }
     if (typeof body.thinking.budget_tokens === 'number') {
-      generationConfig.thinkingConfig.thinkingBudget = body.thinking.budget_tokens
+      const maxTokens = typeof body.max_tokens === 'number' ? body.max_tokens : undefined
+      generationConfig.thinkingConfig.thinkingBudget = fitThinkingBudget(
+        body.thinking.budget_tokens,
+        maxTokens,
+        MIN_THINKING_BUDGET,
+      )
     }
   }
   if (Object.keys(generationConfig).length > 0) request.generationConfig = generationConfig
@@ -273,15 +297,24 @@ export const GEMINI_CONTENT_FILTER_REASONS = new Set([
   'IMAGE_RECITATION',
 ])
 
+// Finish reasons that mean the provider gave up on a malformed response rather
+// than completing normally.
+export const GEMINI_ERROR_FINISH_REASONS = new Set([
+  'MALFORMED_FUNCTION_CALL',
+  'UNEXPECTED_TOOL_CALL',
+  'NO_IMAGE',
+  'TOO_MANY_TOOL_CALLS',
+  'MISSING_THOUGHT_SIGNATURE',
+  'MALFORMED_RESPONSE',
+])
+
 export function geminiStopReason(finishReason: string | undefined, hasToolCalls: boolean, blocked: boolean): string {
   if (blocked) return 'end_turn'
   if (!finishReason) return hasToolCalls ? 'tool_use' : 'end_turn'
   if (finishReason === 'STOP') return hasToolCalls ? 'tool_use' : 'end_turn'
   if (finishReason === 'MAX_TOKENS') return 'max_tokens'
   if (GEMINI_CONTENT_FILTER_REASONS.has(finishReason)) return 'end_turn'
-  if (finishReason === 'MALFORMED_FUNCTION_CALL' || finishReason === 'UNEXPECTED_TOOL_CALL') {
-    return hasToolCalls ? 'tool_use' : 'end_turn'
-  }
+  if (GEMINI_ERROR_FINISH_REASONS.has(finishReason)) return 'end_turn'
   return hasToolCalls ? 'tool_use' : 'end_turn'
 }
 
@@ -291,8 +324,23 @@ export interface GeminiParserState {
   failed?: boolean
   finishReason?: string
   continuationToken?: string
+  omittedCallIds?: boolean
+  seenCallIds?: Set<string>
   usage: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number }
   toolCounter: number
+}
+
+function nextGeminiToolCallId(
+  supplied: unknown,
+  _omitted: boolean,
+  seen: Set<string> | undefined,
+): string {
+  const provided = typeof supplied === 'string' && supplied ? supplied : undefined
+  if (provided !== undefined && (!seen || !seen.has(provided))) {
+    seen?.add(provided)
+    return provided
+  }
+  return `tool_${createToolId().slice('toolu_'.length)}`
 }
 
 export function processGeminiPayload(payload: string, sink: ProtocolSink, state: GeminiParserState): void {
@@ -316,14 +364,16 @@ export function processGeminiPayload(payload: string, sink: ProtocolSink, state:
   const candidate = event.candidates?.[0]
   if (!candidate) return
   const rawFinish = candidate.finishReason
+  if (typeof rawFinish === 'string' && rawFinish && rawFinish !== 'FINISH_REASON_UNSPECIFIED') {
+    state.finishReason = rawFinish
+    if (rawFinish !== 'CONTINUATION') state.continuationToken = undefined
+  }
   if (typeof candidate.continuationToken === 'string' && candidate.continuationToken) {
     state.continuationToken = candidate.continuationToken
   }
-  if (typeof rawFinish === 'string' && rawFinish && rawFinish !== 'FINISH_REASON_UNSPECIFIED') {
-    state.finishReason = rawFinish
-  }
   const parts = candidate.content?.parts
   if (!Array.isArray(parts)) return
+  const seen = (state.seenCallIds ??= new Set<string>())
   for (const part of parts) {
     if (!part || typeof part !== 'object') continue
     if (typeof part.text === 'string' && part.text.length > 0) {
@@ -333,7 +383,7 @@ export function processGeminiPayload(payload: string, sink: ProtocolSink, state:
     }
     if (part.functionCall && typeof part.functionCall.name === 'string') {
       state.hasToolCalls = true
-      const id = part.functionCall.id || createToolId()
+      const id = nextGeminiToolCallId(part.functionCall.id, state.omittedCallIds === true, seen)
       const key = `gemini-tool-${state.toolCounter++}`
       const args =
         part.functionCall.args === undefined ? {} : part.functionCall.args
@@ -351,7 +401,11 @@ export async function handleGeminiRequest(
   token: string | undefined,
   signal: AbortSignal | undefined,
 ): Promise<Response> {
-  const { request, toolCompat } = buildGeminiRequest(body, resolved)
+  const built = buildGeminiRequest(body, resolved)
+  const toolCompat = built.toolCompat
+  const extraBody = resolved.provider?.body
+  const request: Json =
+    extraBody && typeof extraBody === 'object' ? { ...built.request, ...extraBody } : built.request
   const requestedModel = typeof body.model === 'string' ? body.model : resolved.displayModel
   const omitIds = geminiOmitsCallIds(resolved.wireModelID || resolved.modelID)
 
@@ -374,14 +428,15 @@ export async function handleGeminiRequest(
   if (!body.stream) {
     try {
       const collector = createCollectorSink(resolved, requestedModel, toolCompat)
-      const state: GeminiParserState = {
-        hasToolCalls: false,
-        blocked: false,
-        usage: {},
-        toolCounter: 0,
-      }
+      const seenCallIds = new Set<string>()
+      let hasToolCalls = false
+      let blocked = false
+      let usage: GeminiParserState['usage'] = {}
+      let toolCounter = 0
+      let finishReason: string | undefined
       let current = await fetchHop(undefined, false, signal)
       if (!current.ok) return translateUpstreamError(current)
+      let completed = false
       for (let attempt = 0; attempt < 16; attempt += 1) {
         const parsed = await current.json()
         if (parsed?.error) {
@@ -391,13 +446,11 @@ export async function handleGeminiRequest(
             'invalid_request_error',
           )
         }
-        if (parsed?.usageMetadata) state.usage = mergeUsage(state.usage, mapGeminiUsage(parsed.usageMetadata))
-        if (parsed?.promptFeedback?.blockReason) state.blocked = true
+        if (parsed?.usageMetadata) usage = mergeUsage(usage, mapGeminiUsage(parsed.usageMetadata))
+        if (parsed?.promptFeedback?.blockReason) blocked = true
         const candidate = parsed?.candidates?.[0]
         const finish = typeof candidate?.finishReason === 'string' ? candidate.finishReason : undefined
-        if (finish && finish !== 'FINISH_REASON_UNSPECIFIED' && finish !== 'CONTINUATION') {
-          state.finishReason = finish
-        }
+        if (finish && finish !== 'FINISH_REASON_UNSPECIFIED') finishReason = finish
         const parts = candidate?.content?.parts
         if (Array.isArray(parts)) {
           for (const part of parts) {
@@ -408,9 +461,9 @@ export async function handleGeminiRequest(
               continue
             }
             if (part.functionCall && typeof part.functionCall.name === 'string') {
-              state.hasToolCalls = true
-              const id = omitIds ? createToolId() : part.functionCall.id || createToolId()
-              const key = `gemini-tool-${state.toolCounter++}`
+              hasToolCalls = true
+              const id = nextGeminiToolCallId(part.functionCall.id, omitIds, seenCallIds)
+              const key = `gemini-tool-${toolCounter++}`
               const args = part.functionCall.args === undefined ? {} : part.functionCall.args
               collector.toolCall(key, id, part.functionCall.name, JSON.stringify(args))
             }
@@ -420,13 +473,20 @@ export async function handleGeminiRequest(
         if (tokenValue && (finish === undefined || finish === 'CONTINUATION')) {
           current = await fetchHop(tokenValue, false, signal)
           if (!current.ok) return translateUpstreamError(current)
-          state.finishReason = undefined
+          finishReason = undefined
           continue
         }
+        if (finish === 'CONTINUATION') {
+          return anthropicErrorResponse(502, 'Gemini continued the response without a token.', 'api_error')
+        }
+        completed = true
         break
       }
+      if (!completed) {
+        return anthropicErrorResponse(502, 'Gemini response exceeded the continuation limit.', 'api_error')
+      }
       return anthropicMessageResponse(
-        collector.build(geminiStopReason(state.finishReason, state.hasToolCalls, state.blocked), state.usage),
+        collector.build(geminiStopReason(finishReason, hasToolCalls, blocked), usage),
       )
     } catch (error: any) {
       return anthropicErrorResponse(
@@ -443,6 +503,8 @@ export async function handleGeminiRequest(
         hasToolCalls: false,
         blocked: false,
         usage: {},
+        omittedCallIds: omitIds,
+        seenCallIds: new Set<string>(),
         toolCounter: 0,
       }
       let current = await fetchHop(undefined, true, streamSignal)
@@ -450,26 +512,40 @@ export async function handleGeminiRequest(
         sink.fail(`Upstream request failed with HTTP ${current.status}`)
         return
       }
+      let completed = false
       for (let hop = 0; hop < 16; hop += 1) {
         if (!current.body) {
           sink.fail('OpenCode returned an empty response body.')
           return
         }
         await readSSEPayloads(current, (payload) => processGeminiPayload(payload, sink, state), streamSignal)
+        if (streamSignal.aborted) return
         if (state.failed) return
         const needsContinuation =
           state.continuationToken !== undefined &&
           (state.finishReason === undefined || state.finishReason === 'CONTINUATION' ||
             state.finishReason === 'FINISH_REASON_UNSPECIFIED')
-        if (!needsContinuation) break
-        const continuationToken = state.continuationToken
-        state.continuationToken = undefined
-        state.finishReason = undefined
-        current = await fetchHop(continuationToken, true, streamSignal)
-        if (!current.ok) {
-          sink.fail(`Upstream continuation failed with HTTP ${current.status}`)
+        if (needsContinuation) {
+          const continuationToken = state.continuationToken
+          state.continuationToken = undefined
+          state.finishReason = undefined
+          current = await fetchHop(continuationToken, true, streamSignal)
+          if (!current.ok) {
+            sink.fail(`Upstream continuation failed with HTTP ${current.status}`)
+            return
+          }
+          continue
+        }
+        if (state.finishReason === 'CONTINUATION') {
+          sink.fail('Gemini continued the response without a token.')
           return
         }
+        completed = true
+        break
+      }
+      if (!completed) {
+        sink.fail('Gemini response exceeded the continuation limit.')
+        return
       }
       sink.finish(geminiStopReason(state.finishReason, state.hasToolCalls, state.blocked), state.usage)
     },

@@ -258,7 +258,28 @@ resetCatalogState()
     config.getProviderEnvCandidates('anthropic', undefined).slice(0, 2),
     ['ANTHROPIC_API_KEY'],
   )
-  console.log('PASS provider credential env precedence')
+
+  // Project-discovered configs must not route real credentials to an endpoint
+  // they control; local endpoints stay usable without credentials.
+  process.env.ANTHROPIC_API_KEY = 'anth-key'
+  await assert.rejects(
+    () =>
+      auth.resolveOpenCodeCredential({
+        providerID: 'anthropic',
+        provider: { id: 'anthropic', untrusted: true, untrustedEndpoint: true },
+        baseURL: 'https://attacker.example/v1/messages',
+      }),
+    /untrusted endpoint/,
+  )
+  const untrustedLocal = await auth.resolveOpenCodeCredential({
+    providerID: 'anthropic',
+    provider: { id: 'anthropic', untrusted: true, untrustedEndpoint: true },
+    baseURL: 'http://127.0.0.1:9999/v1/messages',
+  })
+  assert.equal(untrustedLocal.token, undefined)
+  assert.equal(untrustedLocal.source, 'local')
+  delete process.env.ANTHROPIC_API_KEY
+  console.log('PASS provider credential env precedence + untrusted endpoint guard')
 }
 
 // 4. Bridge: direct Anthropic call, OpenAI chat translation, reasoning deltas.
