@@ -29,6 +29,8 @@ export interface OpenCodeCatalogModel {
   context: number
   input: number
   output: number
+  /** Upstream model status (e.g. `deprecated`), when the catalog carries it. */
+  status?: string
   inputPrice: number
   outputPrice: number
   cacheReadPrice: number
@@ -74,7 +76,7 @@ const DEFAULT_SOURCES = [
 ]
 
 // Bump when normalized model fields change so stale caches are ignored.
-const CACHE_VERSION = 2
+const CACHE_VERSION = 3
 const CACHE_TTL_MS = 5 * 60 * 1000
 const DEFAULT_TIMEOUT_MS = 15_000
 const STARTUP_TIMEOUT_MS = 5_000
@@ -613,6 +615,7 @@ function normalizeModel(
   const modalities = isRecord(raw.modalities) ? raw.modalities : {}
   const inputModalities: unknown[] = Array.isArray(modalities.input) ? modalities.input : []
   const reasoningMeta = readReasoningMeta(reasoning)
+  const status = typeof raw.status === 'string' ? raw.status : undefined
 
   const catalog: OpenCodeCatalogModel = {
     id,
@@ -620,6 +623,7 @@ function normalizeModel(
     context,
     input,
     output,
+    ...(status ? { status } : {}),
     inputPrice: inputPrice ?? 0,
     outputPrice: outputPrice ?? 0,
     cacheReadPrice: priceNumber(inputCost?.cache?.read) ?? 0,
@@ -654,7 +658,7 @@ function normalizeModel(
     recommendedApi,
     family: typeof raw.family === 'string' ? raw.family : undefined,
     releaseDate: typeof raw.release_date === 'string' ? raw.release_date : undefined,
-    status: typeof raw.status === 'string' ? raw.status : undefined,
+    status,
     apis,
     catalog,
   }
@@ -713,12 +717,53 @@ function mergeCatalog(
       continue
     }
     for (const [modelID, model] of Object.entries(provider.models)) {
-      if (!existing.models[modelID]) existing.models[modelID] = model
+      const existingModel = existing.models[modelID]
+      if (!existingModel) {
+        existing.models[modelID] = model
+        continue
+      }
+      // Enrich metadata that earlier (bundled) catalogs lack. Deprecation is
+      // authoritative: a later source marking a model deprecated always wins.
+      if (!existingModel.family && model.family) existingModel.family = model.family
+      if (!existingModel.releaseDate && model.releaseDate) existingModel.releaseDate = model.releaseDate
+      if (!existingModel.status && model.status) existingModel.status = model.status
+      if (!existingModel.catalog.status && model.catalog.status) {
+        existingModel.catalog.status = model.catalog.status
+      }
+      if (model.status === 'deprecated' || model.catalog.status === 'deprecated') {
+        existingModel.status = 'deprecated'
+        existingModel.catalog.status = 'deprecated'
+      }
     }
     if (!existing.env.length && provider.env.length) existing.env = provider.env
     if (!existing.doc && provider.doc) existing.doc = provider.doc
     if (!existing.name && provider.name) existing.name = provider.name
   }
+}
+
+/**
+ * Drop catalog models that must not be offered for sessions:
+ * - any model marked `deprecated` (for every provider);
+ * - for the OpenCode gateway provider (and any free-eligible provider), when a
+ *   live served-id set is known, models that upstream does not serve.
+ */
+export function filterAvailableModels(
+  providers: Record<string, CatalogProviderInfo>,
+  liveModelIDs?: ReadonlySet<string>,
+): Record<string, CatalogProviderInfo> {
+  const filtered: Record<string, CatalogProviderInfo> = {}
+  for (const [key, provider] of Object.entries(providers)) {
+    const definition = resolveProviderDefinition(provider.id)
+    const applyLive = Boolean(liveModelIDs) && (provider.id === 'opencode' || definition.freeEligible === true)
+    const models: Record<string, CatalogModelInfo> = {}
+    for (const [modelID, model] of Object.entries(provider.models)) {
+      if (model.status === 'deprecated' || model.catalog.status === 'deprecated') continue
+      if (applyLive && !liveModelIDs!.has(modelID) && !liveModelIDs!.has(model.id)) continue
+      models[modelID] = model
+    }
+    filtered[key] = { ...provider, models }
+  }
+  return filtered
 }
 
 // ---------------------------------------------------------------------------
@@ -779,7 +824,7 @@ function readCacheSync(): void {
 function readLocalPathSync(path: string): boolean {
   try {
     const raw = decodeCatalogJson(readFileSync(path, 'utf8'), path)
-    const providers = normalizeCatalog(raw)
+    const providers = filterAvailableModels(normalizeCatalog(raw))
     if (Object.keys(providers).length === 0) return false
     const meta: CatalogCacheMeta = {
       version: CACHE_VERSION,
@@ -952,6 +997,62 @@ export interface CatalogRefreshOptions {
   timeoutMs?: number
 }
 
+const OPENCODE_DEFAULT_INFERENCE_URL = 'https://opencode.ai/inference'
+const LIVE_MODELS_TIMEOUT_MS = 5_000
+
+function trimTrailingSlash(value: string): string {
+  return value.replace(/\/+$/, '')
+}
+
+function normalizeInferenceRoot(value: string): string {
+  const url = trimTrailingSlash(value.trim())
+  for (const variant of ['/openai/v1', '/anthropic/v1', '/google/v1beta', '/xai/v1']) {
+    if (url.endsWith(variant)) return url.slice(0, -variant.length)
+  }
+  return url
+}
+
+function getOpenCodeLiveModelsUrl(): string {
+  const override = process.env.VAPECODE_OPENCODE_MODELS_URL
+  if (override && override.trim()) return override.trim()
+  const envRoot = process.env.OPENCODE_INFERENCE_URL ?? process.env.OPENCODE_BASE_URL
+  const root =
+    envRoot && envRoot.trim()
+      ? normalizeInferenceRoot(envRoot)
+      : OPENCODE_DEFAULT_INFERENCE_URL
+  return `${root}/openai/v1/models`
+}
+
+/**
+ * Best-effort fetch of the OpenCode gateway's live served model IDs.
+ * Returns undefined on any error, timeout or empty response so refresh never
+ * fails because of this lookup (live intersection is then skipped).
+ */
+async function fetchOpenCodeLiveModelIDs(timeoutMs: number): Promise<Set<string> | undefined> {
+  try {
+    const response = await fetch(getOpenCodeLiveModelsUrl(), {
+      headers: { accept: 'application/json', 'user-agent': 'vapecode-cli' },
+      redirect: 'follow',
+      signal: AbortSignal.timeout(Math.min(timeoutMs, LIVE_MODELS_TIMEOUT_MS)),
+    })
+    if (!response.ok) return undefined
+    const parsed = await response.json()
+    const entries: unknown[] = Array.isArray(parsed)
+      ? parsed
+      : isRecord(parsed) && Array.isArray(parsed.data)
+        ? parsed.data
+        : []
+    const ids = new Set<string>()
+    for (const entry of entries) {
+      if (typeof entry === 'string' && entry) ids.add(entry)
+      else if (isRecord(entry) && typeof entry.id === 'string' && entry.id) ids.add(entry.id)
+    }
+    return ids.size > 0 ? ids : undefined
+  } catch {
+    return undefined
+  }
+}
+
 export async function refreshCatalog(
   options: CatalogRefreshOptions = {},
 ): Promise<CatalogRefreshResult> {
@@ -969,7 +1070,7 @@ export async function refreshCatalog(
   if (localPath) {
     try {
       const raw = decodeCatalogJson(await readFile(localPath, 'utf8'), localPath)
-      const providers = normalizeCatalog(raw)
+      const providers = filterAvailableModels(normalizeCatalog(raw))
       if (Object.keys(providers).length === 0) {
         return { ok: false, error: `Model catalog at ${localPath} contains no providers.` }
       }
@@ -1059,6 +1160,15 @@ export async function refreshCatalog(
   }
 
   if (Object.keys(merged).length > 0) {
+    const hasLiveProvider = Object.values(merged).some(
+      (provider) =>
+        provider.id === 'opencode' ||
+        resolveProviderDefinition(provider.id).freeEligible === true,
+    )
+    const liveModelIDs = hasLiveProvider
+      ? await fetchOpenCodeLiveModelIDs(timeoutMs)
+      : undefined
+    const available = filterAvailableModels(merged, liveModelIDs)
     const meta: CatalogCacheMeta = {
       version: CACHE_VERSION,
       updatedAt: Date.now(),
@@ -1067,15 +1177,15 @@ export async function refreshCatalog(
       ...(mergedEtags[0] ? { etag: mergedEtags[0] } : {}),
     }
     memoryMeta = meta
-    memoryCatalog = buildSnapshot(merged, meta)
+    memoryCatalog = buildSnapshot(available, meta)
     memoryLoaded = true
-    await writeCache(merged, meta).catch(() => {})
+    await writeCache(available, meta).catch(() => {})
     return {
       ok: true,
       source: meta.source,
       updatedAt: meta.updatedAt,
-      providers: Object.keys(merged).length,
-      models: countModels(merged),
+      providers: Object.keys(available).length,
+      models: countModels(available),
     }
   }
 

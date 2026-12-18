@@ -76,6 +76,8 @@ function isLocalResolvedModel(model: string): boolean {
 function isResolvedModelAvailable(model: string): boolean {
   try {
     const resolved = resolveOpenCodeModel(model)
+    const catalogStatus = (resolved.catalog as { status?: string } | undefined)?.status
+    if (catalogStatus === 'deprecated') return false
     return (
       resolved.free ||
       hasOpenCodeModelAccessSync({
@@ -148,6 +150,8 @@ function addProviderModelOptions(
   const paid: ModelOption[] = []
   const seen = new Set<string>()
   for (const model of Object.values(catalogModels)) {
+    const status = (model as { status?: string }).status
+    if (status === 'deprecated') continue
     const value = `${providerID}/${model.id}`
     if (seen.has(value)) continue
     seen.add(value)

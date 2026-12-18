@@ -555,7 +555,69 @@ try {
   assert.equal(res.status, 401)
   const gate = await res.json()
   assert.match(gate.error.message, /ANTHROPIC_API_KEY/)
-  console.log('PASS bridge provider routing (anthropic direct, deepseek reasoning, openai responses, gating)')
+
+  // 4e. Upstream 400/404 model-not-found errors get a refresh hint.
+  process.env.ANTHROPIC_API_KEY = 'test-anthropic-key'
+  writeFileSync(
+    join(configDir, 'opencode.json'),
+    JSON.stringify({
+      providers: {
+        anthropic: { baseURL: `http://127.0.0.1:${port}/anthropic/v1` },
+      },
+    }),
+  )
+  respond = (_req, serverRes) => {
+    serverRes.writeHead(400, { 'content-type': 'application/json' })
+    serverRes.end(
+      JSON.stringify({
+        error: {
+          type: 'invalid_request_error',
+          code: 'model_not_found',
+          message: 'model not found: exo-free',
+        },
+      }),
+    )
+  }
+  res = await bridgeFetch('http://opencode.local/v1/messages', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      model: 'anthropic/claude-haiku-4-5',
+      max_tokens: 16,
+      messages: [{ role: 'user', content: 'hi' }],
+      stream: false,
+    }),
+  })
+  assert.equal(res.status, 400)
+  const modelMissing = await res.json()
+  assert.equal(modelMissing.error.type, 'invalid_request_error')
+  assert.match(modelMissing.error.message, /model not found: exo-free/)
+  assert.match(modelMissing.error.message, /vapecode models refresh/)
+
+  // Non-model 400 errors stay unchanged.
+  respond = (_req, serverRes) => {
+    serverRes.writeHead(400, { 'content-type': 'application/json' })
+    serverRes.end(
+      JSON.stringify({
+        error: { type: 'invalid_request_error', message: 'max_tokens is required' },
+      }),
+    )
+  }
+  res = await bridgeFetch('http://opencode.local/v1/messages', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({
+      model: 'anthropic/claude-haiku-4-5',
+      max_tokens: 16,
+      messages: [{ role: 'user', content: 'hi' }],
+      stream: false,
+    }),
+  })
+  assert.equal(res.status, 400)
+  const otherBadRequest = await res.json()
+  assert.equal(otherBadRequest.error.type, 'invalid_request_error')
+  assert.doesNotMatch(otherBadRequest.error.message, /vapecode models refresh/)
+  console.log('PASS bridge provider routing (anthropic direct, deepseek reasoning, openai responses, gating, error hints)')
 } finally {
   const closed = new Promise<void>(resolve => server.close(() => resolve()))
   server.closeAllConnections?.()
@@ -587,6 +649,16 @@ try {
   assert.match(auto.label, /\$0/)
   assert.doesNotMatch(auto.label, /free/i)
   assert.match(auto.description, /\$0/)
+
+  // Deprecated catalog models are excluded from the picker (defense in depth).
+  assert(
+    !options.some((option: any) => option.value === 'opencode/exo-free'),
+    'deprecated model must not be offered',
+  )
+  assert(
+    !options.some((option: any) => /exo-free/.test(String(option.label))),
+    'deprecated model label must not appear',
+  )
   delete process.env.OPENROUTER_API_KEY
   console.log('PASS provider-grouped model picker options')
 }

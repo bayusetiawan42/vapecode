@@ -80,6 +80,49 @@ const v2Catalog = {
           },
         },
       },
+      'deprecated-free': {
+        id: 'deprecated-free',
+        type: 'chat',
+        name: 'Deprecated Free',
+        status: 'deprecated',
+        modalities: { input: ['text'], output: ['text'] },
+        capabilities: { tools: { supported: true }, reasoning: { supported: false }, temperature: true },
+        limit: { context: 100000, input: 100000, output: 16000 },
+        cost: {
+          text: {
+            input: { price: 0, cache: { read: 0, write: 0 } },
+            output: { price: 0 },
+          },
+        },
+        recommended_api: 'chat-completions',
+        api: {
+          'chat-completions': {
+            base_url: 'https://example.test/v1',
+            sdk: { aisdk: '@ai-sdk/openai-compatible', opencodeai: '@opencode/openai/chat' },
+          },
+        },
+      },
+      'unserved-test': {
+        id: 'unserved-test',
+        type: 'chat',
+        name: 'Unserved Test',
+        modalities: { input: ['text'], output: ['text'] },
+        capabilities: { tools: { supported: true }, reasoning: { supported: false }, temperature: true },
+        limit: { context: 100000, input: 100000, output: 16000 },
+        cost: {
+          text: {
+            input: { price: 0, cache: { read: 0, write: 0 } },
+            output: { price: 0 },
+          },
+        },
+        recommended_api: 'chat-completions',
+        api: {
+          'chat-completions': {
+            base_url: 'https://example.test/v1',
+            sdk: { aisdk: '@ai-sdk/openai-compatible', opencodeai: '@opencode/openai/chat' },
+          },
+        },
+      },
     },
   },
   testprov: {
@@ -160,9 +203,63 @@ const v1Catalog = {
   },
 }
 
+const mergeSourceA = {
+  opencode: {
+    id: 'opencode',
+    name: 'OpenCode',
+    env: ['OPENCODE_API_KEY'],
+    models: {
+      'merge-target': {
+        id: 'merge-target',
+        type: 'chat',
+        name: 'Merge Target',
+        cost: { text: { input: { price: 0 }, output: { price: 0 } } },
+        api: { 'chat-completions': {} },
+      },
+      'merge-kept': {
+        id: 'merge-kept',
+        type: 'chat',
+        name: 'Merge Kept',
+        cost: { text: { input: { price: 0 }, output: { price: 0 } } },
+        api: { 'chat-completions': {} },
+      },
+    },
+  },
+}
+
+const mergeSourceB = {
+  opencode: {
+    id: 'opencode',
+    name: 'OpenCode',
+    env: ['OPENCODE_API_KEY'],
+    models: {
+      'merge-target': {
+        id: 'merge-target',
+        type: 'chat',
+        name: 'Merge Target',
+        status: 'deprecated',
+        cost: { text: { input: { price: 0 }, output: { price: 0 } } },
+        api: { 'chat-completions': {} },
+      },
+      'merge-kept': {
+        id: 'merge-kept',
+        type: 'chat',
+        name: 'Merge Kept',
+        status: 'active',
+        family: 'merge-family',
+        release_date: '2026-01-01',
+        cost: { text: { input: { price: 0 }, output: { price: 0 } } },
+        api: { 'chat-completions': {} },
+      },
+    },
+  },
+}
+
 const requests: Array<{ url: string; headers: Record<string, any> }> = []
 let v2Etag = '"etag-v2-1"'
 let v2Requests = 0
+// Live OpenCode gateway model IDs served by the mock `/models` endpoint.
+let liveModelIds = ['dynamic-free', 'dynamic-paid', 'dynamic-only-served', 'deprecated-free']
 
 const server = createServer((req: IncomingMessage, res: ServerResponse) => {
   requests.push({ url: req.url ?? '', headers: req.headers })
@@ -182,6 +279,26 @@ const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     res.end(JSON.stringify(v1Catalog))
     return
   }
+  if (req.url === '/models') {
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({ object: 'list', data: liveModelIds.map((id) => ({ id, object: 'model' })) }))
+    return
+  }
+  if (req.url === '/models-fail') {
+    res.writeHead(500, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({ error: 'upstream failed' }))
+    return
+  }
+  if (req.url === '/merge-a') {
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(JSON.stringify(mergeSourceA))
+    return
+  }
+  if (req.url === '/merge-b') {
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(JSON.stringify(mergeSourceB))
+    return
+  }
   res.writeHead(404, { 'content-type': 'application/json' })
   res.end(JSON.stringify({ error: 'not found' }))
 })
@@ -192,10 +309,15 @@ assert(address && typeof address === 'object')
 const port = address.port
 const v2Url = `http://127.0.0.1:${port}/v2`
 const v1Url = `http://127.0.0.1:${port}/v1`
+const modelsUrl = `http://127.0.0.1:${port}/models`
+const modelsFailUrl = `http://127.0.0.1:${port}/models-fail`
+const mergeAUrl = `http://127.0.0.1:${port}/merge-a`
+const mergeBUrl = `http://127.0.0.1:${port}/merge-b`
 
 try {
   // 1. Refresh from a v2 mock server and verify normalization.
   process.env.VAPECODE_MODELS_URL = v2Url
+  process.env.VAPECODE_OPENCODE_MODELS_URL = modelsUrl
   resetCatalogState()
   const first = await refreshCatalog({ force: true })
   assert.equal(first.ok, true)
@@ -242,9 +364,15 @@ try {
   assert.equal(paid.catalog.free, false)
   assert.equal(paid.catalog.reasoningField, 'reasoning')
   const dynamicModels = getOpenCodeModels()
+  // Deprecated models are dropped; active models not served by the gateway's
+  // live /models list are dropped for the OpenCode provider only.
   assert.deepEqual(Object.keys(dynamicModels).sort(), ['dynamic-free', 'dynamic-paid'])
   assert.deepEqual(getOpenCodeFreeModels(), ['dynamic-free'])
   assert.equal(getOpenCodeCatalogModel('dynamic-paid')?.id, 'dynamic-paid')
+  assert.equal(getOpenCodeCatalogModel('deprecated-free'), undefined)
+  assert.equal(getOpenCodeCatalogModel('unserved-test'), undefined)
+  // Non-OpenCode providers are never intersected with the OpenCode gateway list.
+  assert.equal(getCatalogModel('testprov', 'test-model')?.id, 'test-model')
 
   // 2. Cache file written to dataDir/cache/vapecode-models.json.
   const cacheFile = join(dataDir, 'cache', 'vapecode-models.json')
@@ -308,6 +436,67 @@ try {
   // non-chat v1 model skipped
   assert.equal(getCatalogModel('v1prov', 'v1-embedding'), undefined)
   assert.equal(getProviderModelMetadata('v1prov', 'v1-model')?.name, 'V1 Model')
+
+  // 6b. Live /models lookup failure: refresh still succeeds and deprecation
+  // filtering still applies (live intersection is simply skipped).
+  process.env.VAPECODE_MODELS_URL = v2Url
+  process.env.VAPECODE_OPENCODE_MODELS_URL = modelsFailUrl
+  resetCatalogState()
+  const liveFailResult = await refreshCatalog({ force: true })
+  assert.equal(liveFailResult.ok, true)
+  assert.equal(getOpenCodeCatalogModel('deprecated-free'), undefined)
+  assert.equal(getOpenCodeCatalogModel('dynamic-free')?.id, 'dynamic-free')
+  assert.ok(getOpenCodeCatalogModel('unserved-test'))
+
+  // 6c. Merge enrichment across sequential sources: a later source marking a
+  // model deprecated overrides the earlier entry, while non-deprecated
+  // metadata enriches without overwriting existing fields.
+  process.env.VAPECODE_MODELS_URL = `${mergeAUrl},${mergeBUrl}`
+  resetCatalogState()
+  const mergeResult = await refreshCatalog({ force: true })
+  assert.equal(mergeResult.ok, true)
+  assert.equal(getOpenCodeCatalogModel('merge-target'), undefined)
+  const mergeKept = getCatalogModel('opencode', 'merge-kept')
+  assert(mergeKept)
+  assert.equal(mergeKept.status, 'active')
+  assert.equal(mergeKept.family, 'merge-family')
+  assert.equal(mergeKept.releaseDate, '2026-01-01')
+  assert.equal(mergeKept.catalog.status, 'active')
+
+  // 6d. Local-path refresh applies deprecation filtering without any network.
+  const localCatalogPath = join(tempRoot, 'local-catalog.json')
+  writeFileSync(
+    localCatalogPath,
+    JSON.stringify({
+      ...v2Catalog,
+      testprov: {
+        ...v2Catalog.testprov,
+        models: {
+          ...v2Catalog.testprov.models,
+          'deprecated-test-model': {
+            ...v2Catalog.testprov.models['test-model'],
+            id: 'deprecated-test-model',
+            name: 'Deprecated Test Model',
+            status: 'deprecated',
+          },
+        },
+      },
+    }),
+  )
+  process.env.VAPECODE_MODELS_PATH = localCatalogPath
+  const requestsBeforeLocal = requests.length
+  resetCatalogState()
+  const localResult = await refreshCatalog({ force: true })
+  assert.equal(localResult.ok, true)
+  assert.equal(requests.length, requestsBeforeLocal)
+  assert.equal(getOpenCodeCatalogModel('deprecated-free'), undefined)
+  assert.equal(getOpenCodeCatalogModel('dynamic-free')?.id, 'dynamic-free')
+  assert.equal(getCatalogModel('testprov', 'deprecated-test-model'), undefined)
+  assert.equal(getCatalogModel('testprov', 'test-model')?.id, 'test-model')
+  delete process.env.VAPECODE_MODELS_PATH
+  delete process.env.OPENCODE_MODELS_PATH
+  process.env.VAPECODE_MODELS_URL = v2Url
+  process.env.VAPECODE_OPENCODE_MODELS_URL = modelsUrl
 
   // 7. Offline mode: no network, no bundled fallback catalog.
   process.env.VAPECODE_MODELS_OFFLINE = '1'

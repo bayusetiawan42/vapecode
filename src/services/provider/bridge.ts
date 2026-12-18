@@ -3074,6 +3074,18 @@ function anthropicErrorResponse(
   )
 }
 
+function isUpstreamModelNotFound(status: number, parsed: any, error: any, message: string): boolean {
+  if (status !== 400 && status !== 404) return false
+  const code = typeof error?.code === 'string' ? error.code.toLowerCase() : ''
+  if (code === 'model_not_found') return true
+  const haystack = `${typeof message === 'string' ? message : ''} ${
+    typeof parsed?.message === 'string' ? parsed.message : ''
+  }`.toLowerCase()
+  return /model_not_found|model not found|does not exist|unknown model|invalid model/.test(
+    haystack,
+  )
+}
+
 async function translateUpstreamError(response: Response): Promise<Response> {
   const text = await response.text().catch(() => '')
   let parsed: any
@@ -3083,11 +3095,14 @@ async function translateUpstreamError(response: Response): Promise<Response> {
     parsed = undefined
   }
   const error = parsed?.error ?? parsed
-  const message =
+  let message =
     (typeof error?.message === 'string' && error.message) ||
     (typeof parsed?.message === 'string' && parsed.message) ||
     (text && text.trim().slice(0, 2000)) ||
     `Upstream request failed with HTTP ${response.status}`
+  if (isUpstreamModelNotFound(response.status, parsed, error, message)) {
+    message += ' Run `vapecode models refresh` if this model was recently removed or renamed.'
+  }
   const type = mapErrorType(response.status, error?.type)
   const preserved = new Headers()
   for (const name of ['x-should-retry', 'retry-after']) {

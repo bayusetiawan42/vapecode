@@ -6,6 +6,62 @@
       "OPENCODE_API_KEY"
     ],
     "models": {
+      "exo-free": {
+        "id": "exo-free",
+        "name": "Exo Free (deprecated)",
+        "type": "chat",
+        "status": "deprecated",
+        "modalities": {
+          "input": [
+            "text",
+            "image"
+          ],
+          "output": [
+            "text"
+          ]
+        },
+        "capabilities": {
+          "tools": {
+            "supported": true
+          },
+          "reasoning": {
+            "supported": true,
+            "effort": [
+              "high"
+            ]
+          },
+          "temperature": false
+        },
+        "limit": {
+          "context": 1048576,
+          "input": 1048576,
+          "output": 131072
+        },
+        "cost": {
+          "text": {
+            "input": {
+              "price": 0,
+              "cache": {
+                "read": 0,
+                "write": 0
+              }
+            },
+            "output": {
+              "price": 0
+            }
+          }
+        },
+        "recommended_api": "chat-completions",
+        "api": {
+          "chat-completions": {
+            "base_url": "https://opencode.ai/inference/openai/v1",
+            "sdk": {
+              "aisdk": "@ai-sdk/openai-compatible",
+              "opencodeai": "@opencode/openai/chat"
+            }
+          }
+        }
+      },
       "deepseek-v4.1-flash-free": {
         "id": "deepseek-v4.1-flash-free",
         "name": "DeepSeek V4.1 Flash Free",
