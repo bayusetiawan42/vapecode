@@ -1271,6 +1271,265 @@ try {
   assert.equal(mistDelta.usage.cache_read_input_tokens, 2)
   assert.equal(mistEvents.at(-1)?.type, 'message_stop')
   console.log('PASS mistral chat streaming + tool id normalization')
+
+  // 17. Gemini non-stream requests must hit :generateContent (not the
+  // streaming :streamGenerateContent endpoint) and parse JSON directly.
+  respondWith = (req, res) => {
+    assert.equal(req.url, '/custom/gemini/models/gemini-2.0-flash:generateContent')
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(
+      JSON.stringify({
+        candidates: [
+          {
+            content: {
+              role: 'model',
+              parts: [
+                { text: 'Nonstream gemini' },
+                { functionCall: { id: 'gem_ns_1', name: 'Read', args: { file_path: 'README.md' } } },
+              ],
+            },
+            finishReason: 'STOP',
+          },
+        ],
+        usageMetadata: { promptTokenCount: 5, candidatesTokenCount: 3 },
+      }),
+    )
+  }
+  res = await call({
+    model: 'gemmock/gemini-2.0-flash',
+    max_tokens: 100,
+    tools: [
+      {
+        name: 'Read',
+        description: 'Read a file',
+        input_schema: {
+          type: 'object',
+          properties: { file_path: { type: 'string' } },
+          required: ['file_path'],
+        },
+      },
+    ],
+    messages: [{ role: 'user', content: 'Explain nonstream' }],
+    stream: false,
+  })
+  assert.equal(res.status, 200)
+  const gemJson = await res.json()
+  const gemJsonText = gemJson.content.find((b: any) => b.type === 'text')?.text
+  assert.equal(gemJsonText, 'Nonstream gemini')
+  const gemJsonTool = gemJson.content.find((b: any) => b.type === 'tool_use')
+  assert.equal(gemJsonTool.name, 'Read')
+  assert.deepEqual(gemJsonTool.input, { file_path: 'README.md' })
+  assert.equal(gemJson.stop_reason, 'tool_use')
+  assert.equal(gemJson.usage.input_tokens, 5)
+  assert.equal(gemJson.usage.output_tokens, 3)
+  console.log('PASS gemini non-stream uses :generateContent + JSON parse')
+
+  // 18. SSE error payloads mid-stream surface as an Anthropic error event
+  // instead of being silently dropped.
+  respondWith = (_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    res.write(
+      `data: ${JSON.stringify({
+        id: 'chatcmpl-errmid',
+        choices: [{ index: 0, delta: { content: 'partial' } }],
+      })}\n\n`,
+    )
+    res.write(
+      `data: ${JSON.stringify({ error: { message: 'upstream exploded', type: 'server_error' } })}\n\n`,
+    )
+    res.end()
+  }
+  res = await call({
+    model: 'opencode/deepseek-v4.1-flash-free',
+    max_tokens: 16,
+    messages: [{ role: 'user', content: 'error mid stream' }],
+    stream: true,
+  })
+  assert.equal(res.status, 200)
+  const errMidEvents = parseSSE(await res.text())
+  const errMid = errMidEvents.find((event) => event.type === 'error')
+  assert(errMid)
+  assert.match(errMid.error.message, /upstream exploded/)
+  assert.equal(errMidEvents.some((event) => event.type === 'message_stop'), false)
+  console.log('PASS SSE mid-stream error payload emits error event')
+
+  // 19. Partial usage merge must not erase counts reported by earlier chunks.
+  respondWith = (_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    res.write(
+      `data: ${JSON.stringify({
+        id: 'chatcmpl-usage',
+        choices: [{ index: 0, delta: { content: 'a' } }],
+        usage: { prompt_tokens: 10 },
+      })}\n\n`,
+    )
+    res.write(
+      `data: ${JSON.stringify({
+        id: 'chatcmpl-usage',
+        choices: [{ index: 0, delta: { content: 'b' }, finish_reason: 'stop' }],
+        usage: { completion_tokens: 5 },
+      })}\n\n`,
+    )
+    res.end('data: [DONE]\n\n')
+  }
+  res = await call({
+    model: 'opencode/deepseek-v4.1-flash-free',
+    max_tokens: 16,
+    messages: [{ role: 'user', content: 'usage merge' }],
+    stream: true,
+  })
+  assert.equal(res.status, 200)
+  const usageEvents = parseSSE(await res.text())
+  const usageDelta = usageEvents.find((event) => event.type === 'message_delta')
+  assert.equal(usageDelta.usage.input_tokens, 10)
+  assert.equal(usageDelta.usage.output_tokens, 5)
+  console.log('PASS partial streaming usage merge preserves earlier counts')
+
+  // 20. Mistral reasoning_content/thinking/reasoning fields route to thinking
+  // blocks only, never leaking into visible text.
+  respondWith = (_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    res.write(
+      `data: ${JSON.stringify({
+        choices: [{ index: 0, delta: { reasoning_content: 'secret reasoning' } }],
+      })}\n\n`,
+    )
+    res.write(
+      `data: ${JSON.stringify({
+        choices: [{ index: 0, delta: { content: 'visible answer' }, finish_reason: 'stop' }],
+      })}\n\n`,
+    )
+    res.end('data: [DONE]\n\n')
+  }
+  res = await call({
+    model: 'mistmock/mistral-small-latest',
+    max_tokens: 50,
+    messages: [{ role: 'user', content: 'Reason quietly' }],
+    stream: true,
+  })
+  assert.equal(res.status, 200)
+  const mistReasonEvents = parseSSE(await res.text())
+  const mistReasonThinking = mistReasonEvents
+    .filter((event) => event.type === 'content_block_delta' && event.delta.type === 'thinking_delta')
+    .map((event) => event.delta.thinking)
+    .join('')
+  assert.equal(mistReasonThinking, 'secret reasoning')
+  const mistReasonText = mistReasonEvents
+    .filter((event) => event.type === 'content_block_delta' && event.delta.type === 'text_delta')
+    .map((event) => event.delta.text)
+    .join('')
+  assert.equal(mistReasonText, 'visible answer')
+  console.log('PASS mistral reasoning_content maps to thinking only')
+
+  // 21. Responses non-stream output ordering is deterministic regardless of
+  // upstream array order: thinking -> text -> tool_use.
+  respondWith = (_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(
+      JSON.stringify({
+        id: 'resp_order',
+        status: 'completed',
+        output: [
+          {
+            type: 'function_call',
+            id: 'fc_order_1',
+            call_id: 'call_order_1',
+            name: 'Read',
+            arguments: '{"path":"README.md"}',
+          },
+          {
+            type: 'message',
+            id: 'msg_order_1',
+            role: 'assistant',
+            content: [{ type: 'output_text', text: 'Ordered answer' }],
+          },
+          {
+            type: 'reasoning',
+            id: 'rs_order_1',
+            summary: [{ type: 'summary_text', text: 'Ordered thought' }],
+          },
+        ],
+        usage: { input_tokens: 9, output_tokens: 4 },
+      }),
+    )
+  }
+  res = await call({
+    model: 'opencode/crouton-alpha-free',
+    max_tokens: 100,
+    messages: [{ role: 'user', content: 'Order the output' }],
+    stream: false,
+  })
+  assert.equal(res.status, 200)
+  const ordered = await res.json()
+  assert.deepEqual(
+    ordered.content.map((block: any) => block.type),
+    ['thinking', 'text', 'tool_use'],
+  )
+  assert.equal(ordered.content[0].thinking, 'Ordered thought')
+  assert.equal(ordered.content[1].text, 'Ordered answer')
+  assert.equal(ordered.content[2].name, 'Read')
+  console.log('PASS responses output ordering thinking -> text -> tool_use')
+
+  // 22. Client abort signal propagates to the upstream streaming request.
+  let signalUpstreamClosed = false
+  respondWith = (_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    res.write(
+      `data: ${JSON.stringify({
+        type: 'response.output_text.delta',
+        item_id: 'msg_sig',
+        delta: 'hold',
+      })}\n\n`,
+    )
+    res.on('close', () => {
+      signalUpstreamClosed = true
+    })
+  }
+  const clientAbort = new AbortController()
+  const signalRes = await bridgeFetch('http://opencode.local/v1/messages', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    signal: clientAbort.signal,
+    body: JSON.stringify({
+      model: 'opencode/crouton-alpha-free',
+      max_tokens: 100,
+      messages: [{ role: 'user', content: 'Abort me' }],
+      stream: true,
+    }),
+  })
+  assert.equal(signalRes.status, 200)
+  const signalReader = signalRes.body!.getReader()
+  const signalFirst = await withDeadline(signalReader.read(), 2000, 'signal first chunk')
+  assert.equal(signalFirst.done, false)
+  clientAbort.abort('client abort')
+  let signalDone = false
+  for (let i = 0; i < 20 && !signalDone; i += 1) {
+    const next = await withDeadline(signalReader.read(), 2000, 'signal drain')
+    if (next.done) signalDone = true
+  }
+  assert.equal(signalDone, true)
+  const waitClosed = await withDeadline(
+    new Promise<boolean>((resolve) => {
+      if (signalUpstreamClosed) {
+        resolve(true)
+        return
+      }
+      const timer = setInterval(() => {
+        if (signalUpstreamClosed) {
+          clearInterval(timer)
+          resolve(true)
+        }
+      }, 20)
+      setTimeout(() => {
+        clearInterval(timer)
+        resolve(signalUpstreamClosed)
+      }, 2000)
+    }),
+    3000,
+    'signal upstream close',
+  )
+  assert.equal(waitClosed, true)
+  console.log('PASS client abort signal propagates to upstream stream')
 } finally {
   const closed = new Promise<void>(resolve => server.close(() => resolve()))
   server.closeAllConnections?.()

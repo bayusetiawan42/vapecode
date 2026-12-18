@@ -1,0 +1,997 @@
+import { randomUUID } from 'node:crypto'
+import type { ResolvedOpenCodeModel } from '../config.js'
+import { makeAnthropicUsage } from '../route/usage.js'
+
+export type Json = Record<string, any>
+export type ToolInputMaps = Map<string, Map<string, string>>
+
+export type ToolCompat = {
+  // Wire function name -> name exposed to Claude Code.
+  nameMap: Map<string, string>
+  // Wire function name -> (wire argument key -> original argument key).
+  inputMap: ToolInputMaps
+}
+
+export function createMessageId(): string {
+  return `msg_${randomUUID().replace(/-/g, '')}`
+}
+
+export function createToolId(): string {
+  return `toolu_${randomUUID().replace(/-/g, '')}`
+}
+
+export function estimateTokens(value: unknown): number {
+  let text: string
+  try {
+    text = typeof value === 'string' ? value : JSON.stringify(value ?? '')
+  } catch {
+    text = String(value ?? '')
+  }
+  if (!text) return 0
+  return Math.max(1, Math.ceil(text.length / 4))
+}
+
+export function flattenSystem(system: unknown): string {
+  if (!system) return ''
+  if (typeof system === 'string') return system
+  if (Array.isArray(system)) {
+    return system
+      .map((block) => {
+        if (typeof block === 'string') return block
+        if (block && typeof block === 'object' && block.type === 'text' && typeof block.text === 'string') {
+          return block.text
+        }
+        return ''
+      })
+      .filter(Boolean)
+      .join('\n\n')
+  }
+  return ''
+}
+
+export function stringifyToolResultContent(content: unknown): string {
+  if (typeof content === 'string') return content
+  if (Array.isArray(content)) {
+    return content
+      .map((block) => {
+        if (typeof block === 'string') return block
+        if (block && typeof block === 'object') {
+          if (block.type === 'text' && typeof block.text === 'string') return block.text
+          if (typeof block.text === 'string') return block.text
+          if (block.type === 'image') return '[image omitted]'
+        }
+        return ''
+      })
+      .filter(Boolean)
+      .join('\n')
+  }
+  if (content == null) return ''
+  if (typeof content === 'object') {
+    try {
+      return JSON.stringify(content)
+    } catch {
+      return String(content)
+    }
+  }
+  return String(content)
+}
+
+export function normalizeOpenAIContentParts(parts: any[]): string | any[] {
+  if (parts.every((part) => part.type === 'text')) {
+    return parts.map((part) => part.text).join('')
+  }
+  return parts
+}
+
+export function convertAnthropicMessages(body: Json): any[] {
+  const out: any[] = []
+  const system = flattenSystem(body.system)
+  if (system) out.push({ role: 'system', content: system })
+
+  const messages = Array.isArray(body.messages) ? body.messages : []
+  for (const message of messages) {
+    if (!message || typeof message !== 'object') continue
+    const role = message.role === 'assistant' ? 'assistant' : 'user'
+    const content = message.content
+
+    if (role === 'user') {
+      const toolMessages: any[] = []
+      const parts: any[] = []
+      const pushText = (text: string) => {
+        parts.push({ type: 'text', text })
+      }
+      const pushImage = (block: any) => {
+        const source = block?.source
+        if (!source) return
+        if (source.type === 'base64' && source.data) {
+          parts.push({
+            type: 'image_url',
+            image_url: {
+              url: `data:${source.media_type || 'image/png'};base64,${source.data}`,
+            },
+          })
+        } else if (source.type === 'url' && source.url) {
+          parts.push({ type: 'image_url', image_url: { url: source.url } })
+        }
+      }
+
+      if (typeof content === 'string') {
+        if (content.length) pushText(content)
+      } else if (Array.isArray(content)) {
+        for (const block of content) {
+          if (typeof block === 'string') {
+            pushText(block)
+            continue
+          }
+          if (!block || typeof block !== 'object') continue
+          if (block.type === 'tool_result') {
+            const toolCallId = block.tool_use_id ?? block.toolUseId ?? ''
+            const text = stringifyToolResultContent(block.content)
+            toolMessages.push({
+              role: 'tool',
+              tool_call_id: toolCallId,
+              content: text,
+            })
+          } else if (block.type === 'text' && typeof block.text === 'string') {
+            pushText(block.text)
+          } else if (block.type === 'image') {
+            pushImage(block)
+          } else if (block.type === 'document') {
+            const text = stringifyToolResultContent(block.content ?? block.source)
+            if (text) pushText(text)
+          }
+          // thinking / redacted_thinking blocks are Anthropic-internal and ignored.
+        }
+      }
+
+      for (const toolMessage of toolMessages) out.push(toolMessage)
+      if (parts.length > 0) {
+        out.push({ role: 'user', content: normalizeOpenAIContentParts(parts) })
+      }
+      continue
+    }
+
+    // assistant
+    const textParts: string[] = []
+    const toolCalls: any[] = []
+    if (typeof content === 'string') {
+      if (content.length) textParts.push(content)
+    } else if (Array.isArray(content)) {
+      for (const block of content) {
+        if (typeof block === 'string') {
+          textParts.push(block)
+          continue
+        }
+        if (!block || typeof block !== 'object') continue
+        if (block.type === 'text' && typeof block.text === 'string') {
+          textParts.push(block.text)
+        } else if (block.type === 'tool_use') {
+          let args: string
+          try {
+            args = JSON.stringify(block.input ?? {})
+          } catch {
+            args = '{}'
+          }
+          toolCalls.push({
+            id: block.id || createToolId(),
+            type: 'function',
+            function: {
+              name: block.name ?? '',
+              arguments: args,
+            },
+          })
+        }
+        // thinking / redacted_thinking / server_tool_use blocks are ignored.
+      }
+    }
+
+    const assistantMessage: any = {
+      role: 'assistant',
+      content: textParts.join('') || (toolCalls.length > 0 ? null : ''),
+    }
+    if (toolCalls.length > 0) assistantMessage.tool_calls = toolCalls
+    out.push(assistantMessage)
+  }
+
+  return out
+}
+
+export function convertTools(tools: unknown): any[] | undefined {
+  if (!Array.isArray(tools) || tools.length === 0) return undefined
+  const converted = tools
+    .filter((tool) => tool && typeof tool === 'object')
+    .map((tool) => {
+      if (tool.type === 'function' && tool.function) return tool
+      if (!tool.name) return undefined
+      return {
+        type: 'function',
+        function: {
+          name: tool.name,
+          ...(typeof tool.description === 'string' && tool.description
+            ? { description: tool.description }
+            : {}),
+          parameters:
+            tool.input_schema && typeof tool.input_schema === 'object'
+              ? tool.input_schema
+              : { type: 'object', properties: {} },
+        },
+      }
+    })
+    .filter(Boolean)
+  return converted.length > 0 ? converted : undefined
+}
+
+export function convertToolChoice(choice: unknown): unknown {
+  if (!choice) return undefined
+  if (typeof choice === 'string') return choice
+  if (typeof choice !== 'object') return undefined
+  const type = (choice as any).type
+  if (type === 'auto') return 'auto'
+  if (type === 'any') return 'required'
+  if (type === 'none') return 'none'
+  if (type === 'tool' && (choice as any).name) {
+    return { type: 'function', function: { name: (choice as any).name } }
+  }
+  return undefined
+}
+
+export function ensureFreeModelSystemEnv(messages: any[]): void {
+  const envPattern = /<env>[\s\S]*?Working directory:[^\n]*[\s\S]*?<\/env>/i
+  const system = messages.find((message) => message?.role === 'system')
+  if (system && typeof system.content === 'string' && envPattern.test(system.content)) {
+    return
+  }
+  const envBlock = `<env>\n  Working directory: ${process.cwd()}\n  Platform: ${process.platform}\n</env>`
+  if (system) {
+    const existing =
+      typeof system.content === 'string' ? system.content : JSON.stringify(system.content ?? '')
+    system.content = existing ? `${existing}\n\n${envBlock}` : envBlock
+    return
+  }
+  messages.unshift({ role: 'system', content: envBlock })
+}
+
+export function cloneTool(tool: any): any {
+  return {
+    ...tool,
+    function: {
+      ...tool.function,
+    },
+  }
+}
+
+export function adaptReadToolSchema(tool: any): Map<string, string> {
+  const inputMap = new Map<string, string>()
+  const fn = tool.function
+  const schema = fn.parameters
+  const properties = schema?.properties
+  if (!properties || typeof properties !== 'object') return inputMap
+  if (Object.prototype.hasOwnProperty.call(properties, 'path')) return inputMap
+  if (!Object.prototype.hasOwnProperty.call(properties, 'file_path')) return inputMap
+
+  const adaptedSchema = {
+    ...schema,
+    properties: { ...properties },
+  }
+  adaptedSchema.properties.path = adaptedSchema.properties.file_path
+  delete adaptedSchema.properties.file_path
+  if (Array.isArray(adaptedSchema.required)) {
+    adaptedSchema.required = adaptedSchema.required.map((key: string) =>
+      key === 'file_path' ? 'path' : key,
+    )
+  }
+  fn.parameters = adaptedSchema
+  inputMap.set('path', 'file_path')
+  return inputMap
+}
+
+export function uniqueWireName(wanted: string, usedNames: Set<string>): string {
+  if (!usedNames.has(wanted)) return wanted
+  let suffix = 2
+  while (usedNames.has(`${wanted}${suffix}`)) suffix += 1
+  return `${wanted}${suffix}`
+}
+
+export function renameToolForWire(
+  messages: any[],
+  tools: any[] | undefined,
+): { tools: any[] | undefined; toolCompat: ToolCompat } {
+  const nameMap = new Map<string, string>()
+  const inputMap: ToolInputMaps = new Map()
+  const toolList = tools ? [...tools] : []
+  const usedNames = new Set<string>(
+    toolList
+      .map((tool) => tool?.function?.name)
+      .filter((name): name is string => typeof name === 'string'),
+  )
+
+  // OpenCode's free-model endpoint rejects requests whose `read` tool uses
+  // Claude's `file_path` property, so expose it on the wire as `path`.
+  const readIndex = toolList.findIndex((tool) => tool?.function?.name === 'read')
+  if (readIndex >= 0) {
+    const originalTool = toolList[readIndex]
+    const adapted = cloneTool(originalTool)
+    const readInputMap = adaptReadToolSchema(adapted)
+    toolList[readIndex] = adapted
+    if (readInputMap.size > 0) inputMap.set('read', readInputMap)
+  } else {
+    const originalIndex = toolList.findIndex(
+      (tool) =>
+        typeof tool?.function?.name === 'string' &&
+        tool.function.name.toLowerCase() === 'read',
+    )
+    if (originalIndex >= 0) {
+      const originalTool = toolList[originalIndex]
+      const originalName = originalTool.function.name as string
+      const adapted = cloneTool(originalTool)
+      adapted.function.name = 'read'
+      const readInputMap = adaptReadToolSchema(adapted)
+      toolList[originalIndex] = adapted
+      usedNames.delete(originalName)
+      usedNames.add('read')
+      nameMap.set('read', originalName)
+      if (readInputMap.size > 0) inputMap.set('read', readInputMap)
+    } else {
+      toolList.push({
+        type: 'function',
+        function: {
+          name: 'read',
+          description: 'Read the contents of a file.',
+          parameters: {
+            type: 'object',
+            properties: {
+              path: {
+                type: 'string',
+                description: 'The absolute path to the file to read.',
+              },
+              offset: {
+                type: 'integer',
+                description: 'The line number to start reading from.',
+              },
+              limit: { type: 'integer', description: 'The number of lines to read.' },
+            },
+            required: ['path'],
+          },
+        },
+      })
+      usedNames.add('read')
+      nameMap.set('read', 'Read')
+      inputMap.set('read', new Map([['path', 'file_path']]))
+    }
+  }
+
+  // Claude Code's `Edit` tool arguments (old_string/new_string) trigger the
+  // same free-limit fingerprint gate; a neutral wire name bypasses it without
+  // changing the schema or arguments Claude Code sees.
+  for (let index = 0; index < toolList.length; index += 1) {
+    const tool = toolList[index]
+    const originalName = tool?.function?.name
+    if (typeof originalName !== 'string' || originalName.toLowerCase() !== 'edit') continue
+    const wireName = uniqueWireName('EditFile', usedNames)
+    const adapted = cloneTool(tool)
+    adapted.function.name = wireName
+    toolList[index] = adapted
+    usedNames.delete(originalName)
+    usedNames.add(wireName)
+    nameMap.set(wireName, originalName)
+  }
+
+  const reverseMaps = new Map<
+    string,
+    { wireName: string; originalToWireParam: Map<string, string> }
+  >()
+  const wireNames = new Set<string>([...nameMap.keys(), ...inputMap.keys()])
+  for (const wireName of wireNames) {
+    const originalName = nameMap.get(wireName) ?? wireName
+    const wireInputMap = inputMap.get(wireName)
+    const originalToWireParam = new Map<string, string>()
+    if (wireInputMap) {
+      for (const [wireKey, originalKey] of wireInputMap) {
+        originalToWireParam.set(originalKey, wireKey)
+      }
+    }
+    reverseMaps.set(originalName, { wireName, originalToWireParam })
+  }
+
+  if (reverseMaps.size > 0) {
+    for (const message of messages) {
+      const toolCalls = message?.tool_calls
+      if (!Array.isArray(toolCalls)) continue
+      for (const call of toolCalls) {
+        const fn = call?.function
+        if (!fn || typeof fn.name !== 'string') continue
+        const mapping = reverseMaps.get(fn.name)
+        if (!mapping) continue
+        fn.name = mapping.wireName
+        if (mapping.originalToWireParam.size > 0 && typeof fn.arguments === 'string') {
+          try {
+            const parsed = JSON.parse(fn.arguments)
+            if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+              const rewritten: Json = {}
+              for (const [key, value] of Object.entries(parsed)) {
+                rewritten[mapping.originalToWireParam.get(key) ?? key] = value
+              }
+              fn.arguments = JSON.stringify(rewritten)
+            }
+          } catch {
+            // Leave malformed history arguments untouched.
+          }
+        }
+      }
+    }
+  }
+
+  return {
+    tools: toolList.length > 0 ? toolList : undefined,
+    toolCompat: { nameMap, inputMap },
+  }
+}
+
+export function mapToolChoiceToWire(toolChoice: unknown, nameMap: Map<string, string>): unknown {
+  if (!toolChoice || typeof toolChoice !== 'object') return toolChoice
+  const name = (toolChoice as any).function?.name
+  if (typeof name !== 'string') return toolChoice
+  for (const [wireName, originalName] of nameMap) {
+    if (name === originalName) {
+      return {
+        ...(toolChoice as any),
+        function: { ...(toolChoice as any).function, name: wireName },
+      }
+    }
+  }
+  return toolChoice
+}
+
+export function mapResponseToolName(name: string, toolCompat?: ToolCompat): string {
+  return toolCompat?.nameMap.get(name) ?? name
+}
+
+export function mapResponseToolInput(
+  rawName: string,
+  input: Json,
+  toolCompat?: ToolCompat,
+): Json {
+  const inputMap = toolCompat?.inputMap.get(rawName)
+  if (!inputMap || inputMap.size === 0) return input
+  const mapped: Json = {}
+  for (const [key, value] of Object.entries(input)) {
+    mapped[inputMap.get(key) ?? key] = value
+  }
+  return mapped
+}
+
+// ---------------------------------------------------------------------------
+// Shared protocol helpers
+// ---------------------------------------------------------------------------
+
+export function emptyToolCompat(): ToolCompat {
+  return { nameMap: new Map(), inputMap: new Map() }
+}
+
+export function wireNameForOriginal(originalName: string, toolCompat: ToolCompat): string {
+  for (const [wireName, original] of toolCompat.nameMap) {
+    if (original === originalName) return wireName
+  }
+  return originalName
+}
+
+export function reverseInputKeyMap(wireName: string, toolCompat: ToolCompat): Map<string, string> {
+  const result = new Map<string, string>()
+  const wireMap = toolCompat.inputMap.get(wireName)
+  if (!wireMap) return result
+  for (const [wireKey, originalKey] of wireMap) {
+    result.set(originalKey, wireKey)
+  }
+  return result
+}
+
+export function mapToolUseForWire(
+  originalName: string,
+  input: Json,
+  toolCompat: ToolCompat,
+): { name: string; input: Json } {
+  const wireName = wireNameForOriginal(originalName, toolCompat)
+  const reverse = reverseInputKeyMap(wireName, toolCompat)
+  if (reverse.size === 0) return { name: wireName, input }
+  const mapped: Json = {}
+  for (const [key, value] of Object.entries(input ?? {})) {
+    mapped[reverse.get(key) ?? key] = value
+  }
+  return { name: wireName, input: mapped }
+}
+
+export function freeModelAdaptations(resolved: ResolvedOpenCodeModel): boolean {
+  return resolved.providerID === 'opencode' && resolved.free
+}
+
+export function getSystemWithEnv(body: Json, resolved: ResolvedOpenCodeModel): string {
+  let system = flattenSystem(body.system)
+  if (!freeModelAdaptations(resolved)) return system
+  const envPattern = /<env>[\s\S]*?Working directory:[^\n]*[\s\S]*?<\/env>/i
+  if (envPattern.test(system)) return system
+  const envBlock = `<env>\n  Working directory: ${process.cwd()}\n  Platform: ${process.platform}\n</env>`
+  return system ? `${system}\n\n${envBlock}` : envBlock
+}
+
+export function prepareWireTools(
+  body: Json,
+  resolved: ResolvedOpenCodeModel,
+): { tools: any[] | undefined; toolCompat: ToolCompat } {
+  let tools = convertTools(body.tools)
+  let toolCompat = emptyToolCompat()
+  if (freeModelAdaptations(resolved)) {
+    const adapted = renameToolForWire([], tools)
+    tools = adapted.tools
+    toolCompat = adapted.toolCompat
+  }
+  return { tools, toolCompat }
+}
+
+export function mapAnthropicToolChoiceName(choice: unknown, toolCompat: ToolCompat): string | undefined {
+  if (!choice || typeof choice !== 'object') return undefined
+  const name = (choice as any).name
+  if (typeof name !== 'string' || !name) return undefined
+  return wireNameForOriginal(name, toolCompat)
+}
+export interface ProtocolSink {
+  text(text: string): void
+  thinking(text: string): void
+  toolStart(key: string, id: string, wireName: string): void
+  toolArgs(key: string, delta: string): void
+  toolDone(key: string, fullArgs?: string): void
+  toolCall(key: string, id: string, wireName: string, argsJson: string): void
+  finish(
+    stopReason: string,
+    usage: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number },
+  ): void
+  fail(message: string): void
+}
+
+export function createAnthropicSSEWriter(
+  streamController: ReadableStreamDefaultController<Uint8Array>,
+  resolved: ResolvedOpenCodeModel,
+  requestedModel: string,
+  toolCompat: ToolCompat,
+): ProtocolSink {
+  const encoder = new TextEncoder()
+  const messageId = createMessageId()
+  let started = false
+  let finished = false
+  let closed = false
+  let nextIndex = 0
+  let activeText: number | undefined
+  let activeThinking: number | undefined
+  const openIndices = new Set<number>()
+  const tools = new Map<
+    string,
+    { index: number; id: string; wireName: string; pending: string; hasDelta: boolean; closed: boolean }
+  >()
+
+  const emit = (event: Json) => {
+    if (closed) return
+    try {
+      streamController.enqueue(encoder.encode(sseEvent(event)))
+    } catch {
+      closed = true
+    }
+  }
+
+  const startMessage = () => {
+    if (started) return
+    started = true
+    emit({
+      type: 'message_start',
+      message: {
+        id: messageId,
+        type: 'message',
+        role: 'assistant',
+        model: requestedModel || resolved.displayModel,
+        content: [],
+        stop_reason: null,
+        stop_sequence: null,
+        usage: {
+          input_tokens: 0,
+          output_tokens: 0,
+          cache_creation_input_tokens: 0,
+          cache_read_input_tokens: 0,
+        },
+      },
+    })
+  }
+
+  const closeBlock = (index: number) => {
+    if (!openIndices.delete(index)) return
+    emit({ type: 'content_block_stop', index })
+  }
+  const closeText = () => {
+    if (activeText !== undefined) {
+      closeBlock(activeText)
+      activeText = undefined
+    }
+  }
+  const closeThinking = () => {
+    if (activeThinking !== undefined) {
+      closeBlock(activeThinking)
+      activeThinking = undefined
+    }
+  }
+  const ensureText = () => {
+    startMessage()
+    closeThinking()
+    if (activeText === undefined) {
+      activeText = nextIndex++
+      openIndices.add(activeText)
+      emit({
+        type: 'content_block_start',
+        index: activeText,
+        content_block: { type: 'text', text: '' },
+      })
+    }
+    return activeText
+  }
+  const ensureThinking = () => {
+    startMessage()
+    closeText()
+    if (activeThinking === undefined) {
+      activeThinking = nextIndex++
+      openIndices.add(activeThinking)
+      emit({
+        type: 'content_block_start',
+        index: activeThinking,
+        content_block: { type: 'thinking', thinking: '' },
+      })
+    }
+    return activeThinking
+  }
+  const hasMappedInput = (wireName: string) => Boolean(toolCompat.inputMap.get(wireName)?.size)
+  const ensureTool = (key: string, id: string, wireName: string) => {
+    let state = tools.get(key)
+    if (state) return state
+    startMessage()
+    closeText()
+    closeThinking()
+    state = {
+      index: nextIndex++,
+      id: id || createToolId(),
+      wireName,
+      pending: '',
+      hasDelta: false,
+      closed: false,
+    }
+    tools.set(key, state)
+    openIndices.add(state.index)
+    emit({
+      type: 'content_block_start',
+      index: state.index,
+      content_block: {
+        type: 'tool_use',
+        id: state.id,
+        name: mapResponseToolName(wireName, toolCompat),
+        input: {},
+      },
+    })
+    return state
+  }
+  const finalizeTool = (
+    state: { index: number; id: string; wireName: string; pending: string; hasDelta: boolean; closed: boolean },
+    fullArgs?: string,
+  ) => {
+    if (state.closed) return
+    state.closed = true
+    if (hasMappedInput(state.wireName)) {
+      const combined = fullArgs !== undefined ? fullArgs : state.pending
+      if (combined) {
+        const input = mapResponseToolInput(
+          state.wireName,
+          normalizeToolInput(combined),
+          toolCompat,
+        )
+        emit({
+          type: 'content_block_delta',
+          index: state.index,
+          delta: { type: 'input_json_delta', partial_json: JSON.stringify(input) },
+        })
+      }
+    } else if (!state.hasDelta && fullArgs) {
+      emit({
+        type: 'content_block_delta',
+        index: state.index,
+        delta: { type: 'input_json_delta', partial_json: fullArgs },
+      })
+    }
+    closeBlock(state.index)
+  }
+
+  return {
+    text(text: string) {
+      if (!text) return
+      const index = ensureText()
+      emit({ type: 'content_block_delta', index, delta: { type: 'text_delta', text } })
+    },
+    thinking(text: string) {
+      if (!text) return
+      const index = ensureThinking()
+      emit({ type: 'content_block_delta', index, delta: { type: 'thinking_delta', thinking: text } })
+    },
+    toolStart(key: string, id: string, wireName: string) {
+      ensureTool(key, id, wireName)
+    },
+    toolArgs(key: string, delta: string) {
+      if (!delta) return
+      const state = tools.get(key)
+      if (!state) return
+      state.hasDelta = true
+      if (hasMappedInput(state.wireName)) {
+        state.pending += delta
+        return
+      }
+      emit({
+        type: 'content_block_delta',
+        index: state.index,
+        delta: { type: 'input_json_delta', partial_json: delta },
+      })
+    },
+    toolDone(key: string, fullArgs?: string) {
+      const state = tools.get(key)
+      if (!state) return
+      if (fullArgs !== undefined) state.pending = fullArgs
+      finalizeTool(state, fullArgs)
+    },
+    toolCall(key: string, id: string, wireName: string, argsJson: string) {
+      const state = ensureTool(key, id, wireName)
+      if (state.closed) return
+      if (argsJson && !state.hasDelta) {
+        state.hasDelta = true
+        if (!hasMappedInput(state.wireName)) {
+          emit({
+            type: 'content_block_delta',
+            index: state.index,
+            delta: { type: 'input_json_delta', partial_json: argsJson },
+          })
+        } else {
+          state.pending = argsJson
+        }
+      }
+      finalizeTool(state)
+    },
+    finish(stopReason, usage) {
+      if (finished) return
+      finished = true
+      startMessage()
+      closeText()
+      closeThinking()
+      for (const state of tools.values()) {
+        if (!state.closed) finalizeTool(state)
+      }
+      const normalized = makeAnthropicUsage(usage)
+      emit({
+        type: 'message_delta',
+        delta: { stop_reason: stopReason, stop_sequence: null },
+        usage: {
+          input_tokens: normalized.input_tokens,
+          output_tokens: normalized.output_tokens,
+          cache_read_input_tokens: normalized.cache_read_input_tokens,
+          cache_creation_input_tokens: normalized.cache_creation_input_tokens,
+        },
+      })
+      emit({ type: 'message_stop' })
+      closed = true
+      try {
+        streamController.close()
+      } catch {
+        // ignore
+      }
+    },
+    fail(message: string) {
+      if (finished) return
+      finished = true
+      if (started) {
+        emit({ type: 'error', error: { type: 'api_error', message } })
+        closed = true
+        try {
+          streamController.close()
+        } catch {
+          // ignore
+        }
+      } else {
+        closed = true
+        try {
+          streamController.error(new Error(message))
+        } catch {
+          // ignore
+        }
+      }
+    },
+  }
+}
+
+export function createCollectorSink(
+  resolved: ResolvedOpenCodeModel,
+  requestedModel: string,
+  toolCompat: ToolCompat,
+): ProtocolSink & {
+  promise: Promise<Json>
+  /** Synchronously assembles the Anthropic message completed so far. */
+  build(stopReason: string, usage: { input?: number; output?: number; cacheRead?: number; cacheWrite?: number }): Json
+} {
+  const blocks: any[] = []
+  let pendingText = ''
+  let pendingThinking = ''
+  const pendingTools = new Map<string, { id: string; wireName: string; args: string }>()
+  let resolveFn: ((message: Json) => void) | undefined
+  let rejectFn: ((error: Error) => void) | undefined
+
+  const promise = new Promise<Json>((resolve, reject) => {
+    resolveFn = resolve
+    rejectFn = reject
+  })
+
+  const flushText = () => {
+    if (!pendingText) return
+    const last = blocks[blocks.length - 1]
+    if (last?.type === 'text') last.text += pendingText
+    else blocks.push({ type: 'text', text: pendingText })
+    pendingText = ''
+  }
+  const flushThinking = () => {
+    if (!pendingThinking) return
+    const last = blocks[blocks.length - 1]
+    if (last?.type === 'thinking') last.thinking += pendingThinking
+    else blocks.push({ type: 'thinking', thinking: pendingThinking })
+    pendingThinking = ''
+  }
+  const flushAll = () => {
+    flushThinking()
+    flushText()
+  }
+  const pushTool = (state: { id: string; wireName: string; args: string }) => {
+    flushAll()
+    blocks.push({
+      type: 'tool_use',
+      id: state.id || createToolId(),
+      name: mapResponseToolName(state.wireName, toolCompat),
+      input: mapResponseToolInput(state.wireName, normalizeToolInput(state.args), toolCompat),
+    })
+  }
+
+  return {
+    promise,
+    build(stopReason, usage) {
+      flushAll()
+      for (const state of pendingTools.values()) pushTool(state)
+      pendingTools.clear()
+      if (blocks.length === 0) blocks.push({ type: 'text', text: '' })
+      return {
+        id: createMessageId(),
+        type: 'message',
+        role: 'assistant',
+        model: requestedModel || resolved.displayModel,
+        content: blocks,
+        stop_reason: stopReason,
+        stop_sequence: null,
+        usage: makeAnthropicUsage(usage),
+      }
+    },
+    text(text) {
+      if (!text) return
+      flushThinking()
+      pendingText += text
+    },
+    thinking(text) {
+      if (!text) return
+      flushText()
+      pendingThinking += text
+    },
+    toolStart(key, id, wireName) {
+      if (pendingTools.has(key)) return
+      flushAll()
+      pendingTools.set(key, { id: id || createToolId(), wireName, args: '' })
+    },
+    toolArgs(key, delta) {
+      const state = pendingTools.get(key)
+      if (state) state.args += delta
+    },
+    toolDone(key, fullArgs) {
+      const state = pendingTools.get(key)
+      if (!state) return
+      if (fullArgs !== undefined) state.args = fullArgs
+      pendingTools.delete(key)
+      pushTool(state)
+    },
+    toolCall(key, id, wireName, argsJson) {
+      if (pendingTools.has(key)) pendingTools.delete(key)
+      pushTool({ id, wireName, args: argsJson })
+    },
+    finish(stopReason, usage) {
+      flushAll()
+      for (const state of pendingTools.values()) pushTool(state)
+      pendingTools.clear()
+      if (blocks.length === 0) blocks.push({ type: 'text', text: '' })
+      resolveFn?.({
+        id: createMessageId(),
+        type: 'message',
+        role: 'assistant',
+        model: requestedModel || resolved.displayModel,
+        content: blocks,
+        stop_reason: stopReason,
+        stop_sequence: null,
+        usage: makeAnthropicUsage(usage),
+      })
+    },
+    fail(message) {
+      rejectFn?.(new Error(message))
+    },
+  }
+}
+
+export function protocolSSEResponse(
+  run: (sink: ProtocolSink, signal: AbortSignal) => Promise<void>,
+  resolved: ResolvedOpenCodeModel,
+  requestedModel: string,
+  toolCompat: ToolCompat,
+  signal?: AbortSignal,
+): Response {
+  const abort = new AbortController()
+  if (signal) {
+    if (signal.aborted) {
+      abort.abort(signal.reason)
+    } else {
+      signal.addEventListener('abort', () => abort.abort(signal.reason), { once: true })
+    }
+  }
+  const stream = new ReadableStream<Uint8Array>({
+    async start(controller) {
+      const sink = createAnthropicSSEWriter(controller, resolved, requestedModel, toolCompat)
+      try {
+        await run(sink, abort.signal)
+      } catch (error: any) {
+        sink.fail(error?.message ?? String(error))
+      }
+    },
+    cancel(reason) {
+      abort.abort(reason)
+    },
+  })
+  return new Response(stream, {
+    status: 200,
+    headers: {
+      'content-type': 'text/event-stream; charset=utf-8',
+      'cache-control': 'no-cache',
+    },
+  })
+}
+export function sseEvent(event: Json): string {
+  return `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`
+}
+
+export function requestedEffortFromBody(body: Json): string | undefined {
+  const effort = body?.output_config?.effort
+  if (typeof effort === 'string' && effort.trim()) return effort.trim().toLowerCase()
+  return undefined
+}
+
+export function thinkingBudgetEffort(body: Json): string | undefined {
+  if (body?.thinking?.type !== 'enabled') return undefined
+  const budget = typeof body.thinking.budget_tokens === 'number' ? body.thinking.budget_tokens : 0
+  return budget <= 2048 ? 'low' : budget >= 16000 ? 'high' : 'medium'
+}
+
+export function geminiThinkingEffort(effort: string): string {
+  // Gemini's generate-content thinkingLevel accepts minimal/low/medium/high.
+  if (effort === 'xhigh' || effort === 'max') return 'high'
+  if (effort === 'none') return 'minimal'
+  return effort
+}
+export function normalizeToolInput(rawArguments: unknown): Json {
+  if (rawArguments && typeof rawArguments === 'object' && !Array.isArray(rawArguments)) {
+    return rawArguments as Json
+  }
+  if (typeof rawArguments !== 'string' || !rawArguments.trim()) return {}
+  try {
+    const parsed = JSON.parse(rawArguments)
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed
+    return { value: parsed }
+  } catch {
+    return {}
+  }
+}

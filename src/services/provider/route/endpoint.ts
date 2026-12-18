@@ -1,7 +1,7 @@
 // Endpoint construction for each language API (routing logic split out of
 // `config.ts`, mirroring OpenCode's per-protocol routing modules).
 
-import type { OpenCodeApiKind } from '../config.js'
+import type { OpenCodeApiKind, ResolvedOpenCodeModel } from '../config.js'
 
 function trimTrailingSlash(url: string): string {
   return url.replace(/\/+$/, '')
@@ -40,6 +40,14 @@ export function hasPath(url: string): boolean {
   } catch {
     return true
   }
+}
+
+// Non-streaming variant of a resolved endpoint. Gemini generate-content
+// endpoints encode streaming in the path (`:streamGenerateContent`); strip
+// `?alt=sse` and switch to `:generateContent`. Other protocol URLs are
+// unchanged since they stream via the request payload.
+export function nonStreamEndpoint(resolved: ResolvedOpenCodeModel): string {
+  return resolved.baseURL.replace(/:streamGenerateContent(\?.*)?$/, ':generateContent')
 }
 
 export function buildEndpoint(

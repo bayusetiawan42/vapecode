@@ -22,10 +22,11 @@ export async function postProtocolRequest(
   token: string | undefined,
   payload: Json,
   signal: AbortSignal | undefined,
+  endpointOverride?: string,
 ): Promise<Response> {
   const headers = buildProtocolHeaders(undefined, resolved, token)
   try {
-    return await openHopFetchFor(resolved, resolved.baseURL, {
+    return await openHopFetchFor(resolved, endpointOverride ?? resolved.baseURL, {
       method: 'POST',
       headers,
       body: JSON.stringify(payload),
@@ -50,15 +51,30 @@ export class ProtocolRequestError extends Error {
 export async function readSSEPayloads(
   upstream: Response,
   onPayload: (payload: string) => void,
+  signal?: AbortSignal,
 ): Promise<void> {
   const reader = upstream.body?.getReader()
   if (!reader) return
+  if (signal?.aborted) {
+    await reader.cancel(signal.reason).catch(() => undefined)
+    try {
+      reader.releaseLock()
+    } catch {
+      // ignore
+    }
+    return
+  }
+  const onAbort = () => {
+    reader.cancel(signal?.reason).catch(() => undefined)
+  }
+  signal?.addEventListener('abort', onAbort, { once: true })
   const decoder = new TextDecoder()
   let buffer = ''
   try {
     while (true) {
+      if (signal?.aborted) break
       const { done, value } = await reader.read()
-      if (done) break
+      if (done || signal?.aborted) break
       buffer += decoder.decode(value, { stream: true })
       let newline = buffer.indexOf('\n')
       while (newline !== -1) {
@@ -71,7 +87,7 @@ export async function readSSEPayloads(
         newline = buffer.indexOf('\n')
       }
     }
-    if (buffer.length > 0) {
+    if (!signal?.aborted && buffer.length > 0) {
       const line = buffer.replace(/\r$/, '')
       if (line.startsWith('data:')) {
         const data = line.slice(5).trimStart().trim()
@@ -79,6 +95,7 @@ export async function readSSEPayloads(
       }
     }
   } finally {
+    signal?.removeEventListener('abort', onAbort)
     try {
       reader.releaseLock()
     } catch {
