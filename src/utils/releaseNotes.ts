@@ -26,16 +26,16 @@ const MAX_RELEASE_NOTES_SHOWN = 5
  * 3. Next time the user starts Claude, the cached changelog is available immediately
  */
 export const CHANGELOG_URL =
-  'https://github.com/anthropics/claude-code/blob/main/CHANGELOG.md'
+  'https://github.com/bayusetiawan42/vapecode/blob/main/CHANGELOG'
 const RAW_CHANGELOG_URL =
-  'https://raw.githubusercontent.com/anthropics/claude-code/refs/heads/main/CHANGELOG.md'
+  'https://raw.githubusercontent.com/bayusetiawan42/vapecode/main/CHANGELOG'
 
 /**
  * Get the path for the cached changelog file.
- * The changelog is stored at ~/.claude/cache/changelog.md
+ * The changelog is stored at ~/.claude/cache/vapecode-changelog.txt
  */
 function getChangelogCachePath(): string {
-  return join(getClaudeConfigHomeDir(), 'cache', 'changelog.md')
+  return join(getClaudeConfigHomeDir(), 'cache', 'vapecode-changelog.txt')
 }
 
 // In-memory cache populated by async reads. Sync callers (React render, sync
@@ -149,7 +149,12 @@ export function getStoredChangelogFromMemory(): string {
 }
 
 /**
- * Parses a changelog string in markdown format into a structured format
+ * Parses the plain-text Vapecode CHANGELOG format into a structured map.
+ *
+ * Lines starting with `#` are comments. Each release is introduced by a
+ * `version <semver> [date]` line, followed by `- ` change entries.
+ * Previously used markdown-style `## <semver>` headings are also accepted.
+ *
  * @param content - The changelog content string
  * @returns Record mapping version numbers to arrays of release notes
  */
@@ -157,34 +162,39 @@ export function parseChangelog(content: string): Record<string, string[]> {
   try {
     if (!content) return {}
 
-    // Parse the content
     const releaseNotes: Record<string, string[]> = {}
+    let currentVersion: string | null = null
 
-    // Split by heading lines (## X.X.X)
-    const sections = content.split(/^## /gm).slice(1) // Skip the first section which is the header
+    for (const rawLine of content.split(/\r?\n/)) {
+      const line = rawLine.trim()
+      if (!line) continue
 
-    for (const section of sections) {
-      const lines = section.trim().split('\n')
-      if (lines.length === 0) continue
+      // Release header: "version 0.3.2 [2026-12-18]" (or legacy "## 0.3.2 - date")
+      const versionMatch =
+        line.match(/^version\s+v?([^\s]+)/i) ??
+        line.match(/^##\s+v?([^\s]+)/)
+      if (versionMatch) {
+        currentVersion = versionMatch[1] || null
+        if (currentVersion && !releaseNotes[currentVersion]) {
+          releaseNotes[currentVersion] = []
+        }
+        continue
+      }
 
-      // Extract version from the first line
-      // Handle both "1.2.3" and "1.2.3 - YYYY-MM-DD" formats
-      const versionLine = lines[0]
-      if (!versionLine) continue
+      // '#' lines are comments (outside a legacy '## <version>' heading)
+      if (line.startsWith('#')) continue
 
-      // First part before any dash is the version
-      const version = versionLine.split(' - ')[0]?.trim() || ''
-      if (!version) continue
+      if (currentVersion && line.startsWith('- ')) {
+        const note = line.substring(2).trim()
+        if (note) {
+          releaseNotes[currentVersion]!.push(note)
+        }
+      }
+    }
 
-      // Extract bullet points
-      const notes = lines
-        .slice(1)
-        .filter(line => line.trim().startsWith('- '))
-        .map(line => line.trim().substring(2).trim())
-        .filter(Boolean)
-
-      if (notes.length > 0) {
-        releaseNotes[version] = notes
+    for (const version of Object.keys(releaseNotes)) {
+      if (releaseNotes[version]!.length === 0) {
+        delete releaseNotes[version]
       }
     }
 

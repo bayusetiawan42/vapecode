@@ -1,0 +1,64 @@
+# Vapecode CHANGELOG
+#
+# Plain-text changelog. Lines starting with '#' are comments and are ignored.
+# Versions are listed newest first.
+#
+# Format:
+#   version <semver> <YYYY-MM-DD>
+#   - <change description>
+#
+# One '-' entry per change. Everything between a `version` line and the next
+# `version` line belongs to that release, so the file is both easy to read and
+# trivial to parse.
+
+version 0.3.2 2026-12-18
+- Hardened protocol streaming, continuation, and credential routing
+- Preserved image blocks in tool_result across all wire protocols
+- Resolved model context window from the synced provider catalog
+- Gated OpenCode models strictly on /connect credentials in the model picker
+
+version 0.3.1 2026-12-18
+- Added catalog-driven reasoning effort levels and per-protocol translation
+- Synced model catalog from OpenCode bundled provider catalogs with effort metadata
+- Split provider definitions, route layer, and per-protocol bridge modules
+- Labeled zero-cost models as $0 and hid non-free models before /connect
+- Hid deprecated and non-served OpenCode models from the model picker
+- Hardened provider config trust, gateway auth, and OpenCode auth refresh
+- Avoided freezing /model on large catalogs
+- Removed legacy services/opencode shims; import services/provider directly
+- Refactored catalog helpers to API-bucketed lookups with per-source ETag revalidation
+- Added 10-subagent spawn preview screenshot to README
+- Documented release bump and tag-push workflow
+
+version 0.3.0 2026-12-17
+- Registry-driven multi-provider backend (OpenCode, Anthropic, OpenAI, Google, OpenRouter, DeepSeek, compatible providers)
+
+version 0.2.1 2026-12-17
+- Faster OpenHop rotation, limit detection, session refresh, and fewer 429s
+- Removed "Powered by" welcome text
+
+version 0.2.0 2026-12-17
+- Full provider API parity and dynamic models catalog sync
+- Unified Windows install paths and rejected truncated downloads
+
+version 0.1.2 2026-12-17
+- Added download progress bar and automatic Cloudflare WARP setup
+- Hardened installer self-update, launchers, and path handling
+- Added MIT license; refreshed README layout, mascot hero, and preview image
+
+version 0.1.1 2026-12-17
+- Added cross-OS release workflow
+- Added /openhop-stats command
+- Rewrote install and update for Vapecode releases
+- Added CLAUDE.md repository guidance; simplified README with preview image
+
+version 0.1.0 2026-12-17
+- Added standalone bundle, native SEA binaries, and cross-OS installers
+- Rebranded CLI and welcome screen for Vapecode
+- Enabled local keyless WebSearch fallback
+- Added /yolo command and YOLO permission mode in the Shift+Tab cycle
+- Added embedded OpenHop gateway with WARP/Tor rotation for free models
+- Added standalone /connect OAuth and free-only model gating
+- Routed Anthropic client and model defaults through OpenCode
+- Added OpenCode provider catalog, config, auth, and bridge; removed Anthropic auth surfaces
+- Added mock CLI E2E test harness and runtime ESM hooks
