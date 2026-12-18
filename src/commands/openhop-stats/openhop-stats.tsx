@@ -1,7 +1,6 @@
 import * as React from 'react'
-import { useCallback, useState } from 'react'
+import { useCallback, useRef, useState } from 'react'
 import { Pane } from '../../components/design-system/Pane.js'
-import { Divider } from '../../components/design-system/Divider.js'
 import { ProgressBar } from '../../components/design-system/ProgressBar.js'
 import { useTerminalSize } from '../../hooks/useTerminalSize.js'
 import { useExitOnCtrlCDWithKeybindings } from '../../hooks/useExitOnCtrlCDWithKeybindings.js'
@@ -9,21 +8,14 @@ import { Box, Text, useInput } from '../../ink.js'
 import { useKeybinding } from '../../keybindings/useKeybinding.js'
 import { getOpenHopStats, type OpenHopEvent, type OpenHopStats } from '../../services/openhop/egress.js'
 import type { LocalJSXCommandOnDone } from '../../types/command.js'
-import { formatDuration } from '../../utils/format.js'
+import {
+  formatDuration,
+  formatFileSize,
+  formatRelativeTimeAgo,
+} from '../../utils/format.js'
+import type { Theme } from '../../utils/theme.js'
 
 const REFRESH_MS = 1000
-
-function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
-  const units = ['B', 'KB', 'MB', 'GB', 'TB']
-  let value = bytes
-  let unitIndex = 0
-  while (value >= 1024 && unitIndex < units.length - 1) {
-    value /= 1024
-    unitIndex += 1
-  }
-  return `${value >= 100 || unitIndex === 0 ? Math.round(value) : value.toFixed(1)} ${units[unitIndex]}`
-}
 
 function formatTime(at: number): string {
   return new Date(at).toLocaleTimeString([], {
@@ -34,11 +26,10 @@ function formatTime(at: number): string {
   })
 }
 
-function formatAge(since: number | undefined, now: number): string {
-  if (!since) return 'never'
-  const elapsed = Math.max(0, now - since)
-  if (elapsed < 1000) return 'just now'
-  return `${formatDuration(elapsed, { hideTrailingZeros: true })} ago`
+function formatAge(at: number | undefined, now: number): string {
+  if (!at) return 'never'
+  if (now - at < 1000) return 'just now'
+  return formatRelativeTimeAgo(new Date(at), { now: new Date(now) })
 }
 
 function modeLabel(mode: OpenHopStats['rotationMode']): string {
@@ -55,13 +46,13 @@ function Stat({
 }: {
   label: string
   value: string
-  color?: string
+  color?: keyof Theme
   hint?: string
 }) {
   return (
     <Box flexDirection="row" justifyContent="space-between">
       <Text dimColor>{label}</Text>
-      <Text color={color as any} bold>
+      <Text color={color} bold>
         {value}
         {hint ? <Text dimColor> {hint}</Text> : null}
       </Text>
@@ -77,7 +68,7 @@ function KindDot({ kind }: { kind: OpenHopEvent['kind'] }) {
   return <Text dimColor>●</Text>
 }
 
-export function OpenHopStatsView(): React.ReactNode {
+function OpenHopStatsView(): React.ReactNode {
   const [stats, setStats] = useState<OpenHopStats>(() => getOpenHopStats())
   const [now, setNow] = useState(() => Date.now())
   const { columns } = useTerminalSize()
@@ -87,8 +78,8 @@ export function OpenHopStatsView(): React.ReactNode {
     setNow(Date.now())
   }, [])
 
-  useInput(input => {
-    if (input === 'r') refresh()
+  useInput((input, key) => {
+    if (input === 'r' && !key.ctrl && !key.meta) refresh()
   })
 
   React.useEffect(() => {
@@ -97,10 +88,14 @@ export function OpenHopStatsView(): React.ReactNode {
     return () => clearInterval(timer)
   }, [refresh])
 
-  const contentWidth = Math.max(40, Math.min(columns - 6, 84))
+  const contentWidth = Math.max(30, Math.min(columns - 6, 84))
   const narrow = contentWidth < 62
 
-  const statusColor = !stats.enabled ? 'error' : stats.gatewayUrl ? 'success' : 'warning'
+  const statusColor: keyof Theme = !stats.enabled
+    ? 'error'
+    : stats.gatewayUrl
+      ? 'success'
+      : 'warning'
   const statusText = !stats.enabled
     ? 'Disabled'
     : stats.gatewayUrl
@@ -113,7 +108,7 @@ export function OpenHopStatsView(): React.ReactNode {
       ? `${stats.proxyAddress} (${modeLabel(stats.rotationMode)})`
       : 'Direct egress (no proxy configured)'
 
-  const proxyHealth =
+  const proxyHealth: { color: keyof Theme; text: string } =
     stats.proxyAvailable === undefined
       ? { color: 'subtle', text: 'not checked' }
       : stats.proxyAvailable
@@ -130,14 +125,13 @@ export function OpenHopStatsView(): React.ReactNode {
   return (
     <Box flexDirection="column" width={contentWidth}>
       <Box flexDirection="row" justifyContent="space-between">
-        <Text bold color="suggestion">
+        <Text bold color="claude">
           OpenHop Router
         </Text>
-        <Text color={statusColor as any} bold>
+        <Text color={statusColor} bold>
           ● {statusText}
         </Text>
       </Box>
-      <Divider color="suggestion" width={contentWidth} />
 
       <Box flexDirection="column" marginTop={1}>
         <Box flexDirection="row" justifyContent="space-between">
@@ -150,7 +144,7 @@ export function OpenHopStatsView(): React.ReactNode {
         </Box>
         <Box flexDirection="row" justifyContent="space-between">
           <Text dimColor>Proxy health</Text>
-          <Text color={proxyHealth.color as any}>{proxyHealth.text}</Text>
+          <Text color={proxyHealth.color}>{proxyHealth.text}</Text>
         </Box>
         {!narrow ? (
           <>
@@ -183,7 +177,7 @@ export function OpenHopStatsView(): React.ReactNode {
           value={`${stats.proxyConnections} proxied · ${stats.directConnections} direct`}
         />
         <Stat label="Errors" value={String(stats.gatewayErrors)} color={stats.gatewayErrors > 0 ? 'error' : undefined} />
-        <Stat label="Data transfer" value={`${formatBytes(stats.bytesUp)} up · ${formatBytes(stats.bytesDown)} down`} />
+        <Stat label="Data transfer" value={`${formatFileSize(stats.bytesUp)} up · ${formatFileSize(stats.bytesDown)} down`} />
         <Stat label="Last request" value={formatAge(stats.lastRequestAt, now)} />
       </Box>
 
@@ -242,12 +236,6 @@ export function OpenHopStatsView(): React.ReactNode {
           ))
         )}
       </Box>
-
-      <Box marginTop={1}>
-        <Text dimColor>
-          auto-refreshes every {REFRESH_MS / 1000}s · press r to refresh now · esc / q to close
-        </Text>
-      </Box>
     </Box>
   )
 }
@@ -257,26 +245,33 @@ type Props = {
 }
 
 function OpenHopStatsCommand({ onDone }: Props): React.ReactNode {
+  const doneRef = useRef(false)
   const close = useCallback(() => {
+    if (doneRef.current) return
+    doneRef.current = true
     onDone('OpenHop stats closed', { display: 'system' })
   }, [onDone])
+
   const exitState = useExitOnCtrlCDWithKeybindings(close)
   useKeybinding('confirm:no', close, { context: 'Confirmation' })
   useInput((input, key) => {
-    if (key.ctrl && (input === 'c' || input === 'd')) {
-      close()
-      return
-    }
     if (input === 'q' && !key.ctrl && !key.meta) {
       close()
     }
   })
-  if (exitState.pending) {
-    return <Text>Press {exitState.keyName} again to exit</Text>
-  }
+
   return (
-    <Pane color="permission">
+    <Pane color="claude">
       <OpenHopStatsView />
+      {exitState.pending ? (
+        <Box marginTop={1}>
+          <Text>Press {exitState.keyName ?? 'Ctrl-C'} again to exit</Text>
+        </Box>
+      ) : (
+        <Box paddingLeft={2} marginTop={1}>
+          <Text dimColor>Esc to cancel · r to refresh</Text>
+        </Box>
+      )}
     </Pane>
   )
 }

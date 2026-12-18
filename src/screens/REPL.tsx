@@ -3264,7 +3264,8 @@ export function REPL({
             setToolJSX({
               jsx,
               shouldHidePromptInput: false,
-              isLocalJSXCommand: true
+              isLocalJSXCommand: true,
+              isImmediate: true
             });
           }
         };
