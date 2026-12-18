@@ -8,7 +8,51 @@ $InstallDir = if ($env:VAPECODE_INSTALL_DIR) { $env:VAPECODE_INSTALL_DIR } else 
 $BinDir = if ($env:VAPECODE_BIN_DIR) { $env:VAPECODE_BIN_DIR } else { Join-Path $InstallDir "bin" }
 
 function Fail($msg) {
-  Write-Error "error: $msg" -ErrorAction Stop
+  Write-Host "error: $msg"
+  exit 1
+}
+
+# Compare the first x.y.z in each version string; $true when $Candidate >= $Baseline.
+function Get-VersionNumber($value) {
+  if (-not $value) { return $null }
+  $m = [regex]::Match($value, '(\d+)\.(\d+)\.(\d+)')
+  if (-not $m.Success) { return $null }
+  return @([int]$m.Groups[1].Value, [int]$m.Groups[2].Value, [int]$m.Groups[3].Value)
+}
+function Test-VersionAtLeast($Candidate, $Baseline) {
+  $a = Get-VersionNumber $Candidate
+  $b = Get-VersionNumber $Baseline
+  if (-not $a -or -not $b) { return $false }
+  for ($i = 0; $i -lt 3; $i++) {
+    if ($a[$i] -ne $b[$i]) { return ($a[$i] -gt $b[$i]) }
+  }
+  return $true
+}
+
+# Resolve the release tag via GitHub's redirect; only when using the default URL.
+function Get-LatestReleaseVersion {
+  if ($env:VAPECODE_RELEASE_URL) { return $null }
+  try {
+    $req = [System.Net.HttpWebRequest]::Create("https://github.com/$Repo/releases/latest")
+    $req.AllowAutoRedirect = $false
+    $req.Timeout = 15000
+    try {
+      $resp = $req.GetResponse()
+      $loc = $resp.Headers["Location"]
+      $resp.Close()
+    } catch [System.Net.WebException] {
+      $r = $_.Exception.Response
+      if (-not $r) { return $null }
+      $loc = $r.Headers["Location"]
+      $r.Close()
+    }
+    if (-not $loc) { return $null }
+    $tag = ($loc.TrimEnd('/') -split '/')[-1]
+    if (-not (Get-VersionNumber $tag)) { return $null }
+    return $tag
+  } catch {
+    return $null
+  }
 }
 
 # Simple ASCII progress bar matching install.sh: [###...   ]  NN%  vapecode
@@ -23,17 +67,19 @@ function Show-Progress($Percent, $Label = "vapecode") {
     if ($pct -ge 100) { [Console]::Write("`n") }
   } elseif ($pct -ge $script:PbNext -or $pct -ge 100) {
     Write-Host $line
-    $script:PbNext = ([int]($pct / 25) + 1) * 25
+    if ($pct -ge 100) { $script:PbNext = 1000 } else { $script:PbNext = ([int]($pct / 25) + 1) * 25 }
   }
 }
 
 # Download with progress; falls back to Invoke-WebRequest when sizes are unknown.
 function Download-WithProgress($Url, $Dest, $Label = "vapecode") {
+  $script:PbNext = 0
   try {
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
     $req = [System.Net.HttpWebRequest]::Create($Url)
     $req.UserAgent = "vapecode-installer"
     $req.AllowAutoRedirect = $true
+    $req.Timeout = 60000
     $resp = $req.GetResponse()
     $total = $resp.ContentLength
     $in = $resp.GetResponseStream()
@@ -60,9 +106,13 @@ function Download-WithProgress($Url, $Dest, $Label = "vapecode") {
       $resp.Close()
     }
   } catch {
-    Show-Progress 100 $Label
-    Invoke-WebRequest -Uri $Url -OutFile $Dest -UseBasicParsing
-    return
+    Remove-Item $Dest -Force -ErrorAction SilentlyContinue
+    try {
+      Invoke-WebRequest -Uri $Url -OutFile $Dest -UseBasicParsing
+    } catch {
+      Remove-Item $Dest -Force -ErrorAction SilentlyContinue
+      throw
+    }
   }
 }
 
@@ -70,11 +120,9 @@ function Find-WarpCli {
   $candidates = @()
   if ($env:VAPECODE_WARP_CLI) { $candidates += $env:VAPECODE_WARP_CLI }
   if ($env:WARP_CLI) { $candidates += $env:WARP_CLI }
-  $candidates += @(
-    (Join-Path $env:ProgramFiles "Cloudflare\Cloudflare WARP\warp-cli.exe"),
-    (Join-Path ${env:ProgramFiles(x86)} "Cloudflare\Cloudflare WARP\warp-cli.exe"),
-    (Join-Path $env:LOCALAPPDATA "Cloudflare\Cloudflare WARP\warp-cli.exe")
-  )
+  if ($env:ProgramFiles) { $candidates += (Join-Path $env:ProgramFiles "Cloudflare\Cloudflare WARP\warp-cli.exe") }
+  if (${env:ProgramFiles(x86)}) { $candidates += (Join-Path ${env:ProgramFiles(x86)} "Cloudflare\Cloudflare WARP\warp-cli.exe") }
+  if ($env:LOCALAPPDATA) { $candidates += (Join-Path $env:LOCALAPPDATA "Cloudflare\Cloudflare WARP\warp-cli.exe") }
   foreach ($c in $candidates) {
     if ($c -and (Test-Path $c)) { return $c }
   }
@@ -84,15 +132,30 @@ function Find-WarpCli {
 }
 
 function Invoke-WarpCli($Cli, $Arguments) {
-  $accept = @("--accept-tos") + $Arguments
-  & $Cli @accept *> $null
-  if ($LASTEXITCODE -eq 0) { return $true }
-  & $Cli @Arguments *> $null
-  return ($LASTEXITCODE -eq 0)
+  try {
+    & $Cli --accept-tos @Arguments *> $null
+    if ($LASTEXITCODE -eq 0) { return $true }
+  } catch { }
+  try {
+    & $Cli @Arguments *> $null
+    return ($LASTEXITCODE -eq 0)
+  } catch {
+    return $false
+  }
+}
+
+function Test-WarpConnected($Cli) {
+  $status = ""
+  try { $status = (& $Cli --accept-tos status 2>$null | Out-String) } catch { }
+  if (-not $status) {
+    try { $status = (& $Cli status 2>$null | Out-String) } catch { }
+  }
+  if (-not $status) { return $false }
+  return ($status -match '(?i)\bconnected\b' -and $status -notmatch '(?i)\bdisconnected\b')
 }
 
 function Setup-Warp {
-  if ($env:VAPECODE_SKIP_WARP -match '^(1|true|yes)$') { return }
+  if ($env:VAPECODE_SKIP_WARP -match '^(?i)(1|true|yes)$') { return }
   Write-Host "Checking Cloudflare WARP ..."
   $cli = Find-WarpCli
   if (-not $cli) {
@@ -106,28 +169,33 @@ function Setup-Warp {
     if ($cli) { Write-Host "Cloudflare WARP installed." }
   }
   if (-not $cli) {
-    Write-Host "Cloudflare WARP was not installed automatically. Optional: install it from https://1.1.1.1/ to enable egress rotation."
-    return
+    Fail "Cloudflare WARP is required but could not be installed automatically. Install it from https://1.1.1.1/ and rerun (or set VAPECODE_SKIP_WARP=1 to skip)."
   }
-  Invoke-WarpCli $cli @("registration", "new") | Out-Null
-  Invoke-WarpCli $cli @("mode", "proxy") | Out-Null
-  Invoke-WarpCli $cli @("proxy", "port", "40000") | Out-Null
-  Invoke-WarpCli $cli @("connect") | Out-Null
-  $connected = $false
-  for ($i = 0; $i -lt 10; $i++) {
-    Start-Sleep -Seconds 1
-    $status = (& $cli --accept-tos status 2>$null | Out-String)
-    if (-not $status) { $status = (& $cli status 2>$null | Out-String) }
-    if ($status -match '\bConnected\b' -and $status -notmatch '\bDisconnected\b') {
-      $connected = $true
-      break
+  $registered = Invoke-WarpCli $cli @("registration", "show")
+  if (-not $registered) {
+    if (-not (Invoke-WarpCli $cli @("registration", "new"))) {
+      if (-not (Invoke-WarpCli $cli @("register"))) {
+        Fail "Failed to register Cloudflare WARP."
+      }
     }
   }
-  if ($connected) {
-    Write-Host "Cloudflare WARP connected (proxy port 40000)."
-  } else {
-    Write-Host "Cloudflare WARP is installed and may still be connecting in the background."
+  if (-not (Invoke-WarpCli $cli @("mode", "proxy"))) {
+    Write-Host "warning: could not confirm Cloudflare WARP proxy mode."
   }
+  if (-not (Invoke-WarpCli $cli @("proxy", "port", "40000"))) {
+    Write-Host "warning: could not confirm Cloudflare WARP proxy port 40000."
+  }
+  if (-not (Test-WarpConnected $cli)) {
+    Invoke-WarpCli $cli @("connect") | Out-Null
+    for ($i = 0; $i -lt 20; $i++) {
+      if (Test-WarpConnected $cli) { break }
+      Start-Sleep -Seconds 1
+    }
+  }
+  if (-not (Test-WarpConnected $cli)) {
+    Fail "Cloudflare WARP is installed but not connected. Check `"warp-cli status`" and rerun (or set VAPECODE_SKIP_WARP=1 to skip)."
+  }
+  Write-Host "Cloudflare WARP connected (proxy port 40000)."
 }
 
 # .cmd files must not carry a UTF-8 BOM or cmd.exe chokes on the first line.
@@ -153,9 +221,46 @@ Remove-Item (Join-Path $InstallDir "vapecode.exe.old") -Force -ErrorAction Silen
 Remove-Item (Join-Path $InstallDir "vapecode-new.exe") -Force -ErrorAction SilentlyContinue
 Remove-Item (Join-Path $InstallDir "vapecode-new.mjs") -Force -ErrorAction SilentlyContinue
 
+$NativeDest = Join-Path $InstallDir "vapecode.exe"
+$Bundle = Join-Path $InstallDir "vapecode.mjs"
+$ExistingTarget = $null
+$ExistingUseNode = $false
+if (Test-Path $NativeDest) {
+  $ExistingTarget = $NativeDest
+  $ExistingUseNode = $false
+} elseif (Test-Path $Bundle) {
+  $ExistingTarget = $Bundle
+  $ExistingUseNode = $true
+}
+
+function Get-ExistingVersion {
+  if (-not $ExistingTarget) { return $null }
+  try {
+    if ($ExistingUseNode) {
+      $lines = @(& node $ExistingTarget --version 2>$null)
+    } else {
+      $lines = @(& $ExistingTarget --version 2>$null)
+    }
+    $out = if ($lines.Count -gt 0) { $lines[0] } else { $null }
+    if ($out) { return "$out".Trim() }
+  } catch { }
+  return $null
+}
+
+$CurVersion = Get-ExistingVersion
+$LatestVersion = Get-LatestReleaseVersion
+$IsCurrent = $false
+if ($CurVersion -and $ExistingTarget -and $LatestVersion -and (Test-VersionAtLeast $CurVersion $LatestVersion)) {
+  $IsCurrent = $true
+  Write-Host "Vapecode $CurVersion is already up to date."
+}
+
 $NativeInstalled = $false
-if ($Arch) {
-  $NativeDest = Join-Path $InstallDir "vapecode.exe"
+$TargetPath = $null
+$UseNode = $false
+$Version = $null
+
+if (-not $IsCurrent -and $Arch) {
   $NativeStage = Join-Path $InstallDir "vapecode-new.exe"
   try {
     if ($env:VAPECODE_NATIVE_BIN -and (Test-Path $env:VAPECODE_NATIVE_BIN)) {
@@ -163,96 +268,132 @@ if ($Arch) {
     } else {
       Download-WithProgress "$ReleaseUrl/vapecode-windows-$Arch.exe" $NativeStage "vapecode"
     }
-    & $NativeStage --version | Out-Null
-    if ($LASTEXITCODE -ne 0) { throw "native binary failed to run" }
+    $NativeLines = @(& $NativeStage --version 2>$null)
+    $NativeExit = $LASTEXITCODE
+    $NewVersion = if ($NativeLines.Count -gt 0) { $NativeLines[0] } else { $null }
+    if ($NativeExit -ne 0 -or -not $NewVersion) { throw "native binary failed to run" }
+    $NewVersion = "$NewVersion".Trim()
 
-    # A running exe is locked, but it may be renamed.
-    try {
-      Move-Item -Force $NativeStage $NativeDest
-    } catch {
-      $Old = "$NativeDest.old"
-      Remove-Item $Old -Force -ErrorAction SilentlyContinue
-      Move-Item $NativeDest $Old
-      Move-Item $NativeStage $NativeDest
-      Remove-Item $Old -Force -ErrorAction SilentlyContinue
+    if ($CurVersion -and $ExistingTarget -and (Test-VersionAtLeast $CurVersion $NewVersion)) {
+      Remove-Item $NativeStage -Force -ErrorAction SilentlyContinue
+      Write-Host "Vapecode $CurVersion is already up to date."
+      $TargetPath = $ExistingTarget
+      $UseNode = $ExistingUseNode
+      $Version = $CurVersion
+    } else {
+      try {
+        Move-Item -Force $NativeStage $NativeDest
+      } catch {
+        $Old = "$NativeDest.old"
+        Remove-Item $Old -Force -ErrorAction SilentlyContinue
+        $moved = $false
+        try {
+          if (Test-Path $NativeDest) { Move-Item $NativeDest $Old }
+          Move-Item $NativeStage $NativeDest
+          $moved = $true
+        } catch {
+          if ((Test-Path $Old) -and -not (Test-Path $NativeDest)) { Move-Item $Old $NativeDest }
+          throw "Failed to install $NativeDest"
+        } finally {
+          if ($moved) { Remove-Item $Old -Force -ErrorAction SilentlyContinue }
+        }
+      }
+      $TargetPath = $NativeDest
+      $UseNode = $false
+      $Version = $NewVersion
+      $NativeInstalled = $true
     }
-    $NativeInstalled = $true
   } catch {
     Remove-Item $NativeStage -Force -ErrorAction SilentlyContinue
     Write-Host "Native binary unavailable or failed to run; falling back to Node.js bundle."
   }
 }
 
-if ($NativeInstalled) {
-  $Launcher = Join-Path $BinDir "vapecode.cmd"
-  Write-NoBom $Launcher "@echo off`r`n`"$NativeDest`" %*`r`n"
-  $Version = (& $NativeDest --version)
-} else {
+if (-not $IsCurrent -and -not $TargetPath) {
   if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
     Fail "No native build available for this architecture, and Node.js 22.5+ is not installed. Install Node from https://nodejs.org and rerun."
   }
-  $NodeVersion = (& node -e 'const [a,b]=process.versions.node.split(".").map(Number); console.log(a>22||(a===22&&b>=5)?"yes":"no")').Trim()
-  if ($NodeVersion -ne "yes") {
+  $NodeExpr = 'const v=process.versions.node.split(String.fromCharCode(46)); process.exit(Number(v[0])>22||(Number(v[0])===22&&Number(v[1])>=5)?0:1)'
+  & node -e $NodeExpr 2>$null
+  $NodeOk = ($LASTEXITCODE -eq 0)
+  if (-not $NodeOk) {
     Fail "Node.js 22.5+ is required (found $(& node -v)). Upgrade and rerun."
   }
 
-  $Bundle = Join-Path $InstallDir "vapecode.mjs"
   $BundleStage = Join-Path $InstallDir "vapecode-new.mjs"
-  if ($env:VAPECODE_BUNDLE -and (Test-Path $env:VAPECODE_BUNDLE)) {
-    Copy-Item $env:VAPECODE_BUNDLE $BundleStage -Force
-  } else {
-    try {
+  try {
+    if ($env:VAPECODE_BUNDLE -and (Test-Path $env:VAPECODE_BUNDLE)) {
+      Copy-Item $env:VAPECODE_BUNDLE $BundleStage -Force
+    } else {
       Download-WithProgress "$ReleaseUrl/vapecode.mjs" $BundleStage "vapecode"
-    } catch {
-      Remove-Item $BundleStage -Force -ErrorAction SilentlyContinue
-      Fail "Failed to download vapecode.mjs. Check your network and try again."
     }
+  } catch {
+    Remove-Item $BundleStage -Force -ErrorAction SilentlyContinue
+    Fail "Failed to download vapecode.mjs. Check your network and try again."
   }
 
-  & node $BundleStage --version | Out-Null
-  if ($LASTEXITCODE -ne 0) {
+  $BundleLines = @(& node $BundleStage --version 2>$null)
+  $BundleExit = $LASTEXITCODE
+  $NewVersion = if ($BundleLines.Count -gt 0) { $BundleLines[0] } else { $null }
+  if ($BundleExit -ne 0 -or -not $NewVersion) {
     Remove-Item $BundleStage -Force -ErrorAction SilentlyContinue
     Fail "Downloaded bundle failed to run. Check your network and try again."
   }
-  $Version = (& node $BundleStage --version)
-  Move-Item -Force $BundleStage $Bundle
+  $NewVersion = "$NewVersion".Trim()
 
-  $Launcher = Join-Path $BinDir "vapecode.cmd"
-  Write-NoBom $Launcher "@echo off`r`nnode `"$Bundle`" %*`r`n"
+  if ($CurVersion -and (Test-Path $Bundle) -and (Test-VersionAtLeast $CurVersion $NewVersion)) {
+    Remove-Item $BundleStage -Force -ErrorAction SilentlyContinue
+    Write-Host "Vapecode $CurVersion is already up to date."
+    $TargetPath = $Bundle
+    $UseNode = $true
+    $Version = $CurVersion
+  } else {
+    Move-Item -Force $BundleStage $Bundle
+    $TargetPath = $Bundle
+    $UseNode = $true
+    $Version = $NewVersion
+  }
 }
 
-# Also drop a POSIX launcher so Git Bash/MSYS can find it. Shells need
-# forward-slash paths, unlike cmd.exe.
+if (-not $TargetPath) { Fail "Failed to install Vapecode." }
+
+# .cmd launcher (cmd.exe) and POSIX launcher (Git Bash/MSYS need forward slashes).
+$CmdTarget = if ($UseNode) { "node `"$TargetPath`"" } else { "`"$TargetPath`"" }
+$Launcher = Join-Path $BinDir "vapecode.cmd"
+Write-NoBom $Launcher "@echo off`r`n$CmdTarget %*`r`n"
+$ShTarget = if ($UseNode) { 'node "' + ($TargetPath -replace '\\', '/') + '"' } else { '"' + ($TargetPath -replace '\\', '/') + '"' }
 $ShLauncher = Join-Path $BinDir "vapecode"
-if ($NativeInstalled) {
-  $ShTarget = '"' + ($NativeDest -replace '\\', '/') + '"'
-} else {
-  $ShTarget = 'node "' + ($Bundle -replace '\\', '/') + '"'
-}
 Write-NoBom $ShLauncher "#!/bin/sh`nexec $ShTarget `"`$@`"`n"
 
 # Repoint stale launchers left in legacy Windows bin dirs so PATH order can't
 # resolve to an old install (~/.local/bin used by older TS updater builds).
-$LegacyDirs = @((Join-Path $env:USERPROFILE ".local\bin"))
-$LegacyDirs | ForEach-Object {
-  if (-not $env:VAPECODE_BIN_DIR -and -not $env:VAPECODE_INSTALL_DIR -and $_ -and (Test-Path $_) -and ($_.TrimEnd('\') -ne $BinDir.TrimEnd('\'))) {
-    $CmdPath = Join-Path $_ "vapecode.cmd"
-    if (Test-Path $CmdPath) {
-      $CmdTarget = if ($NativeInstalled) { "`"$NativeDest`"" } else { "node `"$Bundle`"" }
-      Write-NoBom $CmdPath "@echo off`r`n$CmdTarget %*`r`n"
-    }
-    $ShPath = Join-Path $_ "vapecode"
-    if (Test-Path $ShPath) {
-      Write-NoBom $ShPath "#!/bin/sh`nexec $ShTarget `"`$@`"`n"
-    }
+if (-not $env:VAPECODE_BIN_DIR -and -not $env:VAPECODE_INSTALL_DIR) {
+  $LegacyDir = Join-Path $env:USERPROFILE ".local\bin"
+  if ($LegacyDir -and (Test-Path $LegacyDir) -and ($LegacyDir.TrimEnd('\') -ne $BinDir.TrimEnd('\'))) {
+    $CmdPath = Join-Path $LegacyDir "vapecode.cmd"
+    if (Test-Path $CmdPath) { Write-NoBom $CmdPath "@echo off`r`n$CmdTarget %*`r`n" }
+    $ShPath = Join-Path $LegacyDir "vapecode"
+    if (Test-Path $ShPath) { Write-NoBom $ShPath "#!/bin/sh`nexec $ShTarget `"`$@`"`n" }
   }
+}
+
+# Verify the installed launcher runs.
+try {
+  $VersionLines = @(& $Launcher --version 2>$null)
+  $VersionExit = $LASTEXITCODE
+  $VersionOut = if ($VersionLines.Count -gt 0) { $VersionLines[0] } else { $null }
+  if ($VersionExit -ne 0 -or -not $VersionOut) { throw "launcher exited with error" }
+  $Version = "$VersionOut".Trim()
+} catch {
+  Fail "Installed launcher failed to run: $_"
 }
 
 # Only touch the user PATH when the caller didn't pin a bin dir.
 if (-not $env:VAPECODE_BIN_DIR) {
   $UserPath = [Environment]::GetEnvironmentVariable("Path", "User")
   if (-not $UserPath) { $UserPath = "" }
-  if (($UserPath -split ";") -notcontains $BinDir) {
+  $normalized = ($UserPath -split ";") | ForEach-Object { $_.Trim().TrimEnd('\').ToLower() }
+  if ($normalized -notcontains $BinDir.TrimEnd('\').ToLower()) {
     $NewPath = if ($UserPath) { "$UserPath;$BinDir" } else { $BinDir }
     [Environment]::SetEnvironmentVariable("Path", $NewPath, "User")
     Write-Host "Added $BinDir to your user PATH (restart your terminal to pick it up)."

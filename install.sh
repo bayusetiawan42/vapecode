@@ -18,7 +18,7 @@ if [ "$IS_WINDOWS" = "1" ]; then
   if command -v cygpath >/dev/null 2>&1; then
     DEFAULT_INSTALL_DIR="$(cygpath -u "$WIN_LOCALAPPDATA")/vapecode"
   else
-    DEFAULT_INSTALL_DIR="$(printf '%s' "$WIN_LOCALAPPDATA" | sed -e 's|\\|/|g' -e 's|^\([a-zA-Z]\):|/\L\1|')/vapecode"
+    DEFAULT_INSTALL_DIR="$(printf '%s' "$WIN_LOCALAPPDATA" | sed -e 's|\\|/|g' -e 's|^\([a-zA-Z]\):|/\1|')/vapecode"
   fi
   DEFAULT_BIN_DIR="$DEFAULT_INSTALL_DIR/bin"
 else
@@ -29,6 +29,7 @@ INSTALL_DIR="${VAPECODE_INSTALL_DIR:-$DEFAULT_INSTALL_DIR}"
 BIN_DIR="${VAPECODE_BIN_DIR:-$DEFAULT_BIN_DIR}"
 
 say() { printf '%s\n' "$*"; }
+warn() { printf 'warning: %s\n' "$*" >&2; }
 fail() { printf 'error: %s\n' "$*" >&2; exit 1; }
 
 if command -v curl >/dev/null 2>&1; then
@@ -39,13 +40,25 @@ else
   fail "curl or wget is required."
 fi
 
+WORK_DIR=""
+NATIVE_STAGE=""
+BUNDLE_STAGE=""
+SUDO=""
+PATH_INJECTED=0
+cleanup() {
+  if [ -n "$NATIVE_STAGE" ]; then rm -f "$NATIVE_STAGE" 2>/dev/null || true; fi
+  if [ -n "$BUNDLE_STAGE" ]; then rm -f "$BUNDLE_STAGE" 2>/dev/null || true; fi
+  if [ -n "$WORK_DIR" ]; then rm -rf "$WORK_DIR" 2>/dev/null || true; fi
+}
+trap cleanup EXIT HUP INT TERM
+
 BAR_WIDTH=40
 PB_NEXT=0
 
 progress_bar() {
-  pct=$(printf '%s' "$1" | sed 's/[^0-9-].*$//')
-  [ -n "$pct" ] || pct=0
-  if [ "$pct" -lt 0 ]; then pct=0; fi
+  pct=${1:-0}
+  pct=$(printf '%s' "$pct" | sed 's/[^0-9].*$//; s/^0*//')
+  if [ -z "$pct" ]; then pct=0; fi
   if [ "$pct" -gt 100 ]; then pct=100; fi
   label=${2:-vapecode}
   filled=$(( (pct * BAR_WIDTH + 50) / 100 ))
@@ -56,9 +69,13 @@ progress_bar() {
   if [ -t 1 ]; then
     printf '\r%s\033[K' "$line"
     if [ "$pct" -ge 100 ]; then printf '\n'; fi
-  elif [ "$pct" -ge "$PB_NEXT" ] || [ "$pct" -ge 100 ]; then
+  elif [ "$pct" -ge "$PB_NEXT" ]; then
     printf '%s\n' "$line"
-    PB_NEXT=$(( (pct / 25 + 1) * 25 ))
+    if [ "$pct" -ge 100 ]; then
+      PB_NEXT=1000
+    else
+      PB_NEXT=$(( (pct / 25 + 1) * 25 ))
+    fi
   fi
   return 0
 }
@@ -78,7 +95,11 @@ content_length() {
   else
     total=$(wget --server-response --spider "$1" 2>&1 | tr -d '\r' | awk 'tolower($1)=="content-length:" {v=$2} END {if (v ~ /^[0-9]+$/) print v}') || total=0
   fi
-  printf '%s' "${total:-0}"
+  if [ -z "${total:-}" ]; then total=0; fi
+  case "$total" in
+    ''|*[!0-9]*) total=0 ;;
+  esac
+  printf '%s' "$total"
 }
 
 download_with_progress() {
@@ -86,13 +107,14 @@ download_with_progress() {
   dest=$2
   label=${3:-vapecode}
   total=$(content_length "$url")
+  PB_NEXT=0
   progress_bar 0 "$label"
   fetch_stdout "$url" > "$dest" 2>/dev/null &
   pid=$!
   while kill -0 "$pid" 2>/dev/null; do
     if [ "${total:-0}" -gt 0 ] 2>/dev/null; then
       size=$(wc -c < "$dest" 2>/dev/null | tr -d ' ') || size=0
-      size=${size:-0}
+      if [ -z "$size" ]; then size=0; fi
       pct=$(( size * 100 / total ))
       if [ "$pct" -gt 99 ]; then pct=99; fi
       progress_bar "$pct" "$label"
@@ -108,21 +130,199 @@ download_with_progress() {
   return 1
 }
 
+# Compare the first x.y.z in each version string; true when $1 >= $2.
+version_number() {
+  printf '%s' "$1" | sed -n 's/^[^0-9]*\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\).*/\1/p' | head -n 1
+}
+version_ge() {
+  a=$(version_number "$1")
+  b=$(version_number "$2")
+  if [ -z "$a" ] || [ -z "$b" ]; then return 1; fi
+  if awk -v a="$a" -v b="$b" 'BEGIN {
+    split(a, x, "."); split(b, y, ".");
+    for (i = 1; i <= 3; i++) {
+      if ((x[i] + 0) != (y[i] + 0)) exit (((x[i] + 0) > (y[i] + 0)) ? 0 : 1)
+    }
+    exit 0
+  }'; then
+    return 0
+  fi
+  return 1
+}
+
+# Resolve the release tag via GitHub's redirect; only when using the default URL.
+latest_release_version() {
+  if [ -n "${VAPECODE_RELEASE_URL:-}" ] || [ "$FETCH_TOOL" != "curl" ]; then return 1; fi
+  final=$(curl -fsSLI -o /dev/null -w '%{url_effective}' --max-time 15 "https://github.com/${REPO}/releases/latest" 2>/dev/null) || return 1
+  tag=${final##*/}
+  if [ -z "$tag" ]; then return 1; fi
+  tag=$(version_number "$tag")
+  if [ -z "$tag" ]; then return 1; fi
+  printf '%s' "$tag"
+}
+
+# Privileged command helper: root, cached sudo, or interactive sudo.
+detect_sudo() {
+  if [ "$(id -u 2>/dev/null || echo 1)" = "0" ]; then
+    SUDO="root"
+    return 0
+  fi
+  SUDO=""
+  command -v sudo >/dev/null 2>&1 || return 1
+  if sudo -n true >/dev/null 2>&1; then
+    SUDO="sudo-n"
+    return 0
+  fi
+  if [ -e /dev/tty ] || [ -t 0 ]; then
+    SUDO="sudo"
+    return 0
+  fi
+  return 1
+}
+run_root() {
+  case "$SUDO" in
+    root) "$@" ;;
+    sudo-n) sudo -n "$@" ;;
+    sudo) sudo "$@" ;;
+    *) return 1 ;;
+  esac
+}
+
 # Repoint stale launchers left in the other known Windows bin dirs.
 refresh_legacy_launchers() {
-  [ -z "${VAPECODE_BIN_DIR:-}" ] && [ -z "${VAPECODE_INSTALL_DIR:-}" ] || return 0
-  target=$1
-  sh_target=$2
+  if [ -n "${VAPECODE_BIN_DIR:-}" ] || [ -n "${VAPECODE_INSTALL_DIR:-}" ]; then return 0; fi
+  cmd_exec=$1
+  sh_exec=$2
   for d in "$HOME/.local/bin" "$HOME/AppData/Local/vapecode/bin"; do
-    [ -d "$d" ] || continue
-    [ "$d" = "$BIN_DIR" ] && continue
+    if [ ! -d "$d" ]; then continue; fi
+    if [ "$d" = "$BIN_DIR" ]; then continue; fi
     if [ -f "$d/vapecode.cmd" ]; then
-      printf '@echo off\r\n%s %%*\r\n' "$target" > "$d/vapecode.cmd" 2>/dev/null || true
+      printf '@echo off\r\n%s %%*\r\n' "$cmd_exec" > "$d/vapecode.cmd" 2>/dev/null || true
     fi
     if [ -f "$d/vapecode" ]; then
-      printf '#!/bin/sh\nexec %s "$@"\n' "$sh_target" > "$d/vapecode" 2>/dev/null || true
+      printf '#!/bin/sh\nexec %s "$@"\n' "$sh_exec" > "$d/vapecode" 2>/dev/null || true
     fi
   done
+}
+
+# Write POSIX (and on Windows, .cmd) launchers pointing at `target`.
+write_launchers() {
+  use_node=$1
+  target=$2
+  if [ "$use_node" = "1" ]; then
+    if [ -z "$NODE_BIN" ]; then NODE_BIN=$(command -v node 2>/dev/null || true); fi
+    if [ -z "$NODE_BIN" ]; then fail "Node.js is required to run $target but was not found on PATH."; fi
+    sh_exec="\"$NODE_BIN\" \"$target\""
+  else
+    sh_exec="\"$target\""
+  fi
+  printf '#!/bin/sh\nexec %s "$@"\n' "$sh_exec" > "$BIN_DIR/vapecode" || fail "Failed to write launcher $BIN_DIR/vapecode"
+  chmod +x "$BIN_DIR/vapecode" 2>/dev/null || fail "Failed to make $BIN_DIR/vapecode executable"
+  if [ "$OS" = "windows" ]; then
+    if [ "$use_node" = "1" ]; then
+      cmd_exec="\"$NODE_BIN\" \"$(win_path "$target")\""
+    else
+      cmd_exec="\"$(win_path "$target")\""
+    fi
+    printf '@echo off\r\n%s %%*\r\n' "$cmd_exec" > "$BIN_DIR/vapecode.cmd" || fail "Failed to write launcher $BIN_DIR/vapecode.cmd"
+    refresh_legacy_launchers "$cmd_exec" "$sh_exec"
+  fi
+}
+
+path_contains_bin() {
+  case ":${PATH:-}:" in
+    *":$BIN_DIR:"*) return 0 ;;
+  esac
+  return 1
+}
+
+rc_line_posix() {
+  printf 'case ":$PATH:" in *":%s:"*) ;; *) export PATH="%s:$PATH" ;; esac' "$BIN_DIR" "$BIN_DIR"
+}
+
+append_rc_line() {
+  file=$1
+  line=$2
+  mkdir -p "$(dirname "$file")" 2>/dev/null || true
+  if [ -f "$file" ] && grep -Fq "$BIN_DIR" "$file" 2>/dev/null; then return 0; fi
+  if [ -f "$file" ] && [ -s "$file" ]; then
+    tail_char=$(tail -c 1 "$file" 2>/dev/null || true)
+    if [ -n "$tail_char" ]; then printf '\n' >> "$file" || return 1; fi
+  fi
+  printf '%s\n' "$line" >> "$file"
+}
+
+# Inject BIN_DIR into the user's shell RC file so `vapecode` works in new shells.
+ensure_path() {
+  if [ -n "${VAPECODE_BIN_DIR:-}" ]; then return 0; fi
+  if path_contains_bin; then return 0; fi
+  line=$(rc_line_posix)
+  shell_name=""
+  if [ -n "${SHELL:-}" ]; then shell_name=$(basename "$SHELL"); fi
+  PATH_NOTE=""
+  ok=1
+  case "$shell_name" in
+    fish)
+      rc="${XDG_CONFIG_HOME:-$HOME/.config}/fish/config.fish"
+      append_rc_line "$rc" "fish_add_path \"$BIN_DIR\"" || ok=0
+      PATH_NOTE="$rc"
+      ;;
+    zsh)
+      rc="${ZDOTDIR:-$HOME}/.zshrc"
+      append_rc_line "$rc" "$line" || ok=0
+      PATH_NOTE="$rc"
+      ;;
+    bash)
+      rc="$HOME/.bashrc"
+      append_rc_line "$rc" "$line" || ok=0
+      PATH_NOTE="$rc"
+      # Cover login shells too when their profile doesn't delegate to .bashrc.
+      if [ -f "$HOME/.bash_profile" ]; then
+        if ! grep -Fq "$BIN_DIR" "$HOME/.bash_profile" 2>/dev/null && ! grep -Fq ".bashrc" "$HOME/.bash_profile" 2>/dev/null; then
+          append_rc_line "$HOME/.bash_profile" "$line" || ok=0
+        fi
+      elif [ -f "$HOME/.profile" ]; then
+        if ! grep -Fq "$BIN_DIR" "$HOME/.profile" 2>/dev/null && ! grep -Fq ".bashrc" "$HOME/.profile" 2>/dev/null; then
+          append_rc_line "$HOME/.profile" "$line" || ok=0
+        fi
+      fi
+      ;;
+    *)
+      touched=0
+      if [ -f "$HOME/.bashrc" ]; then append_rc_line "$HOME/.bashrc" "$line" || ok=0; touched=1; fi
+      if [ -f "$HOME/.zshrc" ]; then append_rc_line "$HOME/.zshrc" "$line" || ok=0; touched=1; fi
+      if [ -f "$HOME/.profile" ]; then append_rc_line "$HOME/.profile" "$line" || ok=0; touched=1; fi
+      if [ -d "${XDG_CONFIG_HOME:-$HOME/.config}/fish" ]; then
+        append_rc_line "${XDG_CONFIG_HOME:-$HOME/.config}/fish/config.fish" "fish_add_path \"$BIN_DIR\"" || ok=0
+        touched=1
+      fi
+      if [ "$touched" = "0" ]; then
+        append_rc_line "$HOME/.profile" "$line" || ok=0
+        PATH_NOTE="$HOME/.profile"
+      else
+        PATH_NOTE="your shell config"
+      fi
+      ;;
+  esac
+  if [ "$ok" = "1" ]; then
+    PATH_INJECTED=1
+    say "Added $BIN_DIR to PATH in $PATH_NOTE (restart your shell, or run: export PATH=\"$BIN_DIR:\$PATH\")."
+  else
+    warn "Could not update your shell config. Add this to your shell RC file: export PATH=\"$BIN_DIR:\$PATH\""
+  fi
+}
+
+# Git Bash / MSYS on Windows: also register the bin dir in the persistent user PATH.
+register_windows_path() {
+  if [ "$IS_WINDOWS" != "1" ] || [ -n "${VAPECODE_BIN_DIR:-}" ]; then return 0; fi
+  command -v powershell.exe >/dev/null 2>&1 || return 0
+  wp=$(win_path "$BIN_DIR")
+  esc=$(printf '%s' "$wp" | sed "s/'/''/g")
+  ps="\$d='${esc}'; \$p=[Environment]::GetEnvironmentVariable('Path','User'); if (-not \$p) { \$p='' }; if ((\$p -split ';') -notcontains \$d) { \$n = if (\$p) { \"\$p;\$d\" } else { \$d }; [Environment]::SetEnvironmentVariable('Path', \$n, 'User'); Write-Output 'added' }"
+  out=$(powershell.exe -NoProfile -NonInteractive -Command "$ps" 2>/dev/null || true)
+  case "$out" in
+    *added*) say "Added $wp to your user PATH (restart your terminal to pick it up)." ;;
+  esac
 }
 
 OS_NAME=$(uname -s 2>/dev/null || echo unknown)
@@ -145,108 +345,173 @@ win_path() {
   if command -v cygpath >/dev/null 2>&1; then
     cygpath -w "$1"
   else
-    printf '%s\n' "$1" | sed -e 's|^/\([a-zA-Z]\)/|\1:/|'
+    printf '%s' "$1" | sed -e 's|^/\([a-zA-Z]\)/|\1:/|' | awk '{ c = substr($0, 1, 1); print tolower(c) substr($0, 2) }'
   fi
 }
 
+EXT=""
+if [ "$OS" = "windows" ]; then EXT=".exe"; fi
+NATIVE_DEST="$INSTALL_DIR/vapecode${EXT}"
+BUNDLE="$INSTALL_DIR/vapecode.mjs"
+NODE_BIN=""
+
+existing_version() {
+  if [ -x "$NATIVE_DEST" ]; then
+    v=$("$NATIVE_DEST" --version 2>/dev/null | head -n 1 || true)
+    if [ -n "$v" ]; then printf '%s' "$v"; return 0; fi
+  fi
+  if [ -f "$BUNDLE" ] && command -v node >/dev/null 2>&1; then
+    v=$(node "$BUNDLE" --version 2>/dev/null | head -n 1 || true)
+    if [ -n "$v" ]; then printf '%s' "$v"; return 0; fi
+  fi
+  if [ -x "$BIN_DIR/vapecode" ]; then
+    v=$("$BIN_DIR/vapecode" --version 2>/dev/null | head -n 1 || true)
+    if [ -n "$v" ]; then printf '%s' "$v"; return 0; fi
+  fi
+  return 1
+}
+
 say "Installing Vapecode into $INSTALL_DIR ..."
-mkdir -p "$INSTALL_DIR" "$BIN_DIR"
+mkdir -p "$INSTALL_DIR" "$BIN_DIR" || fail "Cannot create $INSTALL_DIR and $BIN_DIR"
+WORK_DIR=$(mktemp -d 2>/dev/null || true)
+if [ -z "$WORK_DIR" ]; then
+  WORK_DIR="$INSTALL_DIR/.vapecode-tmp-$$"
+  mkdir -p "$WORK_DIR" 2>/dev/null || true
+fi
 
 # Clear leftovers from an interrupted Windows self-update swap.
 rm -f "$INSTALL_DIR/vapecode.exe.old" "$INSTALL_DIR/vapecode.old" "$INSTALL_DIR/vapecode-new.exe" "$INSTALL_DIR/vapecode-new.mjs" 2>/dev/null || true
 
+# Detect an existing install and whether the remote release is already current.
+EXISTING_TARGET=""
+EXISTING_USE_NODE=0
+if [ -x "$NATIVE_DEST" ]; then
+  EXISTING_TARGET="$NATIVE_DEST"
+  EXISTING_USE_NODE=0
+elif [ -f "$BUNDLE" ]; then
+  EXISTING_TARGET="$BUNDLE"
+  EXISTING_USE_NODE=1
+fi
+CUR_V=$(existing_version 2>/dev/null || true)
+LATEST_V=$(latest_release_version 2>/dev/null || true)
+
+CURRENT=0
+TARGET_PATH=""
+USE_NODE=0
+VERSION=""
+if [ -n "$CUR_V" ] && [ -n "$EXISTING_TARGET" ]; then
+  if [ -n "$LATEST_V" ] && version_ge "$CUR_V" "$LATEST_V"; then
+    CURRENT=1
+    TARGET_PATH="$EXISTING_TARGET"
+    USE_NODE="$EXISTING_USE_NODE"
+    VERSION="$CUR_V"
+    say "Vapecode $VERSION is already up to date."
+  fi
+fi
+
 NATIVE_OK=0
-if [ -n "$OS" ] && [ -n "$ARCH" ]; then
-  EXT=""
-  [ "$OS" = "windows" ] && EXT=".exe"
+if [ "$CURRENT" != "1" ] && [ -n "$OS" ] && [ -n "$ARCH" ]; then
   NATIVE_URL="${RELEASE_URL}/vapecode-${OS}-${ARCH}${EXT}"
-  NATIVE_DEST="$INSTALL_DIR/vapecode${EXT}"
   NATIVE_STAGE="$INSTALL_DIR/vapecode-new${EXT}"
+  STAGED=0
   if [ -n "${VAPECODE_NATIVE_BIN:-}" ] && [ -f "$VAPECODE_NATIVE_BIN" ]; then
-    cp "$VAPECODE_NATIVE_BIN" "$NATIVE_STAGE"
-    NATIVE_OK=1
+    cp "$VAPECODE_NATIVE_BIN" "$NATIVE_STAGE" || fail "Failed to copy $VAPECODE_NATIVE_BIN"
+    STAGED=1
   elif download_with_progress "$NATIVE_URL" "$NATIVE_STAGE" vapecode; then
-    NATIVE_OK=1
+    STAGED=1
   else
     rm -f "$NATIVE_STAGE"
   fi
-  if [ "$NATIVE_OK" = "1" ]; then
+  if [ "$STAGED" = "1" ]; then
     chmod +x "$NATIVE_STAGE" 2>/dev/null || true
-    if "$NATIVE_STAGE" --version >/dev/null 2>&1; then
-      # A running binary (Windows) is locked, but it may be renamed.
-      if ! mv -f "$NATIVE_STAGE" "$NATIVE_DEST" 2>/dev/null; then
-        rm -f "$NATIVE_DEST.old"
-        mv "$NATIVE_DEST" "$NATIVE_DEST.old"
-        mv "$NATIVE_STAGE" "$NATIVE_DEST"
-        rm -f "$NATIVE_DEST.old"
-      fi
-      cat > "$BIN_DIR/vapecode" <<EOF
-#!/bin/sh
-exec "$NATIVE_DEST" "\$@"
-EOF
-      chmod +x "$BIN_DIR/vapecode"
-      if [ "$OS" = "windows" ]; then
-        cat > "$BIN_DIR/vapecode.cmd" <<EOF
-@echo off
-"$(win_path "$NATIVE_DEST")" %*
-EOF
-        refresh_legacy_launchers "\"$(win_path "$NATIVE_DEST")\"" "$NATIVE_DEST"
+    NEW_V=$("$NATIVE_STAGE" --version 2>/dev/null | head -n 1 || true)
+    if [ -n "$NEW_V" ]; then
+      if [ -n "$CUR_V" ] && [ -n "$EXISTING_TARGET" ] && version_ge "$CUR_V" "$NEW_V"; then
+        say "Vapecode $CUR_V is already up to date."
+        rm -f "$NATIVE_STAGE"
+        TARGET_PATH="$EXISTING_TARGET"
+        USE_NODE="$EXISTING_USE_NODE"
+        VERSION="$CUR_V"
+      else
+        # A running binary (Windows) is locked, but it may be renamed.
+        if ! mv -f "$NATIVE_STAGE" "$NATIVE_DEST" 2>/dev/null; then
+          rm -f "$NATIVE_DEST.old" 2>/dev/null || true
+          mv "$NATIVE_DEST" "$NATIVE_DEST.old" 2>/dev/null || true
+          mv "$NATIVE_STAGE" "$NATIVE_DEST" || fail "Failed to install $NATIVE_DEST"
+          rm -f "$NATIVE_DEST.old" 2>/dev/null || true
+        fi
+        TARGET_PATH="$NATIVE_DEST"
+        USE_NODE=0
+        VERSION="$NEW_V"
+        NATIVE_OK=1
       fi
     else
-      NATIVE_OK=0
-      rm -f "$NATIVE_STAGE"
+      NATIVE_STAGE=""
+      rm -f "$INSTALL_DIR/vapecode-new${EXT}" 2>/dev/null || true
       say "Native binary unavailable or failed to run; falling back to Node.js bundle."
     fi
   fi
 fi
 
-if [ "$NATIVE_OK" != "1" ]; then
-  if ! command -v node >/dev/null 2>&1; then
+if [ "$CURRENT" != "1" ] && [ -z "$TARGET_PATH" ]; then
+  NODE_BIN=$(command -v node 2>/dev/null || true)
+  if [ -z "$NODE_BIN" ]; then
     fail "No native build available for ${OS:-unknown}-${ARCH:-unknown}, and Node.js 22.5+ is not installed. Install Node from https://nodejs.org and rerun."
   fi
-  if ! NODE_OK=$(node -e 'const [a,b]=process.versions.node.split(".").map(Number); console.log(a>22||(a===22&&b>=5)?"yes":"no")' 2>/dev/null); then
-    fail "Could not determine the Node.js version. Install Node.js 22.5+ and rerun."
-  fi
+  NODE_OK=$("$NODE_BIN" -e 'const [a,b]=process.versions.node.split(".").map(Number); console.log(a>22||(a===22&&b>=5)?"yes":"no")' 2>/dev/null || true)
   if [ "$NODE_OK" != "yes" ]; then
-    fail "Node.js 22.5+ is required (found $(node -v)). Upgrade and rerun."
+    fail "Node.js 22.5+ is required (found $("$NODE_BIN" -v 2>/dev/null || echo unknown)). Upgrade and rerun."
   fi
 
-  BUNDLE="$INSTALL_DIR/vapecode.mjs"
   BUNDLE_STAGE="$INSTALL_DIR/vapecode-new.mjs"
+  STAGED=0
   if [ -n "${VAPECODE_BUNDLE:-}" ] && [ -f "$VAPECODE_BUNDLE" ]; then
-    cp "$VAPECODE_BUNDLE" "$BUNDLE_STAGE"
-  elif ! download_with_progress "${RELEASE_URL}/vapecode.mjs" "$BUNDLE_STAGE" vapecode; then
+    cp "$VAPECODE_BUNDLE" "$BUNDLE_STAGE" || fail "Failed to copy $VAPECODE_BUNDLE"
+    STAGED=1
+  elif download_with_progress "${RELEASE_URL}/vapecode.mjs" "$BUNDLE_STAGE" vapecode; then
+    STAGED=1
+  fi
+  if [ "$STAGED" != "1" ]; then
     rm -f "$BUNDLE_STAGE"
     fail "Failed to download vapecode.mjs. Check your network and try again."
   fi
 
-  if ! node "$BUNDLE_STAGE" --version >/dev/null 2>&1; then
+  NEW_V=$("$NODE_BIN" "$BUNDLE_STAGE" --version 2>/dev/null | head -n 1 || true)
+  if [ -z "$NEW_V" ]; then
     rm -f "$BUNDLE_STAGE"
     fail "Downloaded bundle failed to run. Check your network and try again."
   fi
-
-  mv -f "$BUNDLE_STAGE" "$BUNDLE"
-
-  cat > "$BIN_DIR/vapecode" <<EOF
-#!/bin/sh
-exec node "$BUNDLE" "\$@"
-EOF
-  chmod +x "$BIN_DIR/vapecode"
-  if [ "$OS" = "windows" ]; then
-    cat > "$BIN_DIR/vapecode.cmd" <<EOF
-@echo off
-node "$(win_path "$BUNDLE")" %*
-EOF
-    refresh_legacy_launchers "node \"$(win_path "$BUNDLE")\"" "node \"$BUNDLE\""
+  if [ -n "$CUR_V" ] && [ -f "$BUNDLE" ] && version_ge "$CUR_V" "$NEW_V"; then
+    say "Vapecode $CUR_V is already up to date."
+    rm -f "$BUNDLE_STAGE"
+    TARGET_PATH="$BUNDLE"
+    USE_NODE=1
+    VERSION="$CUR_V"
+  else
+    mv -f "$BUNDLE_STAGE" "$BUNDLE" || fail "Failed to install $BUNDLE"
+    BUNDLE_STAGE=""
+    TARGET_PATH="$BUNDLE"
+    USE_NODE=1
+    VERSION="$NEW_V"
   fi
 fi
 
-if ! VERSION=$("$BIN_DIR/vapecode" --version 2>&1); then
-  fail "Installed launcher failed to run: $VERSION"
+if [ -z "$TARGET_PATH" ]; then
+  fail "Failed to install Vapecode."
 fi
 
-# Best-effort Cloudflare WARP setup; install still works without it.
-WARP_MESSAGE=""
+write_launchers "$USE_NODE" "$TARGET_PATH"
+
+if ! VERSION_OUT=$("$BIN_DIR/vapecode" --version 2>&1); then
+  fail "Installed launcher failed to run: $VERSION_OUT"
+fi
+VERSION=$(printf '%s\n' "$VERSION_OUT" | head -n 1)
+if [ -z "$VERSION" ]; then VERSION="unknown"; fi
+
+ensure_path
+register_windows_path
+
+# Cloudflare WARP is required; only an explicit override skips it.
 warp_cli_path() {
   if [ -n "${VAPECODE_WARP_CLI:-}" ] && [ -x "$VAPECODE_WARP_CLI" ]; then
     printf '%s\n' "$VAPECODE_WARP_CLI"; return 0
@@ -261,58 +526,98 @@ warp_cli_path() {
     "/opt/homebrew/bin/warp-cli"; do
     if [ -x "$candidate" ]; then printf '%s\n' "$candidate"; return 0; fi
   done
-  command -v warp-cli 2>/dev/null && return 0
+  if command -v warp-cli >/dev/null 2>&1; then
+    command -v warp-cli
+    return 0
+  fi
+  return 1
+}
+warp_status_text() {
+  cli=$1
+  out=$("$cli" --accept-tos status 2>&1 || true)
+  if [ -z "$out" ]; then out=$("$cli" status 2>&1 || true); fi
+  printf '%s' "$out"
+}
+warp_connected() {
+  cli=$1
+  st=$(warp_status_text "$cli")
+  st=$(printf '%s' "$st" | tr '[:upper:]' '[:lower:]')
+  case "$st" in
+    *connected*)
+      case "$st" in
+        *disconnected*) return 1 ;;
+        *) return 0 ;;
+      esac
+      ;;
+  esac
   return 1
 }
 warp_run() {
   cli=$1; shift
-  if [ "$(id -u 2>/dev/null || echo 1)" = "0" ]; then
-    "$cli" --accept-tos "$@" >/dev/null 2>&1 || "$cli" "$@" >/dev/null 2>&1
-  else
-    "$cli" --accept-tos "$@" >/dev/null 2>&1 || "$cli" "$@" >/dev/null 2>&1 || \
-      sudo -n "$cli" --accept-tos "$@" >/dev/null 2>&1 || sudo -n "$cli" "$@" >/dev/null 2>&1
+  if "$cli" --accept-tos "$@" >/dev/null 2>&1; then return 0; fi
+  if "$cli" "$@" >/dev/null 2>&1; then return 0; fi
+  if [ -n "$SUDO" ]; then
+    if run_root "$cli" --accept-tos "$@" >/dev/null 2>&1; then return 0; fi
+    if run_root "$cli" "$@" >/dev/null 2>&1; then return 0; fi
   fi
+  return 1
 }
 install_warp() {
+  detect_sudo || return 1
   if command -v apt-get >/dev/null 2>&1; then
-    sudo -n apt-get update -qq >/dev/null 2>&1 || return 1
-    sudo -n apt-get install -y -qq curl gpg lsb-release ca-certificates >/dev/null 2>&1 || return 1
-    tmp=$(mktemp -d 2>/dev/null) || return 1
-    if ! curl -fsSL https://pkg.cloudflareclient.com/pubkey.gpg -o "$tmp/key.gpg" >/dev/null 2>&1; then
-      rm -rf "$tmp"; return 1
+    run_root apt-get update -qq >/dev/null 2>&1 || return 1
+    run_root apt-get install -y -qq curl gnupg ca-certificates lsb-release >/dev/null 2>&1 || return 1
+    tmp="$WORK_DIR/warp-apt"
+    mkdir -p "$tmp" || return 1
+    fetch_stdout https://pkg.cloudflareclient.com/pubkey.gpg > "$tmp/key.gpg" 2>/dev/null || return 1
+    if [ ! -s "$tmp/key.gpg" ]; then return 1; fi
+    run_root gpg --yes --dearmor -o /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg "$tmp/key.gpg" >/dev/null 2>&1 || return 1
+    codename=$(sed -n 's/^VERSION_CODENAME=//p' /etc/os-release 2>/dev/null | head -n 1 | tr -d '"' | tr -d "'") || codename=""
+    if [ -z "$codename" ] && command -v lsb_release >/dev/null 2>&1; then
+      codename=$(lsb_release -cs 2>/dev/null || true)
     fi
-    sudo -n gpg --yes --dearmor -o /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg "$tmp/key.gpg" >/dev/null 2>&1 || { rm -rf "$tmp"; return 1; }
-    codename=$(sed -n 's/^VERSION_CODENAME="\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' /etc/os-release 2>/dev/null | head -n 1)
-    [ -n "$codename" ] || codename=$(lsb_release -cs 2>/dev/null || true)
-    [ -n "$codename" ] || { rm -rf "$tmp"; return 1; }
+    if [ -z "$codename" ]; then return 1; fi
     printf 'deb [signed-by=/usr/share/keyrings/cloudflare-warp-archive-keyring.gpg] https://pkg.cloudflareclient.com/ %s main\n' "$codename" > "$tmp/cloudflare-client.list"
-    sudo -n cp "$tmp/cloudflare-client.list" /etc/apt/sources.list.d/cloudflare-client.list >/dev/null 2>&1 || { rm -rf "$tmp"; return 1; }
-    rm -rf "$tmp"
-    sudo -n apt-get update -qq >/dev/null 2>&1 || return 1
-    sudo -n apt-get install -y -qq cloudflare-warp >/dev/null 2>&1 || return 1
+    run_root install -m 0644 "$tmp/cloudflare-client.list" /etc/apt/sources.list.d/cloudflare-client.list >/dev/null 2>&1 || return 1
+    run_root apt-get update -qq >/dev/null 2>&1 || return 1
+    run_root apt-get install -y -qq cloudflare-warp >/dev/null 2>&1 || return 1
     return 0
   fi
   if command -v dnf >/dev/null 2>&1; then
-    if sudo -n dnf -y install cloudflare-warp >/dev/null 2>&1; then return 0; fi
-    tmp=$(mktemp -d 2>/dev/null) || return 1
-    if curl -fsSL https://api.github.com/repos/cloudflare-warp/cloudflare-warp-rpm/releases/latest 2>/dev/null | \
-      grep -o 'https://[^"]*x86_64\.rpm' | head -n 1 | grep . >/dev/null 2>&1; then
-      rpm_url=$(curl -fsSL https://api.github.com/repos/cloudflare-warp/cloudflare-warp-rpm/releases/latest 2>/dev/null | grep -o 'https://[^"]*x86_64\.rpm' | head -n 1)
-      if [ -n "$rpm_url" ] && curl -fsSL "$rpm_url" -o "$tmp/warp.rpm" >/dev/null 2>&1; then
-        sudo -n dnf -y install "$tmp/warp.rpm" >/dev/null 2>&1 && { rm -rf "$tmp"; return 0; }
-      fi
-    fi
-    rm -rf "$tmp"; return 1
+    if run_root dnf -y install cloudflare-warp >/dev/null 2>&1; then return 0; fi
+    case "$ARCH" in
+      x64) rpm_arch="x86_64" ;;
+      arm64) rpm_arch="aarch64" ;;
+      *) rpm_arch="" ;;
+    esac
+    if [ -z "$rpm_arch" ]; then return 1; fi
+    api_json=$(fetch_stdout https://api.github.com/repos/cloudflare-warp/cloudflare-warp-rpm/releases/latest 2>/dev/null || true)
+    rpm_url=$(printf '%s' "$api_json" | grep -o "https://[^\"]*${rpm_arch}\.rpm" | head -n 1 || true)
+    if [ -z "$rpm_url" ]; then return 1; fi
+    tmp="$WORK_DIR/warp.rpm"
+    mkdir -p "$WORK_DIR" 2>/dev/null || true
+    fetch_stdout "$rpm_url" > "$tmp" 2>/dev/null || return 1
+    if [ ! -s "$tmp" ]; then return 1; fi
+    run_root dnf -y install "$tmp" >/dev/null 2>&1 && return 0
+    return 1
   fi
   if command -v pacman >/dev/null 2>&1; then
     helper=""
     if command -v yay >/dev/null 2>&1; then helper=yay; elif command -v paru >/dev/null 2>&1; then helper=paru; fi
-    [ -n "$helper" ] || return 1
-    "$helper" -S --noconfirm cloudflare-warp-bin >/dev/null 2>&1 && return 0
+    if [ -n "$helper" ]; then
+      "$helper" -S --noconfirm cloudflare-warp-bin >/dev/null 2>&1 && return 0
+      return 1
+    fi
+    if command -v git >/dev/null 2>&1 && command -v makepkg >/dev/null 2>&1; then
+      tmp="$WORK_DIR/cloudflare-warp-bin"
+      if git clone --depth 1 https://aur.archlinux.org/cloudflare-warp-bin.git "$tmp" >/dev/null 2>&1; then
+        if ( cd "$tmp" && makepkg -si --noconfirm >/dev/null 2>&1 ); then return 0; fi
+      fi
+    fi
     return 1
   fi
   if command -v zypper >/dev/null 2>&1; then
-    sudo -n zypper --non-interactive install cloudflare-warp >/dev/null 2>&1 && return 0
+    run_root zypper --non-interactive install cloudflare-warp >/dev/null 2>&1 && return 0
     return 1
   fi
   if command -v brew >/dev/null 2>&1; then
@@ -321,50 +626,59 @@ install_warp() {
   fi
   return 1
 }
-if [ "${VAPECODE_SKIP_WARP:-}" = "1" ] || [ "${VAPECODE_SKIP_WARP:-}" = "true" ] || [ "${VAPECODE_SKIP_WARP:-}" = "yes" ]; then
-  :
-else
+setup_warp() {
+  skip_warp=$(printf '%s' "${VAPECODE_SKIP_WARP:-}" | tr '[:upper:]' '[:lower:]')
+  case "$skip_warp" in
+    1|true|yes) return 0 ;;
+  esac
   say "Checking Cloudflare WARP ..."
-  WARP_CLI_BIN=$(warp_cli_path || true)
+  WARP_CLI_BIN=$(warp_cli_path 2>/dev/null || true)
   if [ -z "$WARP_CLI_BIN" ]; then
+    say "Installing Cloudflare WARP ..."
     if install_warp; then
-      WARP_CLI_BIN=$(warp_cli_path || true)
-      [ -n "$WARP_CLI_BIN" ] && say "Cloudflare WARP installed."
+      WARP_CLI_BIN=$(warp_cli_path 2>/dev/null || true)
+      if [ -n "$WARP_CLI_BIN" ]; then say "Cloudflare WARP installed."; fi
     fi
   fi
   if [ -z "$WARP_CLI_BIN" ]; then
-    WARP_MESSAGE="Cloudflare WARP was not installed automatically. Optional: install it from https://1.1.1.1/ to enable egress rotation."
-  else
-    warp_run "$WARP_CLI_BIN" registration new || true
-    warp_run "$WARP_CLI_BIN" mode proxy || true
-    warp_run "$WARP_CLI_BIN" proxy port 40000 || true
-    warp_run "$WARP_CLI_BIN" connect || true
-    warp_connected=0
-    i=0
-    while [ "$i" -lt 10 ]; do
-      sleep 1
-      status=$("$WARP_CLI_BIN" --accept-tos status 2>/dev/null || "$WARP_CLI_BIN" status 2>/dev/null || true)
-      case "$status" in
-        *Connected*) case "$status" in *Disconnected*) ;; *) warp_connected=1; break ;; esac ;;
-      esac
-      i=$((i + 1))
-    done
-    if [ "$warp_connected" = "1" ]; then
-      WARP_MESSAGE="Cloudflare WARP connected (proxy port 40000)."
-    else
-      WARP_MESSAGE="Cloudflare WARP is installed and may still be connecting in the background."
+    fail "Cloudflare WARP is required but could not be installed automatically. Install it from https://1.1.1.1/ and rerun (or set VAPECODE_SKIP_WARP=1 to skip)."
+  fi
+
+  detect_sudo || true
+  if ! warp_run "$WARP_CLI_BIN" registration show; then
+    if ! warp_run "$WARP_CLI_BIN" registration new; then
+      if ! warp_run "$WARP_CLI_BIN" register; then
+        fail "Failed to register Cloudflare WARP."
+      fi
     fi
   fi
-  say "$WARP_MESSAGE"
-fi
+  if ! warp_run "$WARP_CLI_BIN" mode proxy; then
+    warn "Could not confirm Cloudflare WARP proxy mode."
+  fi
+  if ! warp_run "$WARP_CLI_BIN" proxy port 40000; then
+    warn "Could not confirm Cloudflare WARP proxy port 40000."
+  fi
+  if ! warp_connected "$WARP_CLI_BIN"; then
+    warp_run "$WARP_CLI_BIN" connect || true
+    waited=0
+    while [ "$waited" -lt 20 ]; do
+      if warp_connected "$WARP_CLI_BIN"; then break; fi
+      sleep 1
+      waited=$((waited + 1))
+    done
+  fi
+  if ! warp_connected "$WARP_CLI_BIN"; then
+    fail "Cloudflare WARP is installed but not connected. Check \"warp-cli status\" and rerun (or set VAPECODE_SKIP_WARP=1 to skip)."
+  fi
+  say "Cloudflare WARP connected (proxy port 40000)."
+}
+setup_warp
 
 say "Installed: $VERSION"
 say "Launcher:  $BIN_DIR/vapecode"
-case ":$PATH:" in
-  *":$BIN_DIR:"*) ;;
-  *) say "Add it to your PATH: echo 'export PATH=\"$BIN_DIR:\$PATH\"' >> ~/.profile" ;;
-esac
 say "Run: vapecode"
 if [ "$OS" = "windows" ]; then
   say 'Notice: close and reopen your terminal so the new "vapecode" command is available.'
+elif [ "$PATH_INJECTED" = "1" ]; then
+  say 'Notice: restart your shell (or run: export PATH="'"$BIN_DIR"':$PATH") so "vapecode" is on PATH.'
 fi
