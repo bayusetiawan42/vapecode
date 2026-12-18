@@ -163,6 +163,18 @@ run_task() {
   shift
   log="$WORK_DIR/task.log"
   : > "$log" 2>/dev/null || true
+  # Interactive sudo prompts on /dev/tty, where the spinner would erase them.
+  # Authenticate visibly first; the cached timestamp then covers the task.
+  if [ "$SUDO" = "sudo" ]; then
+    case "${1:-}" in
+      run_root|sudo)
+        if ! sudo -v; then
+          warn "$task_label failed"
+          return 1
+        fi
+        ;;
+    esac
+  fi
   "$@" > "$log" 2>&1 &
   task_pid=$!
   tick=0
@@ -192,6 +204,9 @@ run_task() {
     say "done: $task_label"
   else
     warn "$task_label failed"
+    if [ -s "$log" ]; then
+      tail -n 5 "$log" 2>/dev/null | while IFS= read -r line; do printf '  %s\n' "$line"; done
+    fi
   fi
   return "$rc"
 }
