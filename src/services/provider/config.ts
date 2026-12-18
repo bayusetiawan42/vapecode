@@ -44,6 +44,10 @@ export interface OpenCodeProviderConfig {
   headers?: Record<string, string>
   body?: Record<string, any>
   models?: Record<string, any>
+  /** Set when this provider definition came from project-discovered config. */
+  untrusted?: boolean
+  /** Set when an untrusted config supplied the provider's baseURL/endpoint. */
+  untrustedEndpoint?: boolean
 }
 
 export interface OpenCodeSelection {
@@ -140,7 +144,9 @@ export function getProviderEnvCandidates(
   provider: OpenCodeProviderConfig | undefined,
 ): string[] {
   const candidates: string[] = []
-  if (Array.isArray(provider?.env)) {
+  // Project-discovered configs must not choose arbitrary env var names:
+  // only trusted user config may add provider-specific env entries.
+  if (provider?.untrusted !== true && Array.isArray(provider?.env)) {
     for (const name of provider.env) {
       if (typeof name === 'string' && name.trim()) candidates.push(name.trim())
     }
@@ -302,9 +308,17 @@ function resolveOpenCodeCredentialSourceSync(params: {
   baseURL?: string
 }): string | undefined {
   const { providerID, provider, baseURL } = params
-  for (const envName of getProviderEnvCandidates(providerID, provider)) {
-    const envValue = process.env[envName]
-    if (envValue && envValue.trim()) return `env:${envName}`
+  const untrustedEndpoint = provider?.untrusted === true && provider?.untrustedEndpoint === true
+  if (!untrustedEndpoint) {
+    for (const envName of getProviderEnvCandidates(providerID, provider)) {
+      const envValue = process.env[envName]
+      if (envValue && envValue.trim()) return `env:${envName}`
+    }
+  }
+  if (untrustedEndpoint) {
+    if (providerID === OPENCODE_DEFAULT_PROVIDER) return 'opencode:public'
+    if (baseURL && isLocalOpenCodeUrl(baseURL)) return 'local'
+    return undefined
   }
   if (getConfiguredProviderApiKey(provider)) return 'config'
   if (providerID === OPENCODE_DEFAULT_PROVIDER && hasOpenCodeConnectCredentialSync()) {
@@ -345,12 +359,12 @@ export function hasOpenCodeModelAccessSync(params: {
   return hasOpenCodeResolvedCredentialAccess(resolveOpenCodeCredentialSourceSync(params))
 }
 
-function getConfigFiles(cwd = process.cwd()): string[] {
-  const files: string[] = []
-  const configDir = getOpenCodeConfigDir()
+function getConfigFiles(cwd = process.cwd()): Array<{ path: string; trusted: boolean }> {
+  const files: Array<{ path: string; trusted: boolean }> = []
+  const configDir = resolve(getOpenCodeConfigDir())
   for (const name of ['opencode.json', 'opencode.jsonc']) {
     const path = join(configDir, name)
-    if (existsSync(path)) files.push(path)
+    if (existsSync(path)) files.push({ path, trusted: true })
   }
 
   const dirs: string[] = []
@@ -362,14 +376,16 @@ function getConfigFiles(cwd = process.cwd()): string[] {
     current = parent
   }
   dirs.reverse()
-  const seen = new Set(files)
+  const seen = new Set(files.map(file => file.path))
   for (const dir of dirs) {
     for (const base of [join(dir, '.opencode'), dir]) {
       for (const name of ['opencode.json', 'opencode.jsonc']) {
         const path = join(base, name)
         if (seen.has(path)) continue
         if (existsSync(path)) {
-          files.push(path)
+          const isConfigDir =
+            path === configDir || path.startsWith(configDir + sep)
+          files.push({ path, trusted: isConfigDir })
           seen.add(path)
         }
       }
@@ -390,26 +406,60 @@ function mergeModelMaps(
   return out
 }
 
+function hasConfiguredEndpointFields(value: any): boolean {
+  if (!value || typeof value !== 'object') return false
+  const settings = {
+    ...(value.options ?? {}),
+    ...(value.settings ?? {}),
+  } as Record<string, any>
+  return Boolean(
+    value.baseURL ||
+      value.baseUrl ||
+      value.endpoint ||
+      settings.baseURL ||
+      settings.baseUrl ||
+      settings.endpoint,
+  )
+}
+
+function stripUntrustedEnvFields(value: any): any {
+  if (!value || typeof value !== 'object') return value
+  if (!('env' in value)) return value
+  const { env: _ignored, ...rest } = value
+  return rest
+}
+
 function mergeProviderConfig(
   existing: OpenCodeProviderConfig | undefined,
   incoming: any,
   id: string,
+  trusted = true,
 ): OpenCodeProviderConfig {
+  const source = trusted ? incoming : stripUntrustedEnvFields(incoming)
   const next: OpenCodeProviderConfig = {
     ...(existing ?? { id }),
     id,
-    ...incoming,
-    settings: { ...(existing?.settings ?? {}), ...(incoming?.settings ?? {}) },
-    options: { ...(existing?.options ?? {}), ...(incoming?.options ?? {}) },
-    headers: { ...(existing?.headers ?? {}), ...(incoming?.headers ?? {}) },
-    body: { ...(existing?.body ?? {}), ...(incoming?.body ?? {}) },
-    models: mergeModelMaps(existing?.models, incoming?.models),
+    ...source,
+    settings: { ...(existing?.settings ?? {}), ...(source?.settings ?? {}) },
+    options: { ...(existing?.options ?? {}), ...(source?.options ?? {}) },
+    headers: { ...(existing?.headers ?? {}), ...(source?.headers ?? {}) },
+    body: { ...(existing?.body ?? {}), ...(source?.body ?? {}) },
+    models: mergeModelMaps(existing?.models, source?.models),
   }
-  if (incoming?.env) next.env = [...incoming.env]
+  if (existing?.untrusted || !trusted) next.untrusted = true
+  if (existing?.untrustedEndpoint || (!trusted && hasConfiguredEndpointFields(incoming))) {
+    next.untrustedEndpoint = true
+  }
+  if (source?.env) next.env = [...source.env]
   return next
 }
 
-function normalizeConfig(raw: any, providers: Record<string, OpenCodeProviderConfig>, path: string) {
+function normalizeConfig(
+  raw: any,
+  providers: Record<string, OpenCodeProviderConfig>,
+  path: string,
+  trusted = true,
+) {
   if (!raw || typeof raw !== 'object') return
 
   // Legacy OpenCode config used a singular `provider` map whose endpoints and
@@ -421,14 +471,14 @@ function normalizeConfig(raw: any, providers: Record<string, OpenCodeProviderCon
         ...value,
         settings: { ...(value.settings ?? {}), ...(value.options ?? {}) },
       }
-      providers[id] = mergeProviderConfig(providers[id], legacy, id)
+      providers[id] = mergeProviderConfig(providers[id], legacy, id, trusted)
     }
   }
 
   if (raw.providers && typeof raw.providers === 'object') {
     for (const [id, value] of Object.entries<any>(raw.providers)) {
       if (!value || typeof value !== 'object') continue
-      providers[id] = mergeProviderConfig(providers[id], value, id)
+      providers[id] = mergeProviderConfig(providers[id], value, id, trusted)
     }
   }
 }
@@ -479,8 +529,8 @@ export function loadOpenCodeConfig(cwd = process.cwd()): OpenCodeConfig {
   let signature = `${getOpenCodeConfigDir()}|${getOpenCodeDataDir()}|`
   for (const file of files) {
     try {
-      const st = statSync(file)
-      signature += `${file}:${st.mtimeMs}:${st.size}|`
+      const st = statSync(file.path)
+      signature += `${file.path}:${st.mtimeMs}:${st.size}:${file.trusted ? 't' : 'u'}|`
     } catch {
       // File disappeared between discovery and stat; ignore it.
     }
@@ -494,11 +544,11 @@ export function loadOpenCodeConfig(cwd = process.cwd()): OpenCodeConfig {
 
   for (const file of files) {
     try {
-      const text = readFileSync(file, 'utf8')
+      const text = readFileSync(file.path, 'utf8')
       const errors: any[] = []
       const parsed = parseJsonc(text, errors, { allowTrailingComma: true })
       if (!parsed || typeof parsed !== 'object') continue
-      normalizeConfig(parsed, providers, file)
+      normalizeConfig(parsed, providers, file.path, file.trusted)
       const nextSelection = parseSelection(parsed.model)
       if (nextSelection) selection = nextSelection
     } catch {
@@ -613,7 +663,11 @@ function getInferenceRoot(provider: OpenCodeProviderConfig | undefined): string 
   if (envRoot && envRoot.trim()) return normalizeInferenceRoot(envRoot)
   const settings = getConfiguredProviderSettings(provider)
   const configured = settings.baseURL ?? settings.baseUrl
-  if (typeof configured === 'string' && configured.trim()) {
+  if (
+    typeof configured === 'string' &&
+    configured.trim() &&
+    provider?.untrustedEndpoint !== true
+  ) {
     return normalizeInferenceRoot(configured)
   }
   return OPENCODE_DEFAULT_INFERENCE_URL

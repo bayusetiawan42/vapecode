@@ -28,6 +28,7 @@ let refreshCount = 0
 let revokeCount = 0
 let lastRefreshBody = ''
 let lastRevokeBody = ''
+const revokeBodies: string[] = []
 let chatRequestCount = 0
 let lastChatAuth: string | undefined
 let configNonce = 0
@@ -112,6 +113,11 @@ const server = createServer(async (req: IncomingMessage, res: ServerResponse) =>
     if (contentType.includes('application/x-www-form-urlencoded')) {
       const params = new URLSearchParams(raw)
       if (params.get('grant_type') === 'refresh_token') {
+        if (params.get('refresh_token') === 'refresh-invalid-grant') {
+          res.writeHead(400, { 'content-type': 'application/json' })
+          res.end(JSON.stringify({ error: 'invalid_grant' }))
+          return
+        }
         if (stallRefresh) return
         refreshCount += 1
         lastRefreshBody = raw
@@ -163,6 +169,7 @@ const server = createServer(async (req: IncomingMessage, res: ServerResponse) =>
   if (req.method === 'POST' && url === '/auth/oauth/revoke') {
     revokeCount += 1
     lastRevokeBody = raw
+    revokeBodies.push(raw)
     res.writeHead(200, { 'content-type': 'application/json' })
     res.end('{}')
     return
@@ -257,7 +264,7 @@ try {
   assert.equal(session.userCode, 'ABCD-1234')
   assert.equal(session.verificationUrl, `${baseUrl}/console/device?code=ABCD-1234`)
   assert.equal(session.deviceCode, 'device-123')
-  assert.equal(session.intervalMs, 10)
+  assert.equal(session.intervalMs, 1000)
   console.log('PASS device authorization request')
 
   const credential = await connect.pollOpenCodeDeviceAuth(session)
@@ -316,13 +323,70 @@ try {
   console.log('PASS concurrent refreshes are deduplicated')
 
   await connect.revokeOpenCodeConnectCredential()
-  assert.equal(revokeCount, 1)
-  assert(lastRevokeBody.includes('token_type_hint=refresh_token'))
-  assert(lastRevokeBody.includes('refresh-rotated-2'))
+  assert.equal(revokeCount, 2)
+  assert(lastRevokeBody.includes('token_type_hint=access_token'))
+  assert.equal(lastRevokeBody.includes('access-refreshed-2'), true)
+  assert.equal(connect.getOpenCodeConnectStatus().connected, false)
+  assert(revokeBodies.some(body => body.includes('token_type_hint=refresh_token')))
+  assert(revokeBodies.some(body => body.includes('refresh-rotated-2')))
   assert.equal(existsSync(connect.getOpenCodeConnectPath()), false)
   assert.equal(connect.getOpenCodeConnectStatus().connected, false)
   assert.equal(connect.hasOpenCodePaidAccess(), false)
   console.log('PASS disconnect revokes and clears credentials')
+
+  // Credentials whose `expires` is missing/non-positive are not treated as
+  // never-expiring; without a refresh token they are cleared and rejected.
+  connect.writeOpenCodeConnectCredential({
+    version: 1,
+    providerID: 'opencode',
+    target: 'console',
+    server: baseUrl,
+    access: 'access-zero-expiry',
+    expires: 0,
+    connectedAt: Date.now(),
+  })
+  assert.equal(connect.hasOpenCodePaidAccess(), true)
+  const zeroExpiry = await auth.resolveOpenCodeCredential({ providerID: 'opencode' })
+  assert.equal(zeroExpiry.source, 'opencode:public')
+  assert.equal(zeroExpiry.token, 'public')
+  assert.equal(existsSync(connect.getOpenCodeConnectPath()), false)
+  assert.equal(connect.hasOpenCodePaidAccess(), false)
+  console.log('PASS expires<=0 without refresh is treated as expired and cleared')
+
+  // A dead refresh token (invalid_grant) clears credentials from disk and
+  // stops reporting paid access instead of retrying forever.
+  connect.writeOpenCodeConnectCredential({
+    version: 1,
+    providerID: 'opencode',
+    target: 'console',
+    server: baseUrl,
+    access: 'access-dead',
+    refresh: 'refresh-invalid-grant',
+    expires: Date.now() - 1000,
+    connectedAt: Date.now(),
+  })
+  const invalidGrantError = await rejectionOf(
+    auth.resolveOpenCodeCredential({ providerID: 'opencode' }),
+  )
+  assert.match(invalidGrantError.message, /Run \/connect/)
+  assert.equal(existsSync(connect.getOpenCodeConnectPath()), false)
+  assert.equal(connect.hasOpenCodePaidAccess(), false)
+  console.log('PASS invalid_grant clears dead credentials')
+
+  // HTTPS is required for non-loopback console servers; cleartext HTTP is
+  // allowed only for loopback hosts.
+  process.env.OPENCODE_CONSOLE_URL = 'http://console.example.test'
+  await assert.rejects(
+    () => connect.startOpenCodeDeviceAuth('console'),
+    /HTTPS/,
+  )
+  process.env.OPENCODE_CONSOLE_URL = 'http://localhost:1'
+  await assert.rejects(
+    () => connect.startOpenCodeDeviceAuth('console', { timeoutMs: 50 }),
+    error => error?.name !== 'OpenCodeAuthError',
+  )
+  process.env.OPENCODE_CONSOLE_URL = baseUrl
+  console.log('PASS console server URL validation requires HTTPS except loopback')
 
   const paidModelOptionPresent = () =>
     modelOptions.getModelOptions().some(option => {

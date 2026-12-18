@@ -359,6 +359,8 @@ try {
   process.env.VAPECODE_WARP_CLI = fakeWarpCli
   process.env.FAKE_WARP_LOG = fakeWarpLog
   process.env.VAPECODE_OPENHOP_MAX_ROTATIONS = '2'
+  // Tests target loopback mock servers through the gateway; allowlist them.
+  process.env.VAPECODE_OPENHOP_ALLOW_PRIVATE = '1'
   delete process.env.OPENCODE_API_KEY
   delete process.env.VAPECODE_OPENHOP_DISABLE
   delete process.env.XDG_DATA_HOME
@@ -486,12 +488,14 @@ try {
   // 5. Gateway CONNECT tunnel works for HTTPS-style proxy requests.
   const gatewayUrl = await egress.getOpenHopGatewayUrl()
   const gatewayPort = Number(new URL(gatewayUrl).port)
+  const gatewayToken = egress.getOpenHopGatewayToken()
   const tunnelStatus = await new Promise<number>((resolve, reject) => {
     const request = httpRequest({
       host: '127.0.0.1',
       port: gatewayPort,
       method: 'CONNECT',
       path: `127.0.0.1:${upstreamPort}`,
+      headers: { 'x-openhop-token': gatewayToken },
     })
     request.on('connect', (res, socket) => {
       assert.equal(res.statusCode, 200)
@@ -620,7 +624,7 @@ try {
         host: '127.0.0.1',
         port: gatewayPort,
         path: `http://[::1]:${ipv6Port}/ipv6`,
-        headers: { host: `[::1]:${ipv6Port}` },
+        headers: { host: `[::1]:${ipv6Port}`, 'x-openhop-token': gatewayToken },
       })
       request.on('response', response => {
         const chunks: Buffer[] = []
@@ -781,7 +785,8 @@ try {
     const socket = net.connect({ host: '127.0.0.1', port: connectGatewayPort }, () => {
       socket.write(
         `CONNECT 127.0.0.1:${upstreamPort} HTTP/1.1\r\n` +
-          `Host: 127.0.0.1:${upstreamPort}\r\n\r\n` +
+          `Host: 127.0.0.1:${upstreamPort}\r\n` +
+          `x-openhop-token: ${gatewayToken}\r\n\r\n` +
           `GET /inference/head-test HTTP/1.1\r\n` +
           `Host: 127.0.0.1:${upstreamPort}\r\nConnection: close\r\n\r\n`,
       )
@@ -809,7 +814,8 @@ try {
     const client = net.connect({ host: '127.0.0.1', port: connectGatewayPort }, () => {
       client.write(
         `CONNECT 127.0.0.1:${upstreamPort} HTTP/1.1\r\n` +
-          `Host: 127.0.0.1:${upstreamPort}\r\n\r\n`,
+          `Host: 127.0.0.1:${upstreamPort}\r\n` +
+          `x-openhop-token: ${gatewayToken}\r\n\r\n`,
       )
     })
     client.on('error', () => {})

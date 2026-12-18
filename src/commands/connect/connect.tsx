@@ -40,7 +40,7 @@ function ConnectFlow({ onDone, target, skipBrowser }: Props): React.ReactNode {
         if (!active) return
         setSession(next)
         setStatus('waiting')
-        if (!skipBrowser) openBrowser(next.verificationUrl)
+        if (!skipBrowser && next.canOpenBrowser !== false) openBrowser(next.verificationUrl)
         const credential = await pollOpenCodeDeviceAuth(next, {
           signal: controller.signal,
         })

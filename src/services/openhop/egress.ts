@@ -1,3 +1,5 @@
+import { randomBytes, timingSafeEqual } from 'node:crypto'
+import { lookup as dnsLookup } from 'node:dns/promises'
 import { createServer, request as httpRequest, type Server } from 'node:http'
 import net from 'node:net'
 import { fetch as undiciFetch, ProxyAgent, type Dispatcher } from 'undici'
@@ -10,6 +12,27 @@ const WARP_RECHECK_MS = 30_000
 const DEFAULT_MAX_FREE_LIMIT_ROTATIONS = 6
 const DEFAULT_PROXY_WAIT_MS = 6_000
 const RECENT_EVENT_LIMIT = 12
+const GATEWAY_TOKEN_HEADER = 'x-openhop-token'
+const GATEWAY_TOKEN = randomBytes(32).toString('base64url')
+const MAX_CONNECT_EARLY_DATA_BYTES = 64 * 1024
+const GATEWAY_IDLE_TIMEOUT_MS = 120_000
+const HOP_BY_HOP_HEADERS = new Set([
+  'connection',
+  'keep-alive',
+  'proxy-authenticate',
+  'proxy-authorization',
+  'proxy-connection',
+  'te',
+  'trailer',
+  'transfer-encoding',
+  'upgrade',
+  GATEWAY_TOKEN_HEADER,
+])
+
+/** Per-process token required on every gateway request/CONNECT. */
+export function getOpenHopGatewayToken(): string {
+  return GATEWAY_TOKEN
+}
 
 export type OpenHopEventKind = 'gateway' | 'proxy' | 'limit' | 'rotation' | 'error'
 
@@ -85,6 +108,7 @@ let gatewayStartPromise: Promise<number> | undefined
 let gatewayDispatcher: Dispatcher | undefined
 let dispatcherPromise: Promise<Dispatcher> | undefined
 const proxyAvailability = new Map<string, { available: boolean; checkedAt: number }>()
+const gatewaySockets = new Set<net.Socket>()
 let proxyRoundRobin = 0
 let rotationEpoch = 0
 let activeFetches = 0
@@ -397,6 +421,12 @@ async function warpIsAvailable(
   return available
 }
 
+function hasExplicitEgressProxy(): boolean {
+  if (explicitProxyAddress()) return true
+  const mode = explicitRotationMode()
+  return mode === 'warp' || mode === 'tor'
+}
+
 async function connectEgress(
   host: string,
   port: number,
@@ -404,6 +434,7 @@ async function connectEgress(
 ): Promise<net.Socket> {
   throwIfAborted(signal)
   const proxyAddress = selectedProxyAddress()
+  const failClosed = hasExplicitEgressProxy()
   if (!isOpenHopDisabled() && (await warpIsAvailable(proxyAddress, signal))) {
     try {
       const socket = await connectViaSocks5(proxyAddress, host, port, signal)
@@ -411,11 +442,22 @@ async function connectEgress(
       return socket
     } catch (error) {
       if (signal?.aborted) throw error
-      // WARP/Tor can be installed but disconnected; direct egress keeps the CLI usable.
+      // WARP/Tor can be installed but disconnected; direct egress keeps the CLI usable,
+      // unless the user explicitly configured a proxy/rotation (then fail closed).
       proxyAvailability.set(proxyAddress, { available: false, checkedAt: Date.now() })
       hopStats.proxyFailures += 1
+      if (failClosed) {
+        recordEvent('proxy', `Proxy ${proxyAddress} unreachable — refusing direct egress`)
+        throw new Error(
+          `Configured egress proxy ${proxyAddress} is unreachable: ${error?.message ?? String(error)}`,
+        )
+      }
       recordEvent('proxy', `Proxy ${proxyAddress} unreachable — using direct egress`)
     }
+  } else if (failClosed) {
+    hopStats.proxyFailures += 1
+    recordEvent('proxy', `Proxy ${proxyAddress} unavailable — refusing direct egress`)
+    throw new Error(`Configured egress proxy ${proxyAddress} is unavailable`)
   }
   throwIfAborted(signal)
   const socket = await connectDirect(host, port, signal)
@@ -423,12 +465,238 @@ async function connectEgress(
   return socket
 }
 
+function parsePortNumber(raw: string): number {
+  if (!/^\d{1,5}$/.test(raw)) throw new Error(`Invalid port: ${raw}`)
+  const port = Number(raw)
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error(`Invalid port: ${raw}`)
+  }
+  return port
+}
+
+function validateHostname(host: string): string {
+  const value = stripIpv6Brackets(host.trim())
+  if (!value || /[\s\0\r\n/\\@?#]/.test(value) || value.length > 253) {
+    throw new Error(`Invalid host: ${host}`)
+  }
+  return value
+}
+
 function parseConnectTarget(url: string): { host: string; port: number } {
-  const ipv6 = url.match(/^\[([^\]]+)\]:(\d+)$/)
-  if (ipv6) return { host: ipv6[1], port: Number(ipv6[2]) }
-  const index = url.lastIndexOf(':')
+  const raw = url.trim()
+  const ipv6 = raw.match(/^\[([^\]]+)\]:(\d+)$/)
+  if (ipv6) {
+    return { host: validateHostname(ipv6[1]), port: parsePortNumber(ipv6[2]) }
+  }
+  if (raw.includes('[') || raw.includes(']')) {
+    throw new Error(`Invalid CONNECT target: ${url}`)
+  }
+  const index = raw.lastIndexOf(':')
   if (index <= 0) throw new Error(`Invalid CONNECT target: ${url}`)
-  return { host: url.slice(0, index), port: Number(url.slice(index + 1)) }
+  const host = validateHostname(raw.slice(0, index))
+  if (host.includes(':')) throw new Error(`Invalid CONNECT target: ${url}`)
+  return { host, port: parsePortNumber(raw.slice(index + 1)) }
+}
+
+function parseGatewayTarget(rawUrl: string): URL {
+  let target: URL
+  try {
+    target = new URL(rawUrl)
+  } catch {
+    throw new Error('Invalid gateway target URL')
+  }
+  if (target.protocol !== 'http:' && target.protocol !== 'https:') {
+    throw new Error(`Unsupported gateway target protocol: ${target.protocol}`)
+  }
+  if (target.username || target.password) {
+    throw new Error('Gateway targets must not embed credentials')
+  }
+  const host = validateHostname(target.hostname)
+  if (!host) throw new Error('Gateway target host is empty')
+  return target
+}
+
+function allowedPrivateTargets(): boolean {
+  const value = process.env.VAPECODE_OPENHOP_ALLOW_PRIVATE?.trim().toLowerCase()
+  return value === '1' || value === 'true' || value === 'yes'
+}
+
+function allowlistedTargets(): string[] {
+  return (process.env.VAPECODE_OPENHOP_ALLOW_TARGETS ?? '')
+    .split(',')
+    .map(entry => entry.trim().toLowerCase())
+    .filter(Boolean)
+}
+
+function isAllowlistedTarget(host: string, port: number): boolean {
+  if (allowedPrivateTargets()) return true
+  const normalized = stripIpv6Brackets(host).toLowerCase()
+  for (const entry of allowlistedTargets()) {
+    if (entry === normalized || entry === `${normalized}:${port}`) return true
+    if (entry === `[${normalized}]:${port}`) return true
+  }
+  return false
+}
+
+function isPrivateIPv4(ip: string): boolean {
+  const parts = ip.split('.').map(Number)
+  if (parts.length !== 4 || parts.some(part => !Number.isInteger(part) || part < 0 || part > 255)) {
+    return true
+  }
+  const [a, b] = parts
+  return (
+    a === 0 ||
+    a === 10 ||
+    a === 127 ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    (a === 192 && b === 0 && parts[2] === 0) ||
+    (a === 198 && (b === 18 || b === 19)) ||
+    a >= 224
+  )
+}
+
+function isPrivateIPv6(ip: string): boolean {
+  const lower = ip.toLowerCase().split('%')[0]
+  if (lower === '::' || lower === '::1') return true
+  // IPv4-mapped/embedded forms such as ::ffff:127.0.0.1.
+  const mapped = lower.match(/^::ffff:(.+)$/)
+  if (mapped) {
+    const tail = mapped[1]
+    if (net.isIP(tail) === 4) return isPrivateIPv4(tail)
+    const hex = tail.match(/^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/)
+    if (hex) {
+      const high = Number.parseInt(hex[1], 16)
+      const low = Number.parseInt(hex[2], 16)
+      const octets = [high >> 8, high & 0xff, low >> 8, low & 0xff].join('.')
+      return isPrivateIPv4(octets)
+    }
+  }
+  const first = lower.split(':')[0]
+  const firstHextet = Number.parseInt(first || '0', 16)
+  if (!Number.isFinite(firstHextet)) return true
+  // fc00::/7 unique local, fe80::/10 link-local, ff00::/8 multicast.
+  if ((firstHextet & 0xfe00) === 0xfc00) return true
+  if ((firstHextet & 0xffc0) === 0xfe80) return true
+  if ((firstHextet & 0xff00) === 0xff00) return true
+  return false
+}
+
+function isPrivateAddress(address: string): boolean {
+  const normalized = stripIpv6Brackets(address.split('%')[0])
+  const version = net.isIP(normalized)
+  if (version === 4) return isPrivateIPv4(normalized)
+  if (version === 6) return isPrivateIPv6(normalized)
+  return false
+}
+
+function isBlockedHostname(host: string): boolean {
+  const lower = stripIpv6Brackets(host).toLowerCase().replace(/\.$/, '')
+  return (
+    lower === 'localhost' ||
+    lower.endsWith('.localhost') ||
+    lower === 'metadata.google.internal' ||
+    lower === 'metadata'
+  )
+}
+
+async function assertTargetAllowed(
+  host: string,
+  port: number,
+  signal?: AbortSignal,
+): Promise<void> {
+  const normalized = stripIpv6Brackets(host)
+  if (isAllowlistedTarget(normalized, port)) return
+  if (isBlockedHostname(normalized)) {
+    throw new Error(`Gateway blocked private target host: ${normalized}`)
+  }
+  const version = net.isIP(normalized)
+  if (version === 4 || version === 6) {
+    if (isPrivateAddress(normalized)) {
+      throw new Error(`Gateway blocked private target address: ${normalized}`)
+    }
+    return
+  }
+  throwIfAborted(signal)
+  let addresses: Array<{ address: string }>
+  try {
+    addresses = await dnsLookup(normalized, { all: true, verbatim: true })
+  } catch {
+    // Let the dialer surface the DNS failure with its usual error.
+    return
+  }
+  throwIfAborted(signal)
+  for (const entry of addresses) {
+    if (isPrivateAddress(entry.address)) {
+      throw new Error(`Gateway blocked target ${normalized}: resolves to private address`)
+    }
+  }
+}
+
+function tokenMatches(candidate: string | undefined): boolean {
+  if (!candidate) return false
+  const expected = Buffer.from(GATEWAY_TOKEN, 'utf8')
+  const provided = Buffer.from(candidate, 'utf8')
+  if (expected.length !== provided.length) return false
+  return timingSafeEqual(expected, provided)
+}
+
+function isGatewayAuthorized(headers: Record<string, unknown>): boolean {
+  const direct = headers[GATEWAY_TOKEN_HEADER]
+  if (typeof direct === 'string' && tokenMatches(direct.trim())) return true
+  const proxyAuth = headers['proxy-authorization']
+  if (typeof proxyAuth !== 'string') return false
+  const trimmed = proxyAuth.trim()
+  if (tokenMatches(trimmed)) return true
+  const bearer = trimmed.match(/^bearer\s+(.+)$/i)
+  return Boolean(bearer && tokenMatches(bearer[1].trim()))
+}
+
+function authorityFor(host: string, port: number, defaultPort: number): string {
+  const bracketed = host.includes(':') ? `[${host}]` : host
+  return port === defaultPort ? bracketed : `${bracketed}:${port}`
+}
+
+function hostHeaderMatches(value: string | undefined, host: string, port: number, defaultPort: number): boolean {
+  if (typeof value !== 'string' || !value.trim()) return false
+  const trimmed = value.trim().toLowerCase()
+  const expected = authorityFor(host, port, defaultPort).toLowerCase()
+  if (trimmed === expected) return true
+  try {
+    const parsed = new URL(`http://${trimmed}`)
+    const parsedHost = stripIpv6Brackets(parsed.hostname).toLowerCase()
+    const parsedPort = Number(parsed.port || defaultPort)
+    return parsedHost === host.toLowerCase() && parsedPort === port
+  } catch {
+    return false
+  }
+}
+
+function sanitizeForwardHeaders(
+  raw: Record<string, unknown>,
+  host: string,
+  port: number,
+  defaultPort: number,
+): Record<string, string | string[] | undefined> {
+  const headers: Record<string, string | string[] | undefined> = {}
+  const connectionTokens = new Set<string>()
+  const connectionValue = raw.connection
+  if (typeof connectionValue === 'string') {
+    for (const token of connectionValue.split(',')) {
+      const name = token.trim().toLowerCase()
+      if (name) connectionTokens.add(name)
+    }
+  }
+  for (const [key, value] of Object.entries(raw)) {
+    const name = key.toLowerCase()
+    if (HOP_BY_HOP_HEADERS.has(name) || connectionTokens.has(name)) continue
+    if (name === 'host') continue
+    headers[name] = value as string | string[] | undefined
+  }
+  headers.host = authorityFor(host, port, defaultPort)
+  return headers
 }
 
 async function startGateway(): Promise<number> {
@@ -446,89 +714,126 @@ async function startGatewayServer(): Promise<number> {
   const port = Number.isFinite(requestedPort) && requestedPort >= 0 ? requestedPort : 0
   const server = createServer((request, response) => {
     hopStats.gatewayRequests += 1
+    if (!isGatewayAuthorized(request.headers)) {
+      response.writeHead(401, { 'content-type': 'text/plain' })
+      response.end('OpenHop gateway requires a valid token.')
+      return
+    }
     let target: URL
     try {
-      target = new URL(request.url ?? '')
-    } catch {
-      response.writeHead(400).end('OpenHop gateway expects a proxy request.')
+      target = parseGatewayTarget(request.url ?? '')
+    } catch (error: any) {
+      response.writeHead(400, { 'content-type': 'text/plain' })
+      response.end(`OpenHop gateway error: ${error?.message ?? 'invalid target'}`)
       return
     }
     const host = stripIpv6Brackets(target.hostname)
-    const port = Number(target.port || (target.protocol === 'https:' ? 443 : 80))
-    void connectEgress(host, port)
-      .then(socket => {
-        const headers = { ...request.headers }
-        delete headers['proxy-connection']
-        delete headers['proxy-authorization']
-        const upstream = httpRequest(
-          {
-            host,
-            port,
-            method: request.method,
-            path: `${target.pathname}${target.search}`,
-            headers,
-            createConnection: () => {
-              socket.resume()
-              return socket
-            },
-          },
-          upstreamResponse => {
-            response.writeHead(
-              upstreamResponse.statusCode ?? 502,
-              upstreamResponse.headers,
-            )
-            upstreamResponse.on('data', chunk => {
-              hopStats.bytesDown += chunk.length
-            })
-            upstreamResponse.pipe(response)
-          },
-        )
-        upstream.on('error', error => {
-          hopStats.gatewayErrors += 1
-          if (!response.headersSent) {
-            response.writeHead(502, { 'content-type': 'text/plain' })
-          }
-          response.end(`OpenHop gateway error: ${error.message}`)
-        })
-        request.on('data', chunk => {
-          hopStats.bytesUp += chunk.length
-        })
-        request.pipe(upstream)
-      })
-      .catch(error => {
-        hopStats.gatewayErrors += 1
+    const defaultPort = target.protocol === 'https:' ? 443 : 80
+    const port = target.port ? parsePortNumber(target.port) : defaultPort
+    const rawHostHeader = request.headers.host
+    if (rawHostHeader !== undefined && !hostHeaderMatches(rawHostHeader, host, port, defaultPort)) {
+      response.writeHead(400, { 'content-type': 'text/plain' })
+      response.end('OpenHop gateway received a mismatched Host header.')
+      return
+    }
+    const controller = new AbortController()
+    let upstream: ReturnType<typeof httpRequest> | undefined
+    let finished = false
+    let upstreamSocketRef: net.Socket | undefined
+    const abortDownstream = () => {
+      if (!controller.signal.aborted) controller.abort()
+      upstream?.destroy()
+      upstreamSocketRef?.destroy()
+    }
+    const onRequestAborted = () => abortDownstream()
+    const onRequestError = () => abortDownstream()
+    const onResponseClose = () => {
+      if (!finished) abortDownstream()
+    }
+    const onResponseFinish = () => {
+      finished = true
+    }
+    const onResponseError = () => abortDownstream()
+    request.on('aborted', onRequestAborted)
+    request.on('error', onRequestError)
+    response.on('close', onResponseClose)
+    response.on('finish', onResponseFinish)
+    response.on('error', onResponseError)
+    const failResponse = (status: number, message: string) => {
+      hopStats.gatewayErrors += 1
+      if (!response.destroyed && !response.writableEnded) {
         if (!response.headersSent) {
-          response.writeHead(502, { 'content-type': 'text/plain' })
+          response.writeHead(status, { 'content-type': 'text/plain' })
         }
-        response.end(`OpenHop gateway error: ${error?.message ?? String(error)}`)
+        response.end(`OpenHop gateway error: ${message}`)
+      }
+    }
+    void (async () => {
+      await assertTargetAllowed(host, port, controller.signal)
+      throwIfAborted(controller.signal)
+      const socket = await connectEgress(host, port, controller.signal)
+      upstreamSocketRef = socket
+      if (controller.signal.aborted || response.destroyed) {
+        socket.destroy()
+        return
+      }
+      throwIfAborted(controller.signal)
+      const headers = sanitizeForwardHeaders(request.headers, host, port, defaultPort)
+      const req = httpRequest(
+        {
+          host,
+          port,
+          method: request.method,
+          path: `${target.pathname}${target.search}`,
+          headers,
+          createConnection: () => {
+            socket.resume()
+            return socket
+          },
+        },
+        upstreamResponse => {
+          if (response.destroyed || response.writableEnded) {
+            upstreamResponse.destroy()
+            return
+          }
+          response.writeHead(upstreamResponse.statusCode ?? 502, upstreamResponse.headers)
+          upstreamResponse.on('data', chunk => {
+            hopStats.bytesDown += chunk.length
+          })
+          upstreamResponse.on('error', () => abortDownstream())
+          upstreamResponse.on('aborted', () => abortDownstream())
+          upstreamResponse.pipe(response)
+        },
+      )
+      upstream = req
+      req.setTimeout(GATEWAY_IDLE_TIMEOUT_MS, () => {
+        abortDownstream()
+        failResponse(504, 'upstream request timed out')
       })
+      req.on('error', error => {
+        abortDownstream()
+        failResponse(502, error.message)
+      })
+      request.on('data', chunk => {
+        hopStats.bytesUp += chunk.length
+      })
+      request.pipe(req)
+    })().catch(error => {
+      if (controller.signal.aborted) return
+      failResponse(502, error?.message ?? String(error))
+    })
   })
   server.on('connect', (request, clientSocket, head) => {
     hopStats.gatewayRequests += 1
     hopStats.tunnelConnections += 1
-    let target: { host: string; port: number }
-    try {
-      target = parseConnectTarget(request.url ?? '')
-    } catch {
-      clientSocket.end('HTTP/1.1 400 Bad Request\r\n\r\n')
-      return
-    }
     const controller = new AbortController()
     let upstreamSocket: net.Socket | undefined
     let tunnelEstablished = false
     let clientClosed = false
+    let earlyDataBytes = 0
     const earlyData: Buffer[] = []
-    const onEarlyData = (chunk: Buffer) => {
-      if (!tunnelEstablished) earlyData.push(chunk)
-    }
     const abortPending = () => {
       if (!tunnelEstablished && !controller.signal.aborted) controller.abort()
-    }
-    const cleanupPreTunnelListeners = () => {
-      clientSocket.off('data', onEarlyData)
-      clientSocket.off('error', onClientError)
-      clientSocket.off('close', onClientClose)
-      clientSocket.off('end', onClientEnd)
     }
     const onClientError = () => {
       clientClosed = true
@@ -548,12 +853,56 @@ async function startGatewayServer(): Promise<number> {
       upstreamSocket?.destroy()
       if (!clientSocket.destroyed) clientSocket.destroy()
     }
-    clientSocket.on('data', onEarlyData)
+    // Always keep an error handler on the accepted socket, including the
+    // invalid-target/auth branches, so a peer reset can never crash the process.
     clientSocket.on('error', onClientError)
+    const rejectConnect = (statusLine: string) => {
+      if (!clientSocket.destroyed) clientSocket.end(`${statusLine}\r\n\r\n`)
+    }
+    if (!isGatewayAuthorized(request.headers)) {
+      rejectConnect('HTTP/1.1 407 Proxy Authentication Required')
+      return
+    }
+    let target: { host: string; port: number }
+    try {
+      target = parseConnectTarget(request.url ?? '')
+    } catch {
+      rejectConnect('HTTP/1.1 400 Bad Request')
+      return
+    }
+    if (request.headers.host !== undefined) {
+      const defaultPort = target.port === 443 ? 443 : 80
+      if (!hostHeaderMatches(request.headers.host, target.host, target.port, defaultPort)) {
+        rejectConnect('HTTP/1.1 400 Bad Request')
+        return
+      }
+    }
+    const onEarlyData = (chunk: Buffer) => {
+      if (tunnelEstablished) return
+      earlyDataBytes += chunk.length
+      if (earlyDataBytes > MAX_CONNECT_EARLY_DATA_BYTES) {
+        clientClosed = true
+        abortPending()
+        upstreamSocket?.destroy()
+        if (!clientSocket.destroyed) clientSocket.destroy()
+        return
+      }
+      earlyData.push(chunk)
+    }
+    const cleanupPreTunnelListeners = () => {
+      clientSocket.off('data', onEarlyData)
+      clientSocket.off('close', onClientClose)
+      clientSocket.off('end', onClientEnd)
+    }
+    clientSocket.on('data', onEarlyData)
     clientSocket.on('close', onClientClose)
     clientSocket.on('end', onClientEnd)
     clientSocket.resume()
-    void connectEgress(target.host, target.port, controller.signal)
+    void (async () => {
+      await assertTargetAllowed(target.host, target.port, controller.signal)
+      throwIfAborted(controller.signal)
+      return await connectEgress(target.host, target.port, controller.signal)
+    })()
       .then(upstream => {
         upstreamSocket = upstream
         if (clientClosed || clientSocket.destroyed || controller.signal.aborted) {
@@ -574,6 +923,8 @@ async function startGatewayServer(): Promise<number> {
         })
         upstream.on('error', destroyBoth)
         clientSocket.on('error', destroyBoth)
+        upstream.setTimeout(GATEWAY_IDLE_TIMEOUT_MS, destroyBoth)
+        clientSocket.setTimeout(GATEWAY_IDLE_TIMEOUT_MS, destroyBoth)
         upstream.on('close', () => {
           if (!clientSocket.destroyed && !clientSocket.writableEnded) {
             clientSocket.destroy()
@@ -596,6 +947,14 @@ async function startGatewayServer(): Promise<number> {
           clientSocket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n')
         }
       })
+  })
+  server.on('connection', socket => {
+    gatewaySockets.add(socket)
+    socket.on('close', () => gatewaySockets.delete(socket))
+  })
+  server.on('error', error => {
+    hopStats.gatewayErrors += 1
+    recordEvent('error', `Gateway error: ${error.message}`)
   })
   await new Promise<void>((resolve, reject) => {
     server.once('error', reject)
@@ -622,12 +981,44 @@ export async function getOpenHopGatewayUrl(): Promise<string> {
   return `http://127.0.0.1:${port}`
 }
 
+/** Tear down the local gateway listener, tracked sockets and dispatcher pool. */
+export async function closeOpenHopGateway(): Promise<void> {
+  for (const socket of gatewaySockets) {
+    try {
+      socket.destroy()
+    } catch {
+      // already closed
+    }
+  }
+  gatewaySockets.clear()
+  const dispatcher = gatewayDispatcher
+  gatewayDispatcher = undefined
+  if (dispatcher) {
+    await dispatcher.destroy().catch(() => undefined)
+  }
+  const server = gatewayServer
+  gatewayServer = undefined
+  gatewayPort = 0
+  if (server) {
+    await new Promise<void>(resolve => {
+      try {
+        server.close(() => resolve())
+      } catch {
+        resolve()
+      }
+    })
+  }
+}
+
 async function getOpenHopDispatcher(): Promise<Dispatcher> {
   if (gatewayDispatcher) return gatewayDispatcher
   if (!dispatcherPromise) {
     dispatcherPromise = (async () => {
       const url = await getOpenHopGatewayUrl()
-      const dispatcher = new ProxyAgent(url)
+      const dispatcher = new ProxyAgent({
+        uri: url,
+        headers: { [GATEWAY_TOKEN_HEADER]: GATEWAY_TOKEN },
+      })
       gatewayDispatcher = dispatcher
       return dispatcher
     })().finally(() => {
