@@ -5,7 +5,7 @@
 # Vapecode
 
 **Unlimited Claude Code** — the Claude Code agent experience, re-plugged onto
-OpenCode. Free models out of the box, for free.
+OpenCode. Sign in once with `/connect` to unlock unlimited free models.
 
 [![Release](https://img.shields.io/github/v/release/bayusetiawan42/vapecode?color=6E56CF&label=release)](https://github.com/bayusetiawan42/vapecode/releases/latest)
 [![License](https://img.shields.io/badge/license-MIT-6E56CF)](LICENSE)
@@ -14,11 +14,7 @@ OpenCode. Free models out of the box, for free.
 
 [Install](#install) · [Features](#features) · [Usage](#usage) · [Models](#models) · [Development](#development) · [Status](#status)
 
-<img src="assets/preview.png" alt="Vapecode preview" width="100%" />
-
-<img src="assets/fucked%20agents.png" alt="10 subagents spawned at once in Vapecode" width="100%" />
-
-<p><em>10 subagents spawned at once in Vapecode</em></p>
+<img src="assets/vapecode.png" alt="Vapecode terminal in action" width="100%" />
 
 </div>
 
@@ -46,17 +42,21 @@ The installer downloads the native `vapecode` binary for your OS/arch into
 `~/.vapecode`, adds `vapecode` to your `PATH`, and falls back to a single-file
 Node bundle (Node.js 22.5+) if no native build exists for your platform. It also
 installs and configures Cloudflare WARP in proxy mode when available (skip with
-`VAPECODE_SKIP_WARP=1`) so free-model egress rotation works out of the box. On
-Windows, close and reopen your terminal after installing so the new `vapecode`
-command is picked up.
+`VAPECODE_SKIP_WARP=1`) so free-model egress rotation works after you sign in
+with `/connect`. On Windows, close and reopen your terminal after installing so
+the new `vapecode` command is picked up.
+
+Sign-in happens at first launch, not during installation. The first time you
+start `vapecode`, it walks you through `/connect` (OpenCode device OAuth in
+your browser) before starting the agent.
 
 ## Features
 
 | Feature | What you get |
 |---|---|
-| **Free models** | Chat instantly with `opencode/deepseek-v4.1-flash-free` — no key, no sign-up, no bill. |
+| **Free models** | Sign in once with `/connect` for unlimited free models — no Anthropic account or API key to manage. |
 | **Your own providers** | OpenRouter, Ollama, LM Studio, Gemini, Mistral, or any OpenAI-compatible endpoint. |
-| **Built-in WebSearch** | Keyless local web search on every model. |
+| **Built-in WebSearch** | Local web search on every model. |
 | **YOLO mode** | Auto-approve tools, edits, and commands with `/yolo` or `Shift+Tab`. |
 | **Standalone** | Agent loop, TUI, skills, tools, and prompts bundled into one binary. |
 | **Gateway stats** | `/openhop-stats` shows live requests, rotations, and traffic. |
@@ -71,8 +71,8 @@ command is picked up.
 ```
 
 The agent loop, prompts, tools, and permissions are Claude Code's architecture;
-the model layer is translated to OpenCode's catalog on the fly. Nothing
-Anthropic-specific is required.
+the model layer is translated to OpenCode's catalog on the fly. No Anthropic
+account is required — sign in with your OpenCode account via `/connect`.
 
 ## Usage
 
@@ -91,18 +91,21 @@ Inside the TUI:
 
 | Command | What it does |
 |---|---|
-| `/connect` | Sign in to OpenCode and unlock paid models |
-| `/disconnect` | Sign out and return to free-only mode |
+| `/connect` | Sign in to OpenCode with device OAuth; unlocks unlimited free models and paid-plan models |
+| `/disconnect` | Sign out of OpenCode; run `/connect` again before continuing |
 | `/yolo` | Toggle YOLO mode (auto-approve tools, edits, commands) |
 | `/openhop-stats` | Live gateway stats — requests, rotations, traffic |
 | `Shift+Tab` | Cycle permission modes |
 
 ## Models
 
-Free models work immediately — no sign-in needed. Run `/connect` to unlock paid
-OpenCode models (credentials are stored locally and refreshed automatically).
-Free requests route through a built-in local gateway with optional WARP/Tor
-SOCKS5 egress rotation.
+Interactive startup requires signing in to OpenCode with `/connect` (the
+first-launch prompt handles this; credentials are stored locally and refreshed
+automatically, and `/disconnect` signs out and requires `/connect` again).
+After signing in, free models are unlimited and route through a built-in local
+gateway with optional WARP/Tor SOCKS5 egress rotation. Paid and `$0` OpenCode
+models appear only when your signed-in OpenCode account has an active paid
+plan.
 
 Models resolve in this order:
 
