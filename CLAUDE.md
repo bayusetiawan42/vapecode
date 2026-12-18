@@ -28,6 +28,12 @@ Each test is a standalone script; run one directly with `node --import tsx scrip
 
 Other scripts: `scripts/check-missing.mjs`, `scripts/check-packages.mjs` (stub/package auditing), `scripts/gen-stubs.mjs`.
 
+## Releasing
+
+1. Bump the product version in `scripts/text-hooks.mjs` and `scripts/build-standalone.mjs` (`MACRO.VERSION = "<x.y.z>-opencode"`) and update the version mention in this file. `package.json` stays `0.0.0`.
+2. Commit the bump and push `main`.
+3. Push the matching tag (`git tag v<x.y.z>` + `git push origin v<x.y.z>`) — `.github/workflows/release.yml` triggers on `v*` tag pushes (or manual `workflow_dispatch`) and publishes `vapecode-<os>-<arch>[.exe]` assets to the GitHub release.
+
 ## Architecture
 
 **Bootstrap / runtime shims**
