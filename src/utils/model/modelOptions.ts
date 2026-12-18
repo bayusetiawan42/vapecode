@@ -3,8 +3,8 @@ import {
   OPENCODE_DEFAULT_PROVIDER,
   formatOpenCodeSelection,
   getDefaultOpenCodeSelection,
+  hasOpenCodeConnectAccessSync,
   hasOpenCodeModelAccessSync,
-  hasOpenCodePaidAccess,
   isLocalOpenCodeUrl,
   loadOpenCodeConfig,
   resolveOpenCodeModel,
@@ -33,7 +33,7 @@ export type ModelOption = {
 export function getDefaultOptionForUser(): ModelOption {
   const selection = getDefaultOpenCodeSelection()
   const current = formatOpenCodeSelection(selection)
-  const paidAccess = hasOpenCodePaidAccess()
+  const paidAccess = hasOpenCodeConnectAccessSync()
   return {
     value: null,
     label: paidAccess ? 'Default (recommended)' : 'Default (free models only)',
@@ -141,7 +141,7 @@ function addProviderModelOptions(
   // the picker.
   const paidAccess =
     providerID === OPENCODE_DEFAULT_PROVIDER
-      ? hasOpenCodePaidAccess()
+      ? hasOpenCodeConnectAccessSync()
       : hasOpenCodeModelAccessSync({
           providerID,
           provider: loadOpenCodeConfig().providers[providerID],

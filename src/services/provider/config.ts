@@ -296,7 +296,7 @@ export function isLocalOpenCodeUrl(url: string): boolean {
   }
 }
 
-function hasOpenCodeConnectCredentialSync(): boolean {
+export function hasOpenCodeConnectAccessSync(): boolean {
   try {
     const file = join(getOpenCodeDataDir(), OPENCODE_CONNECT_FILE)
     if (!existsSync(file)) return false
@@ -326,7 +326,7 @@ function resolveOpenCodeCredentialSourceSync(params: {
     return undefined
   }
   if (getConfiguredProviderApiKey(provider)) return 'config'
-  if (providerID === OPENCODE_DEFAULT_PROVIDER && hasOpenCodeConnectCredentialSync()) {
+  if (providerID === OPENCODE_DEFAULT_PROVIDER && hasOpenCodeConnectAccessSync()) {
     return 'vapecode:connect'
   }
   const row = readOpenCodeDbCredential(providerID)

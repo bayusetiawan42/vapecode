@@ -396,12 +396,14 @@ try {
       return catalogModels[option.value.slice('opencode/'.length)]?.free === false
     })
 
-  // Paid access must recognize provider-specific env vars.
+  // Paid access must recognize provider-specific env vars. Picker visibility
+  // stays gated on /connect (vapecode-auth.json) regardless of other credential
+  // sources.
   process.env.CUSTOM_OPENCODE_KEY = 'custom-env-key'
   writeConfigFile({ providers: { opencode: { env: ['CUSTOM_OPENCODE_KEY'] } } })
   assert.equal(connect.hasOpenCodePaidAccess(), true)
   assert.equal(config.getDefaultOpenCodeSelection().modelID, 'claude-haiku-4-5')
-  assert.equal(paidModelOptionPresent(), true)
+  assert.equal(paidModelOptionPresent(), false)
   delete process.env.CUSTOM_OPENCODE_KEY
   assert.equal(connect.hasOpenCodePaidAccess(), false)
   assert.equal(config.getDefaultOpenCodeSelection().modelID, 'deepseek-v4.1-flash-free')
@@ -412,6 +414,7 @@ try {
   writeConfigFile({ providers: { opencode: { settings: { api_key: 'config-key' } } } })
   assert.equal(connect.hasOpenCodePaidAccess(), true)
   assert.equal(config.getDefaultOpenCodeSelection().modelID, 'claude-haiku-4-5')
+  assert.equal(paidModelOptionPresent(), false)
   writeConfigFile(undefined)
   assert.equal(connect.hasOpenCodePaidAccess(), false)
   console.log('PASS paid access recognizes configured provider keys')
@@ -441,7 +444,8 @@ try {
   }
   assert.equal(connect.hasOpenCodePaidAccess(), true)
   assert.equal(config.getDefaultOpenCodeSelection().modelID, 'claude-haiku-4-5')
-  assert.equal(paidModelOptionPresent(), true)
+  // opencode.db credentials do not count as /connect for the picker.
+  assert.equal(paidModelOptionPresent(), false)
   const dbResolved = await auth.resolveOpenCodeCredential({ providerID: 'opencode' })
   assert.equal(dbResolved.source, 'opencode.db:key')
   assert.equal(dbResolved.token, 'db-key')
