@@ -11,7 +11,7 @@
 # `version` line belongs to that release, so the file is both easy to read and
 # trivial to parse.
 
-version 0.3.3 2026-12-18
+version 0.4.0 2026-12-19
 - Required OpenCode sign-in via /connect at first interactive launch using the existing device OAuth UI (first-launch prompt, never during installation)
 - Verified the signed-in account's paid plan before showing or using OpenCode $0 non-free and paid models; hide them otherwise
 - Added clearer 401/403/429 guidance pointing to /connect for signed-out or unpaid requests

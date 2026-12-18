@@ -15,7 +15,7 @@ const outFile = resolve(
 );
 
 const MACRO = {
-  VERSION: "0.3.2-opencode",
+  VERSION: "0.4.0-opencode",
   BUILD_TIME: new Date().toISOString(),
   PACKAGE_URL: "vapecode",
   NATIVE_PACKAGE_URL: "vapecode",
