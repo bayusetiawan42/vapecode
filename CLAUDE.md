@@ -31,8 +31,16 @@ Other scripts: `scripts/check-missing.mjs`, `scripts/check-packages.mjs` (stub/p
 ## Releasing
 
 1. Bump the product version in `scripts/text-hooks.mjs` and `scripts/build-standalone.mjs` (`MACRO.VERSION = "<x.y.z>-opencode"`) and update the version mention in this file. `package.json` stays `0.0.0`.
-2. Commit the bump and push `main`.
-3. Push the matching tag (`git tag v<x.y.z>` + `git push origin v<x.y.z>`) — `.github/workflows/release.yml` triggers on `v*` tag pushes (or manual `workflow_dispatch`) and publishes gzip-compressed `vapecode-<os>-<arch>[.exe].gz` / `vapecode.mjs.gz` assets plus `SHA256SUMS` to the GitHub release.
+2. Add the release entry to the root `CHANGELOG` (plain-text format: `version <x.y.z> <YYYY-MM-DD>` followed by `- ` lines, newest first — the in-app "What's new" screen fetches and parses this file).
+3. Commit the bump and push `main`.
+4. Push the matching tag (`git tag v<x.y.z>` + `git push origin v<x.y.z>`) — `.github/workflows/release.yml` triggers on `v*` tag pushes (or manual `workflow_dispatch`) and publishes gzip-compressed `vapecode-<os>-<arch>[.exe].gz` / `vapecode.mjs.gz` assets plus `SHA256SUMS` to the GitHub release.
+
+## Changelog & git management
+
+- `CHANGELOG` is the single source of truth for release notes and is fetched at runtime by `src/utils/releaseNotes.ts`. Every user-facing change lands an entry under the version being released; add the `version <x.y.z> <YYYY-MM-DD>` header when bumping. Keep one `- ` line per change, newest version at the top.
+- Commit messages follow Conventional Commits: `feat(scope): ...`, `fix(scope): ...`, `chore(release): bump version to <x.y.z>`, `docs(...): ...`.
+- Always push `main` after committing (no need to ask), and push the matching `v<x.y.z>` tag after a version bump to trigger the release workflow.
+- Never commit `package.json` version changes (stays `0.0.0`) or build artifacts (`dist/`, `tmp/`).
 
 ## Architecture
 

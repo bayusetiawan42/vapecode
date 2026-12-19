@@ -11,6 +11,13 @@
 # `version` line belongs to that release, so the file is both easy to read and
 # trivial to parse.
 
+version 0.4.1 2026-12-19
+- Minified the standalone bundle and stripped legal comments (32 MB → 15 MB)
+- Shipped gzip-compressed release assets with a SHA256SUMS manifest, verified by all installers
+- Added optional macOS Developer ID and Windows PFX signing to the release workflow
+- Tuned SEA build options and added ad-hoc codesign on macOS
+- Narrowed the native executable (132 MB → 115 MB)
+
 version 0.4.0 2026-12-19
 - Required OpenCode sign-in via /connect at first interactive launch using the existing device OAuth UI (first-launch prompt, never during installation)
 - Verified the signed-in account's paid plan before showing or using OpenCode $0 non-free and paid models; hide them otherwise
