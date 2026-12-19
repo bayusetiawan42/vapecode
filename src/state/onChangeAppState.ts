@@ -139,6 +139,18 @@ export function onChangeAppState({
     }))
   }
 
+  // developerMode
+  if (
+    newState.developerMode !== oldState.developerMode &&
+    getGlobalConfig().developerMode !== newState.developerMode
+  ) {
+    const developerMode = newState.developerMode
+    saveGlobalConfig(current => ({
+      ...current,
+      developerMode,
+    }))
+  }
+
   // tungstenPanelVisible (ant-only tmux panel sticky toggle)
   if (process.env.USER_TYPE === 'ant') {
     if (

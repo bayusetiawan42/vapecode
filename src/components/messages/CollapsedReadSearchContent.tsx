@@ -11,7 +11,6 @@ import { uniq } from '../../utils/array.js';
 import { getToolUseIdsFromCollapsedGroup } from '../../utils/collapseReadSearch.js';
 import { getDisplayPath } from '../../utils/file.js';
 import { formatDuration, formatSecondsShort } from '../../utils/format.js';
-import { isFullscreenEnvEnabled } from '../../utils/fullscreen.js';
 import type { buildMessageLookups } from '../../utils/messages.js';
 import type { ThemeName } from '../../utils/theme.js';
 import { CtrlOToExpand } from '../CtrlOToExpand.js';
@@ -153,6 +152,7 @@ export function CollapsedReadSearchContent({
     searchCount: rawSearchCount,
     readCount: rawReadCount,
     listCount: rawListCount,
+    webSearchCount: rawWebSearchCount,
     replCount,
     memorySearchCount,
     memoryReadCount,
@@ -173,21 +173,24 @@ export function CollapsedReadSearchContent({
   const maxListCountRef = useRef(0);
   const maxMcpCountRef = useRef(0);
   const maxBashCountRef = useRef(0);
+  const maxWebSearchCountRef = useRef(0);
   maxReadCountRef.current = Math.max(maxReadCountRef.current, rawReadCount);
   maxSearchCountRef.current = Math.max(maxSearchCountRef.current, rawSearchCount);
   maxListCountRef.current = Math.max(maxListCountRef.current, rawListCount);
   maxMcpCountRef.current = Math.max(maxMcpCountRef.current, message.mcpCallCount ?? 0);
   maxBashCountRef.current = Math.max(maxBashCountRef.current, message.bashCount ?? 0);
+  maxWebSearchCountRef.current = Math.max(maxWebSearchCountRef.current, rawWebSearchCount ?? 0);
   const readCount = maxReadCountRef.current;
   const searchCount = maxSearchCountRef.current;
   const listCount = maxListCountRef.current;
   const mcpCallCount = maxMcpCountRef.current;
+  const webSearchCount = maxWebSearchCountRef.current;
   // Subtract commands surfaced as "Committed …" / "Created PR …" so the
   // same command isn't counted twice. gitOpBashCount is read live (no max-ref
   // needed — it's 0 until results arrive, then only grows).
   const gitOpBashCount = message.gitOpBashCount ?? 0;
-  const bashCount = isFullscreenEnvEnabled() ? Math.max(0, maxBashCountRef.current - gitOpBashCount) : 0;
-  const hasNonMemoryOps = searchCount > 0 || readCount > 0 || listCount > 0 || replCount > 0 || mcpCallCount > 0 || bashCount > 0 || gitOpBashCount > 0;
+  const bashCount = Math.max(0, maxBashCountRef.current - gitOpBashCount);
+  const hasNonMemoryOps = searchCount > 0 || readCount > 0 || listCount > 0 || replCount > 0 || mcpCallCount > 0 || webSearchCount > 0 || bashCount > 0 || gitOpBashCount > 0;
   const readPaths = message.readFilePaths;
   const searchArgs = message.searchArgs;
   let incomingHint = message.latestDisplayHint;
@@ -271,7 +274,7 @@ export function CollapsedReadSearchContent({
   // commands (npm install, tests) looked frozen. Shown after 2s so fast
   // commands stay clean; the ticking counter reassures that slow ones aren't stuck.
   let shellProgressSuffix = '';
-  if (isFullscreenEnvEnabled() && isActiveGroup) {
+  if (isActiveGroup) {
     let elapsed: number | undefined;
     let lines = 0;
     for (const id_1 of toolUseIds) {
@@ -303,7 +306,7 @@ export function CollapsedReadSearchContent({
         {isFirst ? verb[0]!.toUpperCase() + verb.slice(1) : verb} {body}
       </Text>);
   }
-  if (isFullscreenEnvEnabled() && message.commits?.length) {
+  if (message.commits?.length) {
     const byKind = {
       committed: 'committed',
       amended: 'amended commit',
@@ -316,11 +319,11 @@ export function CollapsedReadSearchContent({
       }
     }
   }
-  if (isFullscreenEnvEnabled() && message.pushes?.length) {
+  if (message.pushes?.length) {
     const branches = uniq(message.pushes.map(p => p.branch));
     pushPart('push', 'pushed to', <Text bold>{branches.join(', ')}</Text>);
   }
-  if (isFullscreenEnvEnabled() && message.branches?.length) {
+  if (message.branches?.length) {
     const byAction = {
       merged: 'merged',
       rebased: 'rebased onto'
@@ -329,7 +332,7 @@ export function CollapsedReadSearchContent({
       pushPart(`br-${b.action}-${b.ref}`, byAction[b.action], <Text bold>{b.ref}</Text>);
     }
   }
-  if (isFullscreenEnvEnabled() && message.prs?.length) {
+  if (message.prs?.length) {
     const verbs = {
       created: 'created',
       edited: 'edited',
@@ -400,7 +403,18 @@ export function CollapsedReadSearchContent({
           </>}
       </Text>);
   }
-  if (isFullscreenEnvEnabled() && bashCount > 0) {
+  if (webSearchCount > 0) {
+    const isFirst_ws = nonMemParts.length === 0;
+    const webSearchVerb = isActiveGroup ? isFirst_ws ? 'Searching the web' : 'searching the web' : isFirst_ws ? 'Searched the web' : 'searched the web';
+    if (!isFirst_ws) {
+      nonMemParts.push(<Text key="comma-websearch">, </Text>);
+    }
+    nonMemParts.push(<Text key="websearch">
+        {webSearchVerb} <Text bold>{webSearchCount}</Text>{' '}
+        {webSearchCount === 1 ? 'time' : 'times'}
+      </Text>);
+  }
+  if (bashCount > 0) {
     const isFirst_4 = nonMemParts.length === 0;
     const verb_1 = isActiveGroup ? isFirst_4 ? 'Running' : 'running' : isFirst_4 ? 'Ran' : 'ran';
     if (!isFirst_4) {

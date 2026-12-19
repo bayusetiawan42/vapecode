@@ -1,5 +1,6 @@
 import type { BetaToolUseBlock } from '@anthropic-ai/sdk/resources/beta/messages/messages.mjs'
 import type { ToolResultBlockParam } from '@anthropic-ai/sdk/resources/messages/messages.mjs'
+import { AGENT_TOOL_NAME, LEGACY_AGENT_TOOL_NAME } from '../tools/AgentTool/constants.js'
 import type { Tools } from '../Tool.js'
 import type {
   GroupedToolUseMessage,
@@ -25,7 +26,16 @@ const GROUPING_CACHE = new WeakMap<Tools, Set<string>>()
 function getToolsWithGrouping(tools: Tools): Set<string> {
   let cached = GROUPING_CACHE.get(tools)
   if (!cached) {
-    cached = new Set(tools.filter(t => t.renderGroupedToolUse).map(t => t.name))
+    cached = new Set(
+      tools
+        .filter(
+          t =>
+            t.renderGroupedToolUse &&
+            t.name !== AGENT_TOOL_NAME &&
+            t.name !== LEGACY_AGENT_TOOL_NAME,
+        )
+        .map(t => t.name),
+    )
     GROUPING_CACHE.set(tools, cached)
   }
   return cached

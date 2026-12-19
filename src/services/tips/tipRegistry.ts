@@ -631,6 +631,15 @@ const externalTips: Tip[] = [
       return config.numStartups > 5
     },
   },
+  {
+    id: 'developer-mode',
+    content: async ctx => {
+      const cmd = color('suggestion', ctx.theme)
+      return `Use ${cmd('/developer-mode')} to expand tool output, or toggle Developer mode in ${cmd('/config')}`
+    },
+    cooldownSessions: 10,
+    isRelevant: async () => true,
+  },
 ]
 const internalOnlyTips: Tip[] =
   process.env.USER_TYPE === 'ant'

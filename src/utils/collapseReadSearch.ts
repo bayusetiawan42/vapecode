@@ -14,6 +14,7 @@ import {
   type PrAction,
 } from '../tools/shared/gitOperationTracking.js'
 import { TOOL_SEARCH_TOOL_NAME } from '../tools/ToolSearchTool/prompt.js'
+import { WEB_SEARCH_TOOL_NAME } from '../tools/WebSearchTool/prompt.js'
 import type {
   CollapsedReadSearchGroup,
   CollapsibleMessage,
@@ -60,8 +61,10 @@ export type SearchOrReadResult = {
   isAbsorbedSilently: boolean
   /** MCP server name when this is an MCP tool */
   mcpServerName?: string
-  /** Bash command that is NOT a search/read (under fullscreen mode) */
+  /** Bash command that is NOT a search/read */
   isBash?: boolean
+  /** WebSearch tool call */
+  isWebSearch?: boolean
 }
 
 /**
@@ -192,6 +195,20 @@ export function getToolSearchOrReadInfo(
     }
   }
 
+  // WebSearch is collapsed into its own category ("Searched the web N times")
+  if (toolName === WEB_SEARCH_TOOL_NAME) {
+    return {
+      isCollapsible: true,
+      isSearch: false,
+      isRead: false,
+      isList: false,
+      isREPL: false,
+      isMemoryWrite: false,
+      isAbsorbedSilently: false,
+      isWebSearch: true,
+    }
+  }
+
   // Fallback to REPL primitives: in REPL mode, Bash/Read/Grep/etc. are
   // stripped from the execution tools list, but REPL emits them as virtual
   // messages. Without the fallback they'd return isCollapsible: false and
@@ -218,12 +235,10 @@ export function getToolSearchOrReadInfo(
   )
   const isList = result.isList ?? false
   const isCollapsible = result.isSearch || result.isRead || isList
-  // Under fullscreen mode, non-search/read Bash commands are also collapsible
+  // Non-search/read Bash commands are also collapsible
   // as their own category — "Ran N bash commands" instead of breaking the group.
   return {
-    isCollapsible:
-      isCollapsible ||
-      (isFullscreenEnvEnabled() ? toolName === BASH_TOOL_NAME : false),
+    isCollapsible: isCollapsible || toolName === BASH_TOOL_NAME,
     isSearch: result.isSearch,
     isRead: result.isRead,
     isList,
@@ -231,9 +246,7 @@ export function getToolSearchOrReadInfo(
     isMemoryWrite: false,
     isAbsorbedSilently: false,
     ...(tool.isMcp && { mcpServerName: tool.mcpInfo?.serverName }),
-    isBash: isFullscreenEnvEnabled()
-      ? !isCollapsible && toolName === BASH_TOOL_NAME
-      : undefined,
+    isBash: !isCollapsible && toolName === BASH_TOOL_NAME,
   }
 }
 
@@ -253,6 +266,7 @@ export function getSearchOrReadFromContent(
   isAbsorbedSilently: boolean
   mcpServerName?: string
   isBash?: boolean
+  isWebSearch?: boolean
 } | null {
   if (content?.type === 'tool_use' && content.name) {
     const info = getToolSearchOrReadInfo(content.name, content.input, tools)
@@ -266,6 +280,7 @@ export function getSearchOrReadFromContent(
         isAbsorbedSilently: info.isAbsorbedSilently,
         mcpServerName: info.mcpServerName,
         isBash: info.isBash,
+        isWebSearch: info.isWebSearch,
       }
     }
   }
@@ -301,6 +316,7 @@ function getCollapsibleToolInfo(
   isAbsorbedSilently: boolean
   mcpServerName?: string
   isBash?: boolean
+  isWebSearch?: boolean
 } | null {
   if (msg.type === 'assistant') {
     const content = msg.message.content[0]
@@ -604,6 +620,8 @@ type GroupAccumulator = {
   mcpServerNames?: Set<string>
   // Bash commands that aren't search/read (tracked separately for "Ran N bash commands")
   bashCount?: number
+  // WebSearch tool calls (tracked separately for "Searched the web N times")
+  webSearchCount?: number
   // Bash tool_use_id → command string, so tool results can be scanned for
   // commit SHAs / PR URLs (surfaced as "committed abc123, created PR #42")
   bashCommands?: Map<string, string>
@@ -646,15 +664,14 @@ function createEmptyGroup(): GroupAccumulator {
   }
   group.mcpCallCount = 0
   group.mcpServerNames = new Set()
-  if (isFullscreenEnvEnabled()) {
-    group.bashCount = 0
-    group.bashCommands = new Map()
-    group.commits = []
-    group.pushes = []
-    group.branches = []
-    group.prs = []
-    group.gitOpBashCount = 0
-  }
+  group.webSearchCount = 0
+  group.bashCount = 0
+  group.bashCommands = new Map()
+  group.commits = []
+  group.pushes = []
+  group.branches = []
+  group.prs = []
+  group.gitOpBashCount = 0
   return group
 }
 
@@ -730,16 +747,17 @@ function createCollapsedGroup(
     result.mcpCallCount = group.mcpCallCount
     result.mcpServerNames = [...(group.mcpServerNames ?? [])]
   }
-  if (isFullscreenEnvEnabled()) {
-    if ((group.bashCount ?? 0) > 0) {
-      result.bashCount = group.bashCount
-      result.gitOpBashCount = group.gitOpBashCount
-    }
-    if ((group.commits?.length ?? 0) > 0) result.commits = group.commits
-    if ((group.pushes?.length ?? 0) > 0) result.pushes = group.pushes
-    if ((group.branches?.length ?? 0) > 0) result.branches = group.branches
-    if ((group.prs?.length ?? 0) > 0) result.prs = group.prs
+  if ((group.bashCount ?? 0) > 0) {
+    result.bashCount = group.bashCount
+    result.gitOpBashCount = group.gitOpBashCount
   }
+  if ((group.webSearchCount ?? 0) > 0) {
+    result.webSearchCount = group.webSearchCount
+  }
+  if ((group.commits?.length ?? 0) > 0) result.commits = group.commits
+  if ((group.pushes?.length ?? 0) > 0) result.pushes = group.pushes
+  if ((group.branches?.length ?? 0) > 0) result.branches = group.branches
+  if ((group.prs?.length ?? 0) > 0) result.prs = group.prs
   if (group.hookCount > 0) {
     result.hookTotalMs = group.hookTotalMs
     result.hookCount = group.hookCount
@@ -810,7 +828,16 @@ export function collapseReadSearchGroups(
         if (input?.query) {
           currentGroup.latestDisplayHint = `"${input.query}"`
         }
-      } else if (isFullscreenEnvEnabled() && toolInfo.isBash) {
+      } else if (toolInfo.isWebSearch) {
+        // Web search — counted separately so the summary says
+        // "Searched the web N times" instead of breaking the group.
+        const count = countToolUses(msg)
+        currentGroup.webSearchCount = (currentGroup.webSearchCount ?? 0) + count
+        const input = toolInfo.input as { query?: string } | undefined
+        if (input?.query) {
+          currentGroup.latestDisplayHint = `"${input.query}"`
+        }
+      } else if (toolInfo.isBash) {
         // Non-search/read Bash command — counted separately so the summary
         // says "Ran N bash commands" instead of breaking the group.
         const count = countToolUses(msg)
@@ -891,7 +918,7 @@ export function collapseReadSearchGroups(
     } else if (isCollapsibleToolResult(msg, currentGroup.toolUseIds)) {
       currentGroup.messages.push(msg)
       // Scan bash results for commit SHAs / PR URLs to surface in the summary
-      if (isFullscreenEnvEnabled() && currentGroup.bashCommands?.size) {
+      if (currentGroup.bashCommands?.size) {
         scanBashResultForGitOps(msg, currentGroup)
       }
     } else if (currentGroup.messages.length > 0 && isPreToolHookSummary(msg)) {

@@ -119,6 +119,7 @@ export function Config({
   const maxVisible = Math.max(5, paneCap - 10);
   const mainLoopModel = useAppState(s => s.mainLoopModel);
   const verbose = useAppState(s_0 => s_0.verbose);
+  const developerMode = useAppState(s_0 => s_0.developerMode);
   const thinkingEnabled = useAppState(s_1 => s_1.thinkingEnabled);
   const isFastMode = useAppState(s_2 => isFastModeEnabled() ? s_2.fastMode : false);
   const promptSuggestionEnabled = useAppState(s_3 => s_3.promptSuggestionEnabled);
@@ -155,6 +156,7 @@ export function Config({
       mainLoopModel: s_4.mainLoopModel,
       mainLoopModelForSession: s_4.mainLoopModelForSession,
       verbose: s_4.verbose,
+      developerMode: s_4.developerMode,
       thinkingEnabled: s_4.thinkingEnabled,
       fastMode: s_4.fastMode,
       promptSuggestionEnabled: s_4.promptSuggestionEnabled,
@@ -256,6 +258,33 @@ export function Config({
       return {
         ...prev_2,
         verbose: value_0
+      };
+    });
+  }
+  function onChangeDeveloperMode(value_0: boolean): void {
+    saveGlobalConfig(current => ({
+      ...current,
+      developerMode: value_0
+    }));
+    setGlobalConfig({
+      ...getGlobalConfig(),
+      developerMode: value_0
+    });
+    setAppState(prev_1 => ({
+      ...prev_1,
+      developerMode: value_0
+    }));
+    setChanges(prev_2 => {
+      if ('developerMode' in prev_2) {
+        const {
+          developerMode: developerMode_0,
+          ...rest_0
+        } = prev_2;
+        return rest_0;
+      }
+      return {
+        ...prev_2,
+        developerMode: value_0
       };
     });
   }
@@ -437,6 +466,12 @@ export function Config({
     value: verbose,
     type: 'boolean',
     onChange: onChangeVerbose
+  }, {
+    id: 'developerMode',
+    label: 'Developer mode',
+    value: developerMode,
+    type: 'boolean',
+    onChange: onChangeDeveloperMode
   }, {
     id: 'terminalProgressBarEnabled',
     label: 'Terminal progress bar',
@@ -1230,6 +1265,7 @@ export function Config({
       mainLoopModel: ia.mainLoopModel,
       mainLoopModelForSession: ia.mainLoopModelForSession,
       verbose: ia.verbose,
+      developerMode: ia.developerMode,
       thinkingEnabled: ia.thinkingEnabled,
       fastMode: ia.fastMode,
       promptSuggestionEnabled: ia.promptSuggestionEnabled,

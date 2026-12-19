@@ -616,7 +616,7 @@ export function REPL({
   // Agent definition is state so /resume can update it mid-session
   const [mainThreadAgentDefinition, setMainThreadAgentDefinition] = useState(initialMainThreadAgentDefinition);
   const toolPermissionContext = useAppState(s => s.toolPermissionContext);
-  const verbose = useAppState(s => s.verbose);
+  const verbose = useAppState(s => s.verbose || s.developerMode);
   const mcp = useAppState(s => s.mcp);
   const plugins = useAppState(s => s.plugins);
   const agentDefinitions = useAppState(s => s.agentDefinitions);
@@ -2406,7 +2406,7 @@ export function REPL({
         commands,
         tools: computeTools(),
         debug,
-        verbose: s.verbose,
+        verbose: s.verbose || s.developerMode,
         mainLoopModel,
         thinkingConfig: s.thinkingEnabled !== false ? thinkingConfig : {
           type: 'disabled'

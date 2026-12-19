@@ -217,6 +217,7 @@ export type GlobalConfig = {
    */
   customNotifyCommand?: string
   verbose: boolean
+  developerMode: boolean
   customApiKeyResponses?: {
     approved?: string[]
     rejected?: string[]
@@ -590,6 +591,7 @@ function createDefaultGlobalConfig(): GlobalConfig {
     theme: 'dark',
     preferredNotifChannel: 'auto',
     verbose: false,
+    developerMode: false,
     editorMode: 'normal',
     autoCompactEnabled: true,
     showTurnDuration: true,
@@ -631,6 +633,7 @@ export const GLOBAL_CONFIG_KEYS = [
   'autoUpdatesProtectedForNative',
   'theme',
   'verbose',
+  'developerMode',
   'preferredNotifChannel',
   'shiftEnterKeyBindingInstalled',
   'editorMode',
