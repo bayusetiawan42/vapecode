@@ -116,7 +116,11 @@ download_with_progress() {
   tick=0
   unknown_next=0
   while kill -0 "$pid" 2>/dev/null; do
-    size=$(wc -c < "$dest" 2>/dev/null | tr -d ' ') || size=0
+    if [ -f "$dest" ]; then
+      size=$(wc -c < "$dest" 2>/dev/null | tr -d ' ') || size=0
+    else
+      size=0
+    fi
     if [ -z "$size" ]; then size=0; fi
     if [ "${total:-0}" -gt 0 ] 2>/dev/null; then
       pct=$(( size * 100 / total ))
@@ -540,7 +544,17 @@ if [ "$CURRENT" != "1" ] && [ -n "$OS" ] && [ -n "$ARCH" ]; then
             OLD_DEST="$NATIVE_DEST.old-$$"
           fi
           if [ -e "$NATIVE_DEST" ]; then
-            mv "$NATIVE_DEST" "$OLD_DEST" 2>/dev/null || OLD_DEST=""
+            MOVE_OK=0
+            attempt=0
+            while [ "$attempt" -lt 3 ]; do
+              if mv "$NATIVE_DEST" "$OLD_DEST" 2>/dev/null; then MOVE_OK=1; break; fi
+              attempt=$((attempt + 1))
+              sleep 0.3 2>/dev/null || sleep 1
+            done
+            if [ "$MOVE_OK" != "1" ]; then
+              OLD_DEST="$NATIVE_DEST.old-$$"
+              mv "$NATIVE_DEST" "$OLD_DEST" 2>/dev/null || OLD_DEST=""
+            fi
           fi
           if ! mv "$NATIVE_STAGE" "$NATIVE_DEST" 2>/dev/null; then
             if [ -n "$OLD_DEST" ] && [ -e "$OLD_DEST" ] && [ ! -e "$NATIVE_DEST" ]; then

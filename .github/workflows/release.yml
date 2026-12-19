@@ -176,6 +176,20 @@ jobs:
           cp scripts/update.sh artifacts/update.sh
           cp scripts/update.ps1 artifacts/update.ps1
 
+      - name: Validate installer and updater scripts
+        shell: bash
+        run: |
+          set -euo pipefail
+          sh -n install.sh
+          sh -n scripts/update.sh
+          if command -v dash >/dev/null 2>&1; then
+            dash -n install.sh
+            dash -n scripts/update.sh
+          fi
+          if command -v pwsh >/dev/null 2>&1; then
+            pwsh -NoProfile -Command '$e = $null; $t = $null; foreach ($f in @("install.ps1", "scripts/update.ps1")) { [void][System.Management.Automation.Language.Parser]::ParseFile($f, [ref]$t, [ref]$e); if ($e -and $e.Count) { $e | ForEach-Object { Write-Error $_.Message }; exit 1 } }'
+          fi
+
       - name: Clean raw artifacts and generate checksums
         run: |
           set -euo pipefail
@@ -186,6 +200,7 @@ jobs:
                 artifacts/vapecode-windows-x64.exe \
                 artifacts/vapecode.mjs
           node scripts/compress-release.mjs sums artifacts
+          node scripts/check-release-assets.mjs artifacts
           ls -lh artifacts
           cat artifacts/SHA256SUMS
 

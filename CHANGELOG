@@ -11,6 +11,12 @@
 # `version` line belongs to that release, so the file is both easy to read and
 # trivial to parse.
 
+version 0.4.7 2026-12-19
+- Added `scripts/check-release-assets.mjs` and run it in the release workflow before publishing to enforce the asset contract (required `.gz` assets, install/update scripts, complete matching `SHA256SUMS`, no legacy raw assets)
+- Fixed shell download progress printing errors before the destination file exists (`install.sh`, `scripts/update.sh`)
+- Hardened native binary swap in `install.sh` / `install.ps1` with retries, unique `.old` aside names, and stale `vapecode.exe.old-*` cleanup
+- Documented that legacy 0.1.x–0.3.x (and 0.4.0) installs must re-run the one-liner installer to upgrade
+
 version 0.4.6 2026-12-19
 - Releases now publish only gzip-compressed `.gz` assets plus `SHA256SUMS` and the install/update scripts; legacy uncompressed `.exe`/binary assets are no longer uploaded
 - Installers and updaters (`install.sh`, `install.ps1`, `update.sh`, `update.ps1`, built-in `vapecode install`/`update`) now require `.gz` release assets and no longer fall back to legacy raw asset names

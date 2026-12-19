@@ -377,6 +377,8 @@ New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
 
 # Clear leftovers from an interrupted self-update swap.
 Remove-Item (Join-Path $InstallDir "vapecode.exe.old") -Force -ErrorAction SilentlyContinue
+Get-ChildItem -LiteralPath $InstallDir -Filter "vapecode.exe.old-*" -Force -ErrorAction SilentlyContinue |
+  Remove-Item -Force -ErrorAction SilentlyContinue
 Remove-Item (Join-Path $InstallDir "vapecode-new.exe") -Force -ErrorAction SilentlyContinue
 Remove-Item (Join-Path $InstallDir "vapecode-new.mjs") -Force -ErrorAction SilentlyContinue
 
@@ -446,14 +448,37 @@ if (-not $IsCurrent -and $Arch) {
         Move-Item -Force $NativeStage $NativeDest
       } catch {
         $Old = "$NativeDest.old"
-        Remove-Item $Old -Force -ErrorAction SilentlyContinue
+        if (Test-Path $Old) {
+          Remove-Item $Old -Force -ErrorAction SilentlyContinue
+          if (Test-Path $Old) {
+            # Leftover .old may be held open by an older still-running
+            # instance; leave it alone and use a unique name instead.
+            $Old = "$NativeDest.old-" + [Guid]::NewGuid().ToString('N').Substring(0, 8)
+          }
+        }
         $moved = $false
         try {
-          if (Test-Path $NativeDest) { Move-Item $NativeDest $Old }
+          if (Test-Path $NativeDest) {
+            $aside = $false
+            for ($attempt = 0; $attempt -lt 3 -and -not $aside; $attempt++) {
+              try {
+                Move-Item $NativeDest $Old
+                $aside = $true
+              } catch {
+                if ($attempt -lt 2) { Start-Sleep -Milliseconds 300 }
+              }
+            }
+            if (-not $aside) {
+              $Old = "$NativeDest.old-" + [Guid]::NewGuid().ToString('N').Substring(0, 8)
+              Move-Item $NativeDest $Old
+            }
+          }
           Move-Item $NativeStage $NativeDest
           $moved = $true
         } catch {
-          if ((Test-Path $Old) -and -not (Test-Path $NativeDest)) { Move-Item $Old $NativeDest }
+          if ((Test-Path $Old) -and -not (Test-Path $NativeDest)) {
+            try { Move-Item $Old $NativeDest } catch { }
+          }
           throw "Failed to install $NativeDest"
         } finally {
           if ($moved) { Remove-Item $Old -Force -ErrorAction SilentlyContinue }

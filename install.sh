@@ -118,7 +118,11 @@ download_with_progress() {
   tick=0
   unknown_next=0
   while kill -0 "$pid" 2>/dev/null; do
-    size=$(wc -c < "$dest" 2>/dev/null | tr -d ' ') || size=0
+    if [ -f "$dest" ]; then
+      size=$(wc -c < "$dest" 2>/dev/null | tr -d ' ') || size=0
+    else
+      size=0
+    fi
     if [ -z "$size" ]; then size=0; fi
     if [ "${total:-0}" -gt 0 ] 2>/dev/null; then
       pct=$(( size * 100 / total ))
@@ -572,7 +576,7 @@ if [ -z "$WORK_DIR" ]; then
 fi
 
 # Clear leftovers from an interrupted Windows self-update swap.
-rm -f "$INSTALL_DIR/vapecode.exe.old" "$INSTALL_DIR/vapecode.old" "$INSTALL_DIR/vapecode-new.exe" "$INSTALL_DIR/vapecode-new.mjs" 2>/dev/null || true
+rm -f "$INSTALL_DIR/vapecode.exe.old" "$INSTALL_DIR"/vapecode.exe.old-* "$INSTALL_DIR/vapecode.old" "$INSTALL_DIR/vapecode-new.exe" "$INSTALL_DIR/vapecode-new.mjs" 2>/dev/null || true
 
 # Detect an existing install and whether the remote release is already current.
 EXISTING_TARGET=""
@@ -626,10 +630,33 @@ if [ "$CURRENT" != "1" ] && [ -n "$OS" ] && [ -n "$ARCH" ]; then
       else
         # A running binary (Windows) is locked, but it may be renamed.
         if ! mv -f "$NATIVE_STAGE" "$NATIVE_DEST" 2>/dev/null; then
-          rm -f "$NATIVE_DEST.old" 2>/dev/null || true
-          mv "$NATIVE_DEST" "$NATIVE_DEST.old" 2>/dev/null || true
-          mv "$NATIVE_STAGE" "$NATIVE_DEST" || fail "Failed to install $NATIVE_DEST"
-          rm -f "$NATIVE_DEST.old" 2>/dev/null || true
+          OLD_DEST="$NATIVE_DEST.old"
+          rm -f "$OLD_DEST" 2>/dev/null || true
+          if [ -e "$OLD_DEST" ]; then
+            # Leftover .old may be held open by an older still-running
+            # instance; leave it alone and use a unique name instead.
+            OLD_DEST="$NATIVE_DEST.old-$$"
+          fi
+          if [ -e "$NATIVE_DEST" ]; then
+            MOVE_OK=0
+            attempt=0
+            while [ "$attempt" -lt 3 ]; do
+              if mv "$NATIVE_DEST" "$OLD_DEST" 2>/dev/null; then MOVE_OK=1; break; fi
+              attempt=$((attempt + 1))
+              sleep 0.3 2>/dev/null || sleep 1
+            done
+            if [ "$MOVE_OK" != "1" ]; then
+              OLD_DEST="$NATIVE_DEST.old-$$"
+              mv "$NATIVE_DEST" "$OLD_DEST" 2>/dev/null || OLD_DEST=""
+            fi
+          fi
+          if ! mv "$NATIVE_STAGE" "$NATIVE_DEST" 2>/dev/null; then
+            if [ -n "$OLD_DEST" ] && [ -e "$OLD_DEST" ] && [ ! -e "$NATIVE_DEST" ]; then
+              mv "$OLD_DEST" "$NATIVE_DEST" 2>/dev/null || true
+            fi
+            fail "Failed to install $NATIVE_DEST"
+          fi
+          if [ -n "$OLD_DEST" ]; then rm -f "$OLD_DEST" 2>/dev/null || true; fi
         fi
         TARGET_PATH="$NATIVE_DEST"
         USE_NODE=0
