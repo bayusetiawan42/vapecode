@@ -11,6 +11,14 @@
 # `version` line belongs to that release, so the file is both easy to read and
 # trivial to parse.
 
+version 0.5.0 2026-12-19
+- Migrated Vapecode from Node.js to Bun 1.5+: dev/tests/builds run under Bun and the native executable is compiled with `bun build --compile` (replaces Node SEA); portable `vapecode.mjs` fallback now runs with `bun`
+- Replaced Node `--import` hooks (`scripts/text-hooks.mjs`, tsx) with `bunfig.toml` + `scripts/bun-preload.mjs` (`Bun.plugin` aliases and `.md`/`.txt` text loader); centralized product macro/version in `src/macro.ts`
+- Replaced `node:sqlite` credential storage with `bun:sqlite` wrapper
+- Installers/updaters (`install.sh`, `install.ps1`, `update.sh`, `update.ps1`, built-in `vapecode install`/`update`) now detect Bun 1.5+ for the portable fallback, write `bun`-based launchers, and migrate stale Node launchers; native binaries still require no runtime
+- Release workflow builds with Bun and `bun.lock` replaces `package-lock.json`; `tsx` removed
+- Migration note: 0.4.x portable-bundle-only installs must install Bun 1.5+ and re-run the one-liner installer to upgrade; native-binary installs update normally via `vapecode update`
+
 version 0.4.9 2026-12-19
 - Fenced markdown code blocks now render inside a full-width, theme-aware background box (`codeBlockBackground`) so they are visually distinct from plain text, with or without syntax highlighting
 - Added `/zen-mode` (and a `Zen mode` toggle in `/config`, default ON) where tool calls are grouped into summaries (`Ran N bash commands`, `Searched the web N times`, etc.); turning it OFF shows tool calls normally (non-verbose), and `verbose` remains a separate setting — subagent tool calls are never grouped
