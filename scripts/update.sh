@@ -489,7 +489,7 @@ if [ -z "$WORK_DIR" ]; then
 fi
 
 # Clear leftovers from an interrupted Windows self-update swap.
-rm -f "$INSTALL_DIR/vapecode.exe.old" "$INSTALL_DIR/vapecode.old" "$INSTALL_DIR/vapecode-new.exe" "$INSTALL_DIR/vapecode-new.mjs" 2>/dev/null || true
+rm -f "$INSTALL_DIR/vapecode.exe.old" "$INSTALL_DIR"/vapecode.exe.old-* "$INSTALL_DIR/vapecode.old" "$INSTALL_DIR/vapecode-new.exe" "$INSTALL_DIR/vapecode-new.mjs" 2>/dev/null || true
 
 EXISTING_TARGET=""
 EXISTING_USE_NODE=0
@@ -540,10 +540,23 @@ if [ "$CURRENT" != "1" ] && [ -n "$OS" ] && [ -n "$ARCH" ]; then
         VERSION="$CUR_V"
       else
         if ! mv -f "$NATIVE_STAGE" "$NATIVE_DEST" 2>/dev/null; then
-          rm -f "$NATIVE_DEST.old" 2>/dev/null || true
-          mv "$NATIVE_DEST" "$NATIVE_DEST.old" 2>/dev/null || true
-          mv "$NATIVE_STAGE" "$NATIVE_DEST" || fail "Failed to install $NATIVE_DEST"
-          rm -f "$NATIVE_DEST.old" 2>/dev/null || true
+          OLD_DEST="$NATIVE_DEST.old"
+          rm -f "$OLD_DEST" 2>/dev/null || true
+          if [ -e "$OLD_DEST" ]; then
+            # Leftover .old may be held open by an older still-running
+            # instance; leave it alone and use a unique name instead.
+            OLD_DEST="$NATIVE_DEST.old-$$"
+          fi
+          if [ -e "$NATIVE_DEST" ]; then
+            mv "$NATIVE_DEST" "$OLD_DEST" 2>/dev/null || OLD_DEST=""
+          fi
+          if ! mv "$NATIVE_STAGE" "$NATIVE_DEST" 2>/dev/null; then
+            if [ -n "$OLD_DEST" ] && [ -e "$OLD_DEST" ] && [ ! -e "$NATIVE_DEST" ]; then
+              mv "$OLD_DEST" "$NATIVE_DEST" 2>/dev/null || true
+            fi
+            fail "Failed to install $NATIVE_DEST"
+          fi
+          if [ -n "$OLD_DEST" ]; then rm -f "$OLD_DEST" 2>/dev/null || true; fi
         fi
         TARGET_PATH="$NATIVE_DEST"
         USE_NODE=0

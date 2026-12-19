@@ -11,6 +11,9 @@
 # `version` line belongs to that release, so the file is both easy to read and
 # trivial to parse.
 
+version 0.4.5 2026-12-19
+- Hardened `update.ps1` / `update.sh` native self-update when a stale or locked `vapecode.exe.old` exists during swap, retrying briefly and using a unique aside name instead of falling back to the Node.js bundle
+
 version 0.4.4 2026-12-19
 - Fixed fetched `update.ps1` failing when Vapecode is already up to date
 

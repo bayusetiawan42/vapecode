@@ -247,7 +247,8 @@ Write-Host "Updating Vapecode in $InstallDir ..."
 New-Item -ItemType Directory -Force -Path $InstallDir | Out-Null
 New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
 
-Remove-Item (Join-Path $InstallDir "vapecode.exe.old") -Force -ErrorAction SilentlyContinue
+Get-ChildItem -LiteralPath $InstallDir -Filter "vapecode.exe.old*" -Force -ErrorAction SilentlyContinue |
+  ForEach-Object { Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue }
 Remove-Item (Join-Path $InstallDir "vapecode-new.exe") -Force -ErrorAction SilentlyContinue
 Remove-Item (Join-Path $InstallDir "vapecode-new.mjs") -Force -ErrorAction SilentlyContinue
 
@@ -314,19 +315,47 @@ if (-not $IsCurrent -and $Arch) {
       $UseNode = $ExistingUseNode
       $Version = $CurVersion
     } else {
+      $Installed = $false
       try {
         Move-Item -Force $NativeStage $NativeDest
+        $Installed = $true
       } catch {
+        # Usually because $NativeDest is the currently running executable and
+        # cannot be replaced in place. Move it aside and install the new
+        # binary in its place.
         $Old = "$NativeDest.old"
-        Remove-Item $Old -Force -ErrorAction SilentlyContinue
+        if (Test-Path $Old) {
+          Remove-Item $Old -Force -ErrorAction SilentlyContinue
+          if (Test-Path $Old) {
+            # Leftover .old may be held open by an older still-running
+            # instance; leave it alone and use a unique name instead.
+            $Old = "$NativeDest.old-" + [Guid]::NewGuid().ToString('N').Substring(0, 8)
+          }
+        }
         $moved = $false
         try {
-          if (Test-Path $NativeDest) { Move-Item $NativeDest $Old }
+          if (Test-Path $NativeDest) {
+            $aside = $false
+            for ($attempt = 0; $attempt -lt 3 -and -not $aside; $attempt++) {
+              try {
+                Move-Item $NativeDest $Old
+                $aside = $true
+              } catch {
+                if ($attempt -lt 2) { Start-Sleep -Milliseconds 300 }
+              }
+            }
+            if (-not $aside) {
+              $Old = "$NativeDest.old-" + [Guid]::NewGuid().ToString('N').Substring(0, 8)
+              Move-Item $NativeDest $Old
+            }
+          }
           Move-Item $NativeStage $NativeDest
           $moved = $true
         } catch {
-          if ((Test-Path $Old) -and -not (Test-Path $NativeDest)) { Move-Item $Old $NativeDest }
-          throw "Failed to install $NativeDest"
+          if ((Test-Path $Old) -and -not (Test-Path $NativeDest)) {
+            try { Move-Item $Old $NativeDest } catch { }
+          }
+          throw "Failed to install $NativeDest ($($_.Exception.Message))"
         } finally {
           if ($moved) { Remove-Item $Old -Force -ErrorAction SilentlyContinue }
         }
@@ -337,7 +366,7 @@ if (-not $IsCurrent -and $Arch) {
     }
   } catch {
     Remove-Item $NativeStage -Force -ErrorAction SilentlyContinue
-    Write-Host "Native binary unavailable or failed to run; falling back to Node.js bundle."
+    Write-Host "warning: native binary update failed ($($_.Exception.Message)); falling back to Node.js bundle."
   }
 }
 
