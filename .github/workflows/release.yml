@@ -173,6 +173,8 @@ jobs:
           cp dist/vapecode.mjs.gz artifacts/vapecode.mjs.gz
           cp install.sh artifacts/install.sh
           cp install.ps1 artifacts/install.ps1
+          cp scripts/update.sh artifacts/update.sh
+          cp scripts/update.ps1 artifacts/update.ps1
 
       - name: Clean raw artifacts and generate checksums
         run: |

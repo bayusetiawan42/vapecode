@@ -11,6 +11,11 @@
 # `version` line belongs to that release, so the file is both easy to read and
 # trivial to parse.
 
+version 0.4.2 2026-12-19
+- `vapecode update` now fetches `update.sh` / `update.ps1` from the latest release and runs them, falling back to the built-in updater
+- Added `scripts/update.sh` / `scripts/update.ps1`, published with every release, backward compatible with gzip+SHA256SUMS and legacy raw asset names
+- Published legacy raw asset names in v0.4.1 so existing 0.4.0 installs update seamlessly with `vapecode update`
+
 version 0.4.1 2026-12-19
 - Minified the standalone bundle and stripped legal comments (32 MB → 15 MB)
 - Shipped gzip-compressed release assets with a SHA256SUMS manifest, verified by all installers

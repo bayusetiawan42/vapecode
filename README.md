@@ -50,6 +50,10 @@ Sign-in happens at first launch, not during installation. The first time you
 start `vapecode`, it walks you through `/connect` (OpenCode device OAuth in
 your browser) before starting the agent.
 
+To upgrade later, run `vapecode update`. Upgrades work from any earlier
+release (including `0.4.0`); if your version is too old to update itself,
+re-run the one-liner installer above — it replaces the binary in place.
+
 ## Features
 
 | Feature | What you get |
