@@ -22,6 +22,9 @@ Sign in once with `/connect` and unlock unlimited free models. No Anthropic acco
 > [!NOTE]
 > Interactive startup requires an OpenCode account. Sign in once with `/connect` (device OAuth in your browser) — free models are unlimited after that, with no API key to manage.
 
+> [!WARNING]
+> Legacy installs (`0.1.x`–`0.3.x` and `0.4.0`) cannot self-update with `vapecode update`, because those versions only request uncompressed release assets and current releases publish `.gz` assets only. Re-run the one-liner installer from [Quickstart](#quickstart) to upgrade in place; `0.4.1` and newer can keep using `vapecode update`.
+
 ## Quickstart
 
 <table>
