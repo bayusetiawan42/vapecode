@@ -11,7 +11,7 @@ const ANSI_TOKENIZE_URL = pathToFileURL(resolvePath("node_modules/@alcalzone/ans
 // Build-time constants that the original bundler inlined. Expose them as
 // globals so the reconstructed source can run directly under tsx.
 globalThis.MACRO = {
-  VERSION: "0.4.8-opencode",
+  VERSION: "0.4.9-opencode",
   BUILD_TIME: "",
   PACKAGE_URL: "vapecode",
   NATIVE_PACKAGE_URL: "vapecode",

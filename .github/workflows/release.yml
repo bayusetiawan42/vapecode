@@ -204,8 +204,32 @@ jobs:
           ls -lh artifacts
           cat artifacts/SHA256SUMS
 
+      - name: Extract release notes from CHANGELOG
+        run: |
+          set -euo pipefail
+          VERSION="${GITHUB_REF_NAME#v}" node --input-type=module <<'EOF'
+          import { readFileSync, writeFileSync } from "node:fs";
+          const version = process.env.VERSION;
+          const lines = readFileSync("CHANGELOG", "utf8").split(/\r?\n/);
+          const notes = [];
+          let inSection = false;
+          for (const line of lines) {
+            const trimmed = line.trim();
+            const match = trimmed.match(/^version\s+v?(\S+)/i);
+            if (match) {
+              inSection = match[1] === version;
+              continue;
+            }
+            if (inSection && trimmed.startsWith("- ")) notes.push(trimmed);
+          }
+          const body = notes.length ? `## Changelog\n\n${notes.join("\n")}\n` : "";
+          writeFileSync("release-notes.md", body);
+          console.log(body || `(no CHANGELOG entries found for ${version})`);
+          EOF
+
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
           files: artifacts/*
+          body_path: release-notes.md
           generate_release_notes: true
