@@ -280,14 +280,16 @@ function Get-ExistingVersion {
 $CurVersion = Get-ExistingVersion
 $LatestVersion = Get-LatestReleaseVersion
 $IsCurrent = $false
-if ($CurVersion -and $ExistingTarget -and $LatestVersion -and (Test-VersionAtLeast $CurVersion $LatestVersion)) {
-  $IsCurrent = $true
-  Write-Host "Vapecode $CurVersion is already up to date."
-}
-
 $TargetPath = $null
 $UseNode = $false
 $Version = $null
+if ($CurVersion -and $ExistingTarget -and $LatestVersion -and (Test-VersionAtLeast $CurVersion $LatestVersion)) {
+  $IsCurrent = $true
+  $TargetPath = $ExistingTarget
+  $UseNode = $ExistingUseNode
+  $Version = $CurVersion
+  Write-Host "Vapecode $CurVersion is already up to date."
+}
 
 if (-not $IsCurrent -and $Arch) {
   $NativeStage = Join-Path $InstallDir "vapecode-new.exe"

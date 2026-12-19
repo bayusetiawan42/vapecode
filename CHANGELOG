@@ -11,6 +11,9 @@
 # `version` line belongs to that release, so the file is both easy to read and
 # trivial to parse.
 
+version 0.4.4 2026-12-19
+- Fixed fetched `update.ps1` failing when Vapecode is already up to date
+
 version 0.4.3 2026-12-19
 - Release workflow now publishes legacy raw asset names alongside gzip assets on every release, so 0.4.0 installs can always update via `vapecode update`
 
