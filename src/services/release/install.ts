@@ -206,9 +206,8 @@ interface ReleaseAssetDownload {
   error?: string;
 }
 
-// Downloads a release asset preferring the gzip-compressed variant, then
-// falling back to the legacy raw name for older releases. Checksums are
-// verified when present in SHA256SUMS.
+// Downloads a gzip-compressed release asset and verifies it against
+// SHA256SUMS when present.
 async function downloadReleaseAsset(
   releaseUrl: string,
   assetName: string,
@@ -233,12 +232,8 @@ async function downloadReleaseAsset(
     return { ok: true };
   }
   await rm(gzPath, { force: true }).catch(() => {});
-
-  const rawOk = await downloadFile(`${releaseUrl}/${assetName}`, destPath, onProgress);
-  if (!rawOk) return { ok: false };
-  const verified = await verifyChecksum(destPath, assetName, sums);
-  if (!verified.ok) return { ok: false, error: verified.error };
-  return { ok: true };
+  await rm(destPath, { force: true }).catch(() => {});
+  return { ok: false, error: `Failed to download ${gzName}` };
 }
 
 // Replace `dest` with `src`, working around the Windows lock on a running

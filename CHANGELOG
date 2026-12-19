@@ -11,6 +11,11 @@
 # `version` line belongs to that release, so the file is both easy to read and
 # trivial to parse.
 
+version 0.4.6 2026-12-19
+- Releases now publish only gzip-compressed `.gz` assets plus `SHA256SUMS` and the install/update scripts; legacy uncompressed `.exe`/binary assets are no longer uploaded
+- Installers and updaters (`install.sh`, `install.ps1`, `update.sh`, `update.ps1`, built-in `vapecode install`/`update`) now require `.gz` release assets and no longer fall back to legacy raw asset names
+- Installs older than 0.4.1 (such as 0.4.0) must re-run the one-liner installer to upgrade
+
 version 0.4.5 2026-12-19
 - Hardened `update.ps1` / `update.sh` native self-update when a stale or locked `vapecode.exe.old` exists during swap, retrying briefly and using a unique aside name instead of falling back to the Node.js bundle
 

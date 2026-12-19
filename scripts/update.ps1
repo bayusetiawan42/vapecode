@@ -1,7 +1,6 @@
 # Vapecode self-updater for Windows.
-# Fetched and executed by `vapecode update` from the latest release. Kept
-# backward compatible with both gzip-compressed assets (verified against
-# SHA256SUMS) and the legacy uncompressed asset names used by older releases.
+# Fetched and executed by `vapecode update` from the latest release. Release
+# assets are gzip-compressed and verified against SHA256SUMS.
 $ErrorActionPreference = "Stop"
 
 $Repo = "bayusetiawan42/vapecode"
@@ -194,8 +193,8 @@ function Test-ReleaseChecksum($Path, $Name) {
   return $false
 }
 
-# Download a release asset, preferring the gzip-compressed form with SHA256SUMS
-# verification and falling back to the legacy uncompressed asset name.
+# Download a release asset (always gzip-compressed) with progress, verify it
+# against SHA256SUMS, and decompress it to $Dest.
 function Fetch-ReleaseAsset($AssetName, $Dest, $Label = "vapecode") {
   $gzName = "$AssetName.gz"
   $gzPath = "$Dest.gz"
@@ -224,12 +223,8 @@ function Fetch-ReleaseAsset($AssetName, $Dest, $Label = "vapecode") {
     Remove-Item $gzPath -Force -ErrorAction SilentlyContinue
     return $true
   }
-  Download-WithProgress "$ReleaseUrl/$AssetName" $Dest $Label
-  if (-not (Test-ReleaseChecksum $Dest $AssetName)) {
-    Remove-Item $Dest -Force -ErrorAction SilentlyContinue
-    return $false
-  }
-  return $true
+  Remove-Item $Dest -Force -ErrorAction SilentlyContinue
+  return $false
 }
 
 function Write-NoBom($Path, $Content) {

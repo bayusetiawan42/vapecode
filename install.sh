@@ -232,8 +232,8 @@ verify_release_checksum() {
   return 1
 }
 
-# Download a release asset, preferring the gzip-compressed form with SHA256SUMS
-# verification and falling back to the legacy uncompressed asset name.
+# Download a release asset (always gzip-compressed) with progress, verify it
+# against SHA256SUMS, and decompress it to $asset_dest.
 fetch_release_asset() {
   asset_name=$1
   asset_dest=$2
@@ -263,15 +263,8 @@ fetch_release_asset() {
     TMP_GZ=""
     return 0
   fi
-  rm -f "$TMP_GZ" 2>/dev/null || true
+  rm -f "$TMP_GZ" "$asset_dest" 2>/dev/null || true
   TMP_GZ=""
-  if download_with_progress "${RELEASE_URL}/${asset_name}" "$asset_dest" "$asset_label"; then
-    if ! verify_release_checksum "$asset_dest" "$asset_name"; then
-      rm -f "$asset_dest" 2>/dev/null || true
-      return 1
-    fi
-    return 0
-  fi
   return 1
 }
 

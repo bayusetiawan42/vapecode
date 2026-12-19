@@ -60,7 +60,7 @@ vapecode
 <details>
 <summary>Upgrading, WARP setup, and Windows notes</summary>
 
-- **Upgrade:** run `vapecode update`. Works from any earlier release (including `0.4.0`); if your version is too old to self-update, re-run the one-liner installer above — it replaces the binary in place.
+- **Upgrade:** run `vapecode update`. Works from `0.4.1` and newer; if you are on `0.4.0` or older (too old to self-update), re-run the one-liner installer above — it replaces the binary in place.
 - **WARP:** the installer best-effort installs and configures Cloudflare WARP in proxy mode so free-model egress rotation works after `/connect`. Skip it with `VAPECODE_SKIP_WARP=1`.
 - **Windows:** close and reopen your terminal after installing so the new `vapecode` command is picked up.
 
