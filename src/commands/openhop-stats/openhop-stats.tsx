@@ -1,9 +1,11 @@
 import * as React from 'react'
 import { useCallback, useRef, useState } from 'react'
+import { DOWN_ARROW, UP_ARROW } from '../../constants/figures.js'
+import { useModalOrTerminalSize } from '../../context/modalContext.js'
 import { Pane } from '../../components/design-system/Pane.js'
-import { ProgressBar } from '../../components/design-system/ProgressBar.js'
 import { useTerminalSize } from '../../hooks/useTerminalSize.js'
 import { useExitOnCtrlCDWithKeybindings } from '../../hooks/useExitOnCtrlCDWithKeybindings.js'
+import ScrollBox, { type ScrollBoxHandle } from '../../ink/components/ScrollBox.js'
 import { Box, Text, useInput } from '../../ink.js'
 import { useKeybinding } from '../../keybindings/useKeybinding.js'
 import { getOpenHopStats, type OpenHopEvent, type OpenHopStats } from '../../services/openhop/egress.js'
@@ -16,6 +18,9 @@ import {
 import type { Theme } from '../../utils/theme.js'
 
 const REFRESH_MS = 1000
+const SCROLL_LINES = 3
+const LABEL_WIDTH = 22
+const CHROME_ROWS = 8
 
 function formatTime(at: number): string {
   return new Date(at).toLocaleTimeString([], {
@@ -50,14 +55,18 @@ function Stat({
   hint?: string
 }) {
   return (
-    <Box flexDirection="row" justifyContent="space-between">
-      <Text dimColor>{label}</Text>
-      <Text color={color} bold>
+    <Text wrap="truncate-end">
+      <Text dimColor>{(label + ':').padEnd(LABEL_WIDTH)}</Text>
+      <Text color={color} dimColor={!color}>
         {value}
-        {hint ? <Text dimColor> {hint}</Text> : null}
       </Text>
-    </Box>
+      {hint ? <Text dimColor> {hint}</Text> : null}
+    </Text>
   )
+}
+
+function Spacer() {
+  return <Text> </Text>
 }
 
 function KindDot({ kind }: { kind: OpenHopEvent['kind'] }) {
@@ -71,14 +80,45 @@ function KindDot({ kind }: { kind: OpenHopEvent['kind'] }) {
 function OpenHopStatsView(): React.ReactNode {
   const [stats, setStats] = useState<OpenHopStats>(() => getOpenHopStats())
   const [now, setNow] = useState(() => Date.now())
-  const { columns } = useTerminalSize()
+  const scrollRef = useRef<ScrollBoxHandle>(null)
+  const { rows, columns } = useModalOrTerminalSize(useTerminalSize())
 
   const refresh = useCallback(() => {
     setStats(getOpenHopStats())
     setNow(Date.now())
   }, [])
 
-  useInput((input, key) => {
+  useInput((input, key, event) => {
+    if (key.upArrow) {
+      event.stopImmediatePropagation()
+      scrollRef.current?.scrollBy(-SCROLL_LINES)
+      return
+    }
+    if (key.downArrow) {
+      event.stopImmediatePropagation()
+      scrollRef.current?.scrollBy(SCROLL_LINES)
+      return
+    }
+    if (key.pageUp) {
+      event.stopImmediatePropagation()
+      scrollRef.current?.scrollBy(-(scrollRef.current?.getViewportHeight() ?? 10))
+      return
+    }
+    if (key.pageDown) {
+      event.stopImmediatePropagation()
+      scrollRef.current?.scrollBy(scrollRef.current?.getViewportHeight() ?? 10)
+      return
+    }
+    if (key.home) {
+      event.stopImmediatePropagation()
+      scrollRef.current?.scrollTo(0)
+      return
+    }
+    if (key.end) {
+      event.stopImmediatePropagation()
+      scrollRef.current?.scrollToBottom()
+      return
+    }
     if (input === 'r' && !key.ctrl && !key.meta) refresh()
   })
 
@@ -89,18 +129,7 @@ function OpenHopStatsView(): React.ReactNode {
   }, [refresh])
 
   const contentWidth = Math.max(30, Math.min(columns - 6, 84))
-  const narrow = contentWidth < 62
-
-  const statusColor: keyof Theme = !stats.enabled
-    ? 'error'
-    : stats.gatewayUrl
-      ? 'success'
-      : 'warning'
-  const statusText = !stats.enabled
-    ? 'Disabled'
-    : stats.gatewayUrl
-      ? 'Online'
-      : 'Standby'
+  const maxContentHeight = Math.max(5, rows - CHROME_ROWS)
 
   const proxyLine = !stats.enabled
     ? 'Direct egress only (gateway disabled)'
@@ -115,7 +144,7 @@ function OpenHopStatsView(): React.ReactNode {
         ? { color: 'success', text: 'active' }
         : { color: 'warning', text: 'unavailable — direct fallback' }
 
-  const events = stats.recent.slice(-6).reverse()
+  const events = stats.recent.slice(-20).reverse()
   const successRate =
     stats.rotationsSucceeded + stats.rotationsFailed > 0
       ? stats.rotationsSucceeded / (stats.rotationsSucceeded + stats.rotationsFailed)
@@ -123,66 +152,50 @@ function OpenHopStatsView(): React.ReactNode {
   const limitPressure = stats.fetchRequests > 0 ? stats.freeLimitHits / stats.fetchRequests : 0
 
   return (
-    <Box flexDirection="column" width={contentWidth}>
-      <Box flexDirection="row" justifyContent="space-between">
-        <Text bold color="claude">
-          OpenHop Router
-        </Text>
-        <Text color={statusColor} bold>
-          ● {statusText}
-        </Text>
-      </Box>
+    <Box flexDirection="column" width={contentWidth} maxHeight={maxContentHeight} flexShrink={0}>
+      <ScrollBox ref={scrollRef} flexDirection="column" flexGrow={1}>
+        <Stat label="Gateway" value={stats.gatewayUrl ?? 'not running'} />
+        <Stat label="Egress route" value={proxyLine} />
+        <Stat label="Proxy health" value={proxyHealth.text} color={proxyHealth.color} />
+        <Stat
+          label="Upstream"
+          value={stats.enabled ? 'Free models via OpenHop gateway' : 'OpenHop disabled'}
+          color={stats.enabled ? undefined : 'error'}
+        />
+        <Stat
+          label="Tools"
+          value={`WARP CLI: ${stats.warpCliFound ? 'found' : 'missing'} · Tor control: ${stats.torControlAddress}`}
+        />
+        <Stat
+          label="Uptime"
+          value={formatDuration(Math.max(0, now - stats.startedAt), { hideTrailingZeros: true })}
+        />
 
-      <Box flexDirection="column" marginTop={1}>
-        <Box flexDirection="row" justifyContent="space-between">
-          <Text dimColor>Gateway</Text>
-          <Text>{stats.gatewayUrl ?? 'not running'}</Text>
-        </Box>
-        <Box flexDirection="row" justifyContent="space-between">
-          <Text dimColor>Egress route</Text>
-          <Text>{proxyLine}</Text>
-        </Box>
-        <Box flexDirection="row" justifyContent="space-between">
-          <Text dimColor>Proxy health</Text>
-          <Text color={proxyHealth.color}>{proxyHealth.text}</Text>
-        </Box>
-        {!narrow ? (
-          <>
-            <Box flexDirection="row" justifyContent="space-between">
-              <Text dimColor>Upstream</Text>
-              <Text color={stats.enabled ? 'success' : 'error'}>
-                {stats.enabled ? 'Free models via OpenHop gateway' : 'OpenHop disabled'}
-              </Text>
-            </Box>
-            <Box flexDirection="row" justifyContent="space-between">
-              <Text dimColor>Tools</Text>
-              <Text>
-                WARP CLI: {stats.warpCliFound ? 'found' : 'missing'} · Tor control: {stats.torControlAddress}
-              </Text>
-            </Box>
-          </>
-        ) : null}
-        <Box flexDirection="row" justifyContent="space-between">
-          <Text dimColor>Uptime</Text>
-          <Text>{formatDuration(Math.max(0, now - stats.startedAt), { hideTrailingZeros: true })}</Text>
-        </Box>
-      </Box>
+        <Spacer />
 
-      <Box flexDirection="column" marginTop={1}>
-        <Text bold>Traffic</Text>
         <Stat label="Requests through OpenHop" value={String(stats.fetchRequests)} />
-        <Stat label="Gateway hits" value={String(stats.gatewayRequests)} hint={stats.tunnelConnections > 0 ? `(${stats.tunnelConnections} tunnels)` : undefined} />
+        <Stat
+          label="Gateway hits"
+          value={String(stats.gatewayRequests)}
+          hint={stats.tunnelConnections > 0 ? `(${stats.tunnelConnections} tunnels)` : undefined}
+        />
         <Stat
           label="Egress connections"
           value={`${stats.proxyConnections} proxied · ${stats.directConnections} direct`}
         />
-        <Stat label="Errors" value={String(stats.gatewayErrors)} color={stats.gatewayErrors > 0 ? 'error' : undefined} />
-        <Stat label="Data transfer" value={`${formatFileSize(stats.bytesUp)} up · ${formatFileSize(stats.bytesDown)} down`} />
+        <Stat
+          label="Errors"
+          value={String(stats.gatewayErrors)}
+          color={stats.gatewayErrors > 0 ? 'error' : undefined}
+        />
+        <Stat
+          label="Data transfer"
+          value={`${formatFileSize(stats.bytesUp)} up · ${formatFileSize(stats.bytesDown)} down`}
+        />
         <Stat label="Last request" value={formatAge(stats.lastRequestAt, now)} />
-      </Box>
 
-      <Box flexDirection="column" marginTop={1}>
-        <Text bold>Rate limits & rotation</Text>
+        <Spacer />
+
         <Stat
           label="Free limit hits"
           value={String(stats.freeLimitHits)}
@@ -199,43 +212,41 @@ function OpenHopStatsView(): React.ReactNode {
           color={stats.rotationsFailed > 0 ? 'warning' : undefined}
         />
         {stats.rotationsSucceeded + stats.rotationsFailed > 0 ? (
-          <Box flexDirection="row" gap={1}>
-            <Text dimColor>Rotation success</Text>
-            <ProgressBar ratio={successRate} width={Math.max(10, contentWidth - 34)} fillColor="success" emptyColor="rate_limit_empty" />
-            <Text>{Math.round(successRate * 100)}%</Text>
-          </Box>
+          <Stat
+            label="Rotation success"
+            value={`${Math.round(successRate * 100)}%`}
+            color={successRate >= 1 ? 'success' : 'warning'}
+          />
         ) : null}
         {stats.freeLimitHits > 0 ? (
-          <Box flexDirection="row" gap={1}>
-            <Text dimColor>Limit pressure</Text>
-            <ProgressBar ratio={Math.min(1, limitPressure)} width={Math.max(10, contentWidth - 36)} fillColor="warning" emptyColor="rate_limit_empty" />
-            <Text>{Math.round(limitPressure * 100)}%</Text>
-          </Box>
+          <Stat
+            label="Limit pressure"
+            value={`${Math.round(limitPressure * 100)}%`}
+            color="warning"
+          />
         ) : null}
         <Stat label="Last rotation" value={formatAge(stats.lastRotationAt, now)} />
         {stats.lastRotationError ? (
-          <Box flexDirection="column">
-            <Text color="error" wrap="truncate-end">
-              Last error: {stats.lastRotationError}
-            </Text>
-          </Box>
+          <Stat label="Last error" value={stats.lastRotationError} color="error" />
         ) : null}
-      </Box>
 
-      <Box flexDirection="column" marginTop={1}>
-        <Text bold>Recent activity</Text>
+        <Spacer />
+
         {events.length === 0 ? (
-          <Text dimColor>No events yet. Signed-in requests will appear here.</Text>
+          <Stat label="Recent activity" value="no events yet" />
         ) : (
           events.map((event, index) => (
-            <Box key={`${event.at}-${index}`} flexDirection="row" gap={1}>
+            <Box key={`${event.at}-${index}`} flexDirection="row">
+              <Text dimColor>
+                {(index === 0 ? 'Recent activity:' : '').padEnd(LABEL_WIDTH)}
+              </Text>
               <Text dimColor>{formatTime(event.at)}</Text>
               <KindDot kind={event.kind} />
-              <Text wrap="truncate-end">{event.message}</Text>
+              <Text wrap="truncate-end"> {event.message}</Text>
             </Box>
           ))
         )}
-      </Box>
+      </ScrollBox>
     </Box>
   )
 }
@@ -269,7 +280,9 @@ function OpenHopStatsCommand({ onDone }: Props): React.ReactNode {
         </Box>
       ) : (
         <Box paddingLeft={2} marginTop={1}>
-          <Text dimColor>Esc to cancel · r to refresh</Text>
+          <Text dimColor>
+            {UP_ARROW}/{DOWN_ARROW} to scroll · r to refresh · Esc to cancel
+          </Text>
         </Box>
       )}
     </Pane>

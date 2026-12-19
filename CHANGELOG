@@ -15,6 +15,7 @@ version 0.4.8 2026-12-19
 - Fenced markdown code blocks now render inside a full-width, theme-aware background box (`codeBlockBackground`) so they are visually distinct from plain text, with or without syntax highlighting
 - Added `/zen-mode` (and a `Zen mode` toggle in `/config`, default ON) where tool calls are grouped into summaries (`Ran N bash commands`, `Searched the web N times`, etc.); turning it OFF shows tool calls normally (non-verbose), and `verbose` remains a separate setting — subagent tool calls are never grouped
 - Fixed subagent progress showing `0 tokens`: streaming usage is now mutated in place so normalized progress messages and task trackers see the final token counts
+- Redesigned `/openhop-stats` as a headerless, `/cost`-style aligned label/value overlay that scrolls with arrow keys (plus PgUp/PgDn/Home/End), refreshes with `r`, and closes with `Esc`
 
 version 0.4.7 2026-12-19
 - Added `scripts/check-release-assets.mjs` and run it in the release workflow before publishing to enforce the asset contract (required `.gz` assets, install/update scripts, complete matching `SHA256SUMS`, no legacy raw assets)
