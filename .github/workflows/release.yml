@@ -189,8 +189,22 @@ jobs:
           ls -lh artifacts
           cat artifacts/SHA256SUMS
 
+      # Older clients (<= 0.4.0) only know the legacy uncompressed asset names,
+      # so every release also ships gunzipped copies for backward-compatible updates.
+      - name: Stage legacy raw assets
+        run: |
+          set -euo pipefail
+          mkdir -p legacy
+          for asset in vapecode-linux-x64 vapecode-linux-arm64 vapecode-darwin-arm64 vapecode-darwin-x64 vapecode-windows-x64.exe; do
+            gzip -dc "artifacts/${asset}.gz" > "legacy/${asset}"
+          done
+          cp dist/vapecode.mjs legacy/vapecode.mjs
+          ls -lh legacy
+
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          files: artifacts/*
+          files: |
+            artifacts/*
+            legacy/*
           generate_release_notes: true
