@@ -62,6 +62,8 @@ export type Theme = {
    *  which fragmented badly over syntax highlighting. */
   selectionBg: string
   bashMessageBackgroundColor: string
+  /** Background for fenced markdown code blocks; distinct from terminal bg and userMessageBackground. */
+  codeBlockBackground: string
 
   memoryBackgroundColor: string
   rate_limit_fill: string
@@ -165,6 +167,7 @@ const lightTheme: Theme = {
   messageActionsBackground: 'rgb(232, 236, 244)', // cool gray — darker than userMsg 240 (visible on white), slight blue toward `suggestion`
   selectionBg: 'rgb(180, 213, 255)', // classic light-mode selection blue (macOS/VS Code-ish); dark fgs stay readable
   bashMessageBackgroundColor: 'rgb(250, 245, 250)',
+  codeBlockBackground: 'rgb(235, 237, 241)',
 
   memoryBackgroundColor: 'rgb(230, 245, 250)',
   rate_limit_fill: 'rgb(87,105,247)', // Medium blue
@@ -247,6 +250,7 @@ const lightAnsiTheme: Theme = {
   messageActionsBackground: 'ansi:white',
   selectionBg: 'ansi:cyan', // lighter named bg for light-ansi; dark fgs stay readable
   bashMessageBackgroundColor: 'ansi:whiteBright',
+  codeBlockBackground: 'ansi:white',
 
   memoryBackgroundColor: 'ansi:white',
   rate_limit_fill: 'ansi:yellow',
@@ -328,6 +332,7 @@ const darkAnsiTheme: Theme = {
   messageActionsBackground: 'ansi:blackBright',
   selectionBg: 'ansi:blue', // darker named bg for dark-ansi; bright fgs stay readable
   bashMessageBackgroundColor: 'ansi:black',
+  codeBlockBackground: 'ansi:blackBright',
 
   memoryBackgroundColor: 'ansi:blackBright',
   rate_limit_fill: 'ansi:yellow',
@@ -409,6 +414,7 @@ const lightDaltonizedTheme: Theme = {
   messageActionsBackground: 'rgb(210, 216, 226)', // cool gray — darker than userMsg 220, slight blue
   selectionBg: 'rgb(180, 213, 255)', // light selection blue; daltonized fgs are yellows/blues, both readable on light blue
   bashMessageBackgroundColor: 'rgb(250, 245, 250)',
+  codeBlockBackground: 'rgb(235, 237, 241)',
 
   memoryBackgroundColor: 'rgb(230, 245, 250)',
   rate_limit_fill: 'rgb(51,102,255)', // Bright blue
@@ -490,6 +496,7 @@ const darkTheme: Theme = {
   messageActionsBackground: 'rgb(44, 50, 62)', // cool gray, slight blue
   selectionBg: 'rgb(38, 79, 120)', // classic dark-mode selection blue (VS Code dark default); light fgs stay readable
   bashMessageBackgroundColor: 'rgb(65, 60, 65)',
+  codeBlockBackground: 'rgb(40, 42, 48)',
 
   memoryBackgroundColor: 'rgb(55, 65, 70)',
   rate_limit_fill: 'rgb(177,185,249)', // Light blue-purple
@@ -571,6 +578,7 @@ const darkDaltonizedTheme: Theme = {
   messageActionsBackground: 'rgb(44, 50, 62)', // cool gray, slight blue
   selectionBg: 'rgb(38, 79, 120)', // classic dark-mode selection blue (VS Code dark default); light fgs stay readable
   bashMessageBackgroundColor: 'rgb(65, 60, 65)',
+  codeBlockBackground: 'rgb(40, 42, 48)',
 
   memoryBackgroundColor: 'rgb(55, 65, 70)',
   rate_limit_fill: 'rgb(153,204,255)', // Light blue
