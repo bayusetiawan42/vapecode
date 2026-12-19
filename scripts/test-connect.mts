@@ -575,7 +575,7 @@ try {
   const dbPath = join(dataDir, 'opencode.db')
   mkdirSync(dataDir, { recursive: true })
   {
-    const { DatabaseSync } = await import('node:sqlite')
+    const { DatabaseSync } = await import('../src/utils/sqlite.ts')
     const db = new DatabaseSync(dbPath)
     db.exec(
       'CREATE TABLE IF NOT EXISTS credential (id TEXT PRIMARY KEY, integration_id TEXT, value TEXT, active INTEGER, time_created INTEGER, time_updated INTEGER)',

@@ -66,16 +66,18 @@ export async function setup(
 ): Promise<void> {
   logForDiagnosticsNoPII('info', 'setup_started')
 
-  // Check for Node.js version < 18
-  const nodeVersion = process.version.match(/^v(\d+)\./)?.[1]
-  if (!nodeVersion || parseInt(nodeVersion) < 18) {
-    // biome-ignore lint/suspicious/noConsole:: intentional console output
-    console.error(
-      chalk.bold.red(
-        'Error: Claude Code requires Node.js version 18 or higher.',
-      ),
-    )
-    process.exit(1)
+  // Check for Node.js version < 18 (skipped under Bun, which emulates Node 22+)
+  if (process.versions.bun === undefined) {
+    const nodeVersion = process.version.match(/^v(\d+)\./)?.[1]
+    if (!nodeVersion || parseInt(nodeVersion) < 18) {
+      // biome-ignore lint/suspicious/noConsole:: intentional console output
+      console.error(
+        chalk.bold.red(
+          'Error: Claude Code requires Node.js version 18 or higher.',
+        ),
+      )
+      process.exit(1)
+    }
   }
 
   // Set custom session ID if provided

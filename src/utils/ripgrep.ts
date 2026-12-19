@@ -1,11 +1,12 @@
 import type { ChildProcess, ExecFileException } from 'child_process'
 import { execFile, spawn } from 'child_process'
+import { existsSync } from 'fs'
 import memoize from 'lodash-es/memoize.js'
 import { homedir } from 'os'
 import * as path from 'path'
 import { logEvent } from 'src/services/analytics/index.js'
 import { fileURLToPath } from 'url'
-import { isInBundledMode } from './bundledMode.js'
+import { isInBundledMode, isRunningWithBun } from './bundledMode.js'
 import { logForDebugging } from './debug.js'
 import { isEnvDefinedFalsy } from './envUtils.js'
 import { execFileNoThrow } from './execFileNoThrow.js'
@@ -32,21 +33,20 @@ const getRipgrepConfig = memoize((): RipgrepConfig => {
   const userWantsSystemRipgrep = isEnvDefinedFalsy(
     process.env.USE_BUILTIN_RIPGREP,
   )
+  const hasSystemRipgrep = (): boolean => findExecutable('rg', []).cmd !== 'rg'
 
   // Try system ripgrep if user wants it
-  if (userWantsSystemRipgrep) {
-    const { cmd: systemPath } = findExecutable('rg', [])
-    if (systemPath !== 'rg') {
-      // SECURITY: Use command name 'rg' instead of systemPath to prevent PATH hijacking
-      // If we used systemPath, a malicious ./rg.exe in current directory could be executed
-      // Using just 'rg' lets the OS resolve it safely with NoDefaultCurrentDirectoryInExePath protection
-      return { mode: 'system', command: 'rg', args: [] }
-    }
+  if (userWantsSystemRipgrep && hasSystemRipgrep()) {
+    // SECURITY: Use command name 'rg' instead of systemPath to prevent PATH hijacking
+    // If we used systemPath, a malicious ./rg.exe in current directory could be executed
+    // Using just 'rg' lets the OS resolve it safely with NoDefaultCurrentDirectoryInExePath protection
+    return { mode: 'system', command: 'rg', args: [] }
   }
 
-  // In bundled (native) mode, ripgrep is statically compiled into bun-internal
-  // and dispatches based on argv[0]. We spawn ourselves with argv0='rg'.
-  if (isInBundledMode()) {
+  // The original Bun runtime embeds ripgrep and dispatches on argv[0], so we
+  // spawn ourselves with argv0='rg'. Bun 1.5 does not implement that dispatch
+  // (and embeds no ripgrep), so never select embedded mode under Bun.
+  if (!isRunningWithBun() && isInBundledMode()) {
     return {
       mode: 'embedded',
       command: process.execPath,
@@ -60,6 +60,15 @@ const getRipgrepConfig = memoize((): RipgrepConfig => {
     process.platform === 'win32'
       ? path.resolve(rgRoot, `${process.arch}-win32`, 'rg.exe')
       : path.resolve(rgRoot, `${process.arch}-${process.platform}`, 'rg')
+
+  // Use the vendored binary when it is actually packaged; otherwise fall back
+  // to a system ripgrep so search keeps working in Bun builds.
+  if (existsSync(command)) {
+    return { mode: 'builtin', command, args: [] }
+  }
+  if (hasSystemRipgrep()) {
+    return { mode: 'system', command: 'rg', args: [] }
+  }
 
   return { mode: 'builtin', command, args: [] }
 })

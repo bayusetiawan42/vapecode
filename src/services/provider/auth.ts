@@ -34,6 +34,7 @@ import {
   OPENCODE_CONSOLE_SERVER,
   OPENCODE_USER_AGENT,
 } from './constants.js'
+import { DatabaseSync } from '../../utils/sqlite.js'
 import { OpenCodeAuthError } from './errors.js'
 
 export { OpenCodeAuthError } from './errors.js'
@@ -45,9 +46,6 @@ const pendingDbCredentials = new Map<string, StoredCredentialValue>()
 const pendingLegacyCredentials = new Map<string, StoredCredentialValue>()
 
 async function openCredentialDb(): Promise<any> {
-  const sqlite = await import('node:sqlite')
-  const DatabaseSync = (sqlite as any).DatabaseSync
-  if (!DatabaseSync) throw new Error('node:sqlite DatabaseSync is unavailable')
   const dbPath = join(getOpenCodeDataDir(), 'opencode.db')
   const db = new DatabaseSync(dbPath)
   try {

@@ -115,7 +115,8 @@ function shouldLogDebugMessage(message: string): boolean {
   if (
     typeof process === 'undefined' ||
     typeof process.versions === 'undefined' ||
-    typeof process.versions.node === 'undefined'
+    (typeof process.versions.node === 'undefined' &&
+      typeof process.versions.bun === 'undefined')
   ) {
     return false
   }

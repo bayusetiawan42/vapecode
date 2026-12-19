@@ -4,7 +4,7 @@
 // `vapecode update` work identically without shell scripts.
 import { execFile } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { createReadStream, createWriteStream } from 'node:fs';
+import { createReadStream, createWriteStream, existsSync } from 'node:fs';
 import {
   appendFile,
   chmod,
@@ -22,6 +22,7 @@ import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 import { createGunzip } from 'node:zlib';
+import { whichSync } from '../../utils/which.js';
 import type { VapecodeProgress } from './progress.js';
 import { ensureWarp, isWarpSetupSkipped } from './warpSetup.js';
 
@@ -90,11 +91,6 @@ function getPlatformTarget(): { os: string; arch: string } | undefined {
   return { os, arch };
 }
 
-function isNodeVersionSupported(): boolean {
-  const [major, minor] = process.versions.node.split('.').map(Number);
-  return major > 22 || (major === 22 && minor >= 5);
-}
-
 function parseVersion(value: string | undefined): number[] | undefined {
   const match = value?.match(/(\d+)\.(\d+)\.(\d+)/);
   return match ? [Number(match[1]), Number(match[2]), Number(match[3])] : undefined;
@@ -110,6 +106,20 @@ function isNewerVersion(candidate: string | undefined, baseline: string | undefi
     if (a[i] !== b[i]) return a[i] > b[i];
   }
   return false;
+}
+
+// Locate a Bun executable: VAPECODE_BUN_BIN when set, else `bun` on PATH.
+function resolveBunPath(): string | undefined {
+  const override = process.env.VAPECODE_BUN_BIN;
+  if (override && existsSync(override)) return override;
+  return whichSync('bun') ?? undefined;
+}
+
+function isBunVersionSupported(version: string | undefined): boolean {
+  const parsed = parseVersion(version);
+  if (!parsed) return false;
+  const [major, minor] = parsed;
+  return major > 1 || (major === 1 && minor >= 5);
 }
 
 async function pathExists(p: string): Promise<boolean> {
@@ -258,11 +268,40 @@ async function replaceFile(src: string, dest: string): Promise<void> {
   await rm(old, { force: true }).catch(() => {});
 }
 
+// .cmd/.bat files can't be spawned directly on Windows (EINVAL without a
+// shell), so run them through cmd.exe with correctly quoted arguments.
+function cmdLineArg(arg: string): string {
+  const trimmed = arg.trim();
+  if (trimmed.length > 0 && !/[\s"&|<>^()%!]/.test(trimmed)) return trimmed;
+  return `"${arg.replace(/"/g, '""')}"`;
+}
+
 async function runVersion(command: string, args: string[]): Promise<string | undefined> {
   try {
-    const { stdout } = await execFileAsync(command, args, {
-      timeout: 15_000,
-      windowsHide: true,
+    const isBatch =
+      process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(command);
+    const stdout = await new Promise<string>((resolve, reject) => {
+      const done = (error: Error | null, out: string) => {
+        if (error) reject(error);
+        else resolve(out);
+      };
+      if (isBatch) {
+        const comspec = process.env.ComSpec || 'cmd.exe';
+        const line = `${cmdLineArg(command)} ${args.map(cmdLineArg).join(' ')}`.trim();
+        execFile(
+          comspec,
+          ['/d', '/s', '/c', line],
+          { timeout: 15_000, windowsHide: true, windowsVerbatimArguments: true },
+          (error, out) => done(error as Error | null, String(out ?? '')),
+        );
+      } else {
+        execFile(
+          command,
+          args,
+          { timeout: 15_000, windowsHide: true },
+          (error, out) => done(error as Error | null, String(out ?? '')),
+        );
+      }
     });
     const version = stdout.trim().split(/\r?\n/)[0]?.trim();
     return version || 'unknown';
@@ -271,15 +310,24 @@ async function runVersion(command: string, args: string[]): Promise<string | und
   }
 }
 
+function launcherTargets(
+  targetPath: string,
+  useBun: boolean,
+  isWindows: boolean,
+): { cmdTarget: string; shTarget: string } {
+  const target = useBun ? `bun "${targetPath}"` : `"${targetPath}"`;
+  // POSIX shell launchers can't use Windows backslash paths; use C:/... form.
+  const shTarget = isWindows ? target.replace(/\\/g, '/') : target;
+  return { cmdTarget: target, shTarget };
+}
+
 async function writeLaunchers(
   binDir: string,
   targetPath: string,
-  useNode: boolean,
+  useBun: boolean,
   isWindows: boolean,
 ): Promise<string> {
-  const target = useNode ? `node "${targetPath}"` : `"${targetPath}"`;
-  // POSIX shell launchers can't use Windows backslash paths; use C:/... form.
-  const shTarget = isWindows ? target.replace(/\\/g, '/') : target;
+  const { cmdTarget, shTarget } = launcherTargets(targetPath, useBun, isWindows);
   const shLine = `#!/bin/sh\nexec ${shTarget} "$@"\n`;
   if (!isWindows) {
     const launcher = join(binDir, 'vapecode');
@@ -288,7 +336,7 @@ async function writeLaunchers(
     return launcher;
   }
   const launcher = join(binDir, 'vapecode.cmd');
-  const cmd = `@echo off\r\n${target} %*\r\n`;
+  const cmd = `@echo off\r\n${cmdTarget} %*\r\n`;
   await writeFile(launcher, cmd, 'utf8');
   const shLauncher = join(binDir, 'vapecode');
   await writeFile(shLauncher, shLine, 'utf8');
@@ -303,7 +351,7 @@ async function writeLaunchers(
 async function refreshLegacyLaunchers(
   binDir: string,
   targetPath: string,
-  useNode: boolean,
+  useBun: boolean,
   isWindows: boolean,
 ): Promise<void> {
   if (!isWindows) return;
@@ -314,13 +362,12 @@ async function refreshLegacyLaunchers(
     legacyDirs.push(join(process.env.LOCALAPPDATA, 'vapecode', 'bin'));
   }
   const normalize = (p: string) => p.toLowerCase().replace(/\\/g, '/').replace(/\/+$/, '');
-  const target = useNode ? `node "${targetPath}"` : `"${targetPath}"`;
-  const shTarget = target.replace(/\\/g, '/');
+  const { cmdTarget, shTarget } = launcherTargets(targetPath, useBun, isWindows);
   for (const dir of legacyDirs) {
     if (normalize(dir) === normalize(binDir)) continue;
     const cmdLauncher = join(dir, 'vapecode.cmd');
     if (await pathExists(cmdLauncher)) {
-      await writeFile(cmdLauncher, `@echo off\r\n${target} %*\r\n`, 'utf8').catch(() => {});
+      await writeFile(cmdLauncher, `@echo off\r\n${cmdTarget} %*\r\n`, 'utf8').catch(() => {});
     }
     const shLauncher = join(dir, 'vapecode');
     if (await pathExists(shLauncher)) {
@@ -532,13 +579,25 @@ export async function installVapecode(
         };
       }
       await rm(staged, { force: true }).catch(() => {});
-      log('Native binary unavailable or failed to run; falling back to Node.js bundle.');
+      log('Native binary unavailable or failed to run; falling back to Bun 1.5+ bundle.');
     }
   }
 
-  // 2) Portable Node bundle fallback
-  if (!isNodeVersionSupported()) {
-    const message = `No native build available for ${target ? `${target.os}-${target.arch}` : `${process.platform}-${process.arch}`}, and Node.js 22.5+ is required (found ${process.version}).`;
+  // 2) Portable Bun 1.5+ bundle fallback
+  const bunPath = resolveBunPath();
+  if (!bunPath) {
+    const message = `No native build available for ${target ? `${target.os}-${target.arch}` : `${process.platform}-${process.arch}`}, and Bun 1.5+ is not installed. Install Bun from https://bun.sh and rerun.`;
+    log(message);
+    return {
+      ok: false,
+      installDir,
+      launcher: join(binDir, isWindows ? 'vapecode.cmd' : 'vapecode'),
+      messages: [message],
+    };
+  }
+  const bunVersion = await runVersion(bunPath, ['--version']);
+  if (!isBunVersionSupported(bunVersion)) {
+    const message = `Bun 1.5+ is required (found ${bunVersion || 'unknown'}). Upgrade from https://bun.sh and rerun.`;
     log(message);
     return {
       ok: false,
@@ -587,7 +646,7 @@ export async function installVapecode(
     };
   }
 
-  const version = await runVersion(process.execPath, [stagedBundle, '--version']);
+  const version = await runVersion(bunPath, [stagedBundle, '--version']);
   if (!version) {
     const message = 'Downloaded bundle failed to run. Check your network and try again.';
     log(message);
@@ -609,6 +668,7 @@ export async function installVapecode(
   ) {
     await rm(stagedBundle, { force: true }).catch(() => {});
     progress(100);
+    const launcher = await writeLaunchers(binDir, bundleDest, true, isWindows);
     await refreshLegacyLaunchers(binDir, bundleDest, true, isWindows);
     await ensurePath(binDir, messages);
     await setupWarp(log, messages);
@@ -617,7 +677,7 @@ export async function installVapecode(
       version: options.currentVersion,
       method: 'bundle',
       installDir,
-      launcher: join(binDir, isWindows ? 'vapecode.cmd' : 'vapecode'),
+      launcher,
       messages,
     };
   }

@@ -34,18 +34,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-node@v4
+      - uses: oven-sh/setup-bun@v2
         with:
-          node-version: 26
+          bun-version: 1.5.0
 
       - name: Install dependencies
-        run: npm ci --legacy-peer-deps
+        run: bun install --frozen-lockfile
 
       - name: Build standalone bundle
-        run: npm run build:standalone
+        run: bun run build:standalone
 
       - name: Build native executable
-        run: npm run build:sea
+        run: bun run build:native
 
       - name: Stage artifact (Linux/macOS)
         if: runner.os != 'Windows'
@@ -138,7 +138,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          node scripts/compress-release.mjs gzip "${{ matrix.asset }}"
+          bun scripts/compress-release.mjs gzip "${{ matrix.asset }}"
           rm -f "${{ matrix.asset }}"
 
       - uses: actions/upload-artifact@v4
@@ -153,9 +153,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-node@v4
+      - uses: oven-sh/setup-bun@v2
         with:
-          node-version: 26
+          bun-version: 1.5.0
 
       - uses: actions/download-artifact@v4
         with:
@@ -163,13 +163,13 @@ jobs:
           merge-multiple: true
 
       - name: Install dependencies for bundle
-        run: npm ci --legacy-peer-deps
+        run: bun install --frozen-lockfile
 
-      - name: Build portable Node bundle
+      - name: Build portable Bun bundle
         run: |
           set -euo pipefail
-          npm run build:standalone
-          node scripts/compress-release.mjs gzip dist/vapecode.mjs
+          bun run build:standalone
+          bun scripts/compress-release.mjs gzip dist/vapecode.mjs
           cp dist/vapecode.mjs.gz artifacts/vapecode.mjs.gz
           cp install.sh artifacts/install.sh
           cp install.ps1 artifacts/install.ps1
@@ -199,33 +199,15 @@ jobs:
                 artifacts/vapecode-darwin-x64 \
                 artifacts/vapecode-windows-x64.exe \
                 artifacts/vapecode.mjs
-          node scripts/compress-release.mjs sums artifacts
-          node scripts/check-release-assets.mjs artifacts
+          bun scripts/compress-release.mjs sums artifacts
+          bun scripts/check-release-assets.mjs artifacts
           ls -lh artifacts
           cat artifacts/SHA256SUMS
 
       - name: Extract release notes from CHANGELOG
         run: |
           set -euo pipefail
-          VERSION="${GITHUB_REF_NAME#v}" node --input-type=module <<'EOF'
-          import { readFileSync, writeFileSync } from "node:fs";
-          const version = process.env.VERSION;
-          const lines = readFileSync("CHANGELOG", "utf8").split(/\r?\n/);
-          const notes = [];
-          let inSection = false;
-          for (const line of lines) {
-            const trimmed = line.trim();
-            const match = trimmed.match(/^version\s+v?(\S+)/i);
-            if (match) {
-              inSection = match[1] === version;
-              continue;
-            }
-            if (inSection && trimmed.startsWith("- ")) notes.push(trimmed);
-          }
-          const body = notes.length ? `## Changelog\n\n${notes.join("\n")}\n` : "";
-          writeFileSync("release-notes.md", body);
-          console.log(body || `(no CHANGELOG entries found for ${version})`);
-          EOF
+          VERSION="${GITHUB_REF_NAME#v}" bun scripts/extract-release-notes.mjs
 
       - name: Publish release
         uses: softprops/action-gh-release@v2

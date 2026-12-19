@@ -362,6 +362,30 @@ function Write-NoBom($Path, $Content) {
   [IO.File]::WriteAllText($Path, $Content, (New-Object Text.UTF8Encoding $false))
 }
 
+# Locate Bun: VAPECODE_BUN_BIN when set, else `bun` on PATH.
+function Find-Bun {
+  if ($env:VAPECODE_BUN_BIN -and (Test-Path -LiteralPath $env:VAPECODE_BUN_BIN)) {
+    return $env:VAPECODE_BUN_BIN
+  }
+  $cmd = Get-Command bun -ErrorAction SilentlyContinue
+  if ($cmd) { return $cmd.Source }
+  return $null
+}
+
+function Get-BunVersion($BunPath) {
+  try {
+    $out = (& $BunPath --version 2>$null | Select-Object -First 1)
+    if ($out) { return "$out".Trim() }
+  } catch { }
+  return $null
+}
+
+function Test-BunVersionAtLeast($BunPath, $Min = "1.5.0") {
+  $found = Get-BunVersion $BunPath
+  if (-not $found) { return $false }
+  return (Test-VersionAtLeast $found $Min)
+}
+
 # 32-bit PowerShell on 64-bit Windows reports x86 in PROCESSOR_ARCHITECTURE;
 # PROCESSOR_ARCHITEW6432 carries the real architecture.
 $RawArch = if ($env:PROCESSOR_ARCHITEW6432) { $env:PROCESSOR_ARCHITEW6432 } else { $env:PROCESSOR_ARCHITECTURE }
@@ -385,20 +409,22 @@ Remove-Item (Join-Path $InstallDir "vapecode-new.mjs") -Force -ErrorAction Silen
 $NativeDest = Join-Path $InstallDir "vapecode.exe"
 $Bundle = Join-Path $InstallDir "vapecode.mjs"
 $ExistingTarget = $null
-$ExistingUseNode = $false
+$ExistingUseBun = $false
 if (Test-Path $NativeDest) {
   $ExistingTarget = $NativeDest
-  $ExistingUseNode = $false
+  $ExistingUseBun = $false
 } elseif (Test-Path $Bundle) {
   $ExistingTarget = $Bundle
-  $ExistingUseNode = $true
+  $ExistingUseBun = $true
 }
 
 function Get-ExistingVersion {
   if (-not $ExistingTarget) { return $null }
   try {
-    if ($ExistingUseNode) {
-      $lines = @(& node $ExistingTarget --version 2>$null)
+    if ($ExistingUseBun) {
+      $existingBun = Find-Bun
+      if (-not $existingBun) { return $null }
+      $lines = @(& $existingBun $ExistingTarget --version 2>$null)
     } else {
       $lines = @(& $ExistingTarget --version 2>$null)
     }
@@ -418,7 +444,8 @@ if ($CurVersion -and $ExistingTarget -and $LatestVersion -and (Test-VersionAtLea
 
 $NativeInstalled = $false
 $TargetPath = $null
-$UseNode = $false
+$UseBun = $false
+$BunPath = $null
 $Version = $null
 
 if (-not $IsCurrent -and $Arch) {
@@ -441,7 +468,7 @@ if (-not $IsCurrent -and $Arch) {
       Remove-Item $NativeStage -Force -ErrorAction SilentlyContinue
       Write-Host "Vapecode $CurVersion is already up to date."
       $TargetPath = $ExistingTarget
-      $UseNode = $ExistingUseNode
+      $UseBun = $ExistingUseBun
       $Version = $CurVersion
     } else {
       try {
@@ -485,25 +512,24 @@ if (-not $IsCurrent -and $Arch) {
         }
       }
       $TargetPath = $NativeDest
-      $UseNode = $false
+      $UseBun = $false
       $Version = $NewVersion
       $NativeInstalled = $true
     }
   } catch {
     Remove-Item $NativeStage -Force -ErrorAction SilentlyContinue
-    Write-Host "Native binary unavailable or failed to run; falling back to Node.js bundle."
+    Write-Host "Native binary unavailable or failed to run; falling back to Bun 1.5+ bundle."
   }
 }
 
 if (-not $IsCurrent -and -not $TargetPath) {
-  if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
-    Fail "No native build available for this architecture, and Node.js 22.5+ is not installed. Install Node from https://nodejs.org and rerun."
+  $BunPath = Find-Bun
+  if (-not $BunPath) {
+    Fail "No native build available for this architecture, and Bun 1.5+ is not installed. Install Bun from https://bun.sh and rerun."
   }
-  $NodeExpr = 'const v=process.versions.node.split(String.fromCharCode(46)); process.exit(Number(v[0])>22||(Number(v[0])===22&&Number(v[1])>=5)?0:1)'
-  & node -e $NodeExpr 2>$null
-  $NodeOk = ($LASTEXITCODE -eq 0)
-  if (-not $NodeOk) {
-    Fail "Node.js 22.5+ is required (found $(& node -v)). Upgrade and rerun."
+  if (-not (Test-BunVersionAtLeast $BunPath "1.5.0")) {
+    $BunFound = Get-BunVersion $BunPath
+    Fail "Bun 1.5+ is required (found $(if ($BunFound) { $BunFound } else { 'unknown' })). Upgrade from https://bun.sh and rerun."
   }
 
   $BundleStage = Join-Path $InstallDir "vapecode-new.mjs"
@@ -520,7 +546,7 @@ if (-not $IsCurrent -and -not $TargetPath) {
     Fail "Failed to download vapecode.mjs. Check your network and try again."
   }
 
-  $BundleLines = @(& node $BundleStage --version 2>$null)
+  $BundleLines = @(& $BunPath $BundleStage --version 2>$null)
   $BundleExit = $LASTEXITCODE
   $NewVersion = if ($BundleLines.Count -gt 0) { $BundleLines[0] } else { $null }
   if ($BundleExit -ne 0 -or -not $NewVersion) {
@@ -533,12 +559,12 @@ if (-not $IsCurrent -and -not $TargetPath) {
     Remove-Item $BundleStage -Force -ErrorAction SilentlyContinue
     Write-Host "Vapecode $CurVersion is already up to date."
     $TargetPath = $Bundle
-    $UseNode = $true
+    $UseBun = $true
     $Version = $CurVersion
   } else {
     Move-Item -Force $BundleStage $Bundle
     $TargetPath = $Bundle
-    $UseNode = $true
+    $UseBun = $true
     $Version = $NewVersion
   }
 }
@@ -546,15 +572,17 @@ if (-not $IsCurrent -and -not $TargetPath) {
 if (-not $TargetPath) { Fail "Failed to install Vapecode." }
 
 # .cmd launcher (cmd.exe) and POSIX launcher (Git Bash/MSYS need forward slashes).
-$CmdTarget = if ($UseNode) { "node `"$TargetPath`"" } else { "`"$TargetPath`"" }
+$CmdTarget = if ($UseBun) { "bun `"$TargetPath`"" } else { "`"$TargetPath`"" }
 $Launcher = Join-Path $BinDir "vapecode.cmd"
 Write-NoBom $Launcher "@echo off`r`n$CmdTarget %*`r`n"
-$ShTarget = if ($UseNode) { 'node "' + ($TargetPath -replace '\\', '/') + '"' } else { '"' + ($TargetPath -replace '\\', '/') + '"' }
+$ShTarget = if ($UseBun) { 'bun "' + ($TargetPath -replace '\\', '/') + '"' } else { '"' + ($TargetPath -replace '\\', '/') + '"' }
 $ShLauncher = Join-Path $BinDir "vapecode"
 Write-NoBom $ShLauncher "#!/bin/sh`nexec $ShTarget `"`$@`"`n"
 
 # Repoint stale launchers left in legacy Windows bin dirs so PATH order can't
 # resolve to an old install (~/.local/bin used by older TS updater builds).
+# Old node-based launchers are rewritten to the current bun/native launcher;
+# already-migrated bun launchers are refreshed idempotently.
 if (-not $env:VAPECODE_BIN_DIR -and -not $env:VAPECODE_INSTALL_DIR) {
   $LegacyDir = Join-Path $env:USERPROFILE ".local\bin"
   if ($LegacyDir -and (Test-Path $LegacyDir) -and ($LegacyDir.TrimEnd('\') -ne $BinDir.TrimEnd('\'))) {

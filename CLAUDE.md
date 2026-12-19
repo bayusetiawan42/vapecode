@@ -4,36 +4,37 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Overview
 
-Vapecode is a standalone CLI coding agent: a partially reconstructed Claude Code codebase (from leaked source maps — many modules are stubs, some files carry inline base64 sourcemaps and are huge single-line blobs) re-plugged onto an OpenCode model backend. Interactive startup requires an OpenCode `/connect` sign-in (device OAuth, prompted at first launch — never during installation) to use unlimited free models via the embedded OpenHop gateway; no Anthropic account is required. Product name/version `0.4.9-opencode` lives in `MACRO` (`scripts/text-hooks.mjs` for dev, `scripts/build-standalone.mjs` banner for bundles) and is printed with a ` (Vapecode)` suffix by `--version`.
+Vapecode is a standalone CLI coding agent: a partially reconstructed Claude Code codebase (from leaked source maps — many modules are stubs, some files carry inline base64 sourcemaps and are huge single-line blobs) re-plugged onto an OpenCode model backend. Interactive startup requires an OpenCode `/connect` sign-in (device OAuth, prompted at first launch — never during installation) to use unlimited free models via the embedded OpenHop gateway; no Anthropic account is required. Product name/version `0.5.0-opencode` lives in `MACRO` (`src/macro.ts`, single source of truth; `scripts/bun-preload.mjs` for dev, build scripts/bundle import it for bundles) and is printed with a ` (Vapecode)` suffix by `--version`. Runtime/toolchain requirement: Bun 1.5+.
 
 ## Commands
 
 ```sh
-npm run dev                      # run CLI via tsx + text-hooks: node --import tsx --import ./scripts/text-hooks.mjs src/entrypoints/cli.tsx
-npm run typecheck                # tsc --noEmit (currently fails on tsconfig TS5090; not a reliable gate)
-npm run test:bridge              # protocol translation + streaming + tools
-npm run test:catalog             # models/providers dynamic catalog sync, cache
-npm run test:connect             # device OAuth, refresh, revoke
-npm run test:openhop             # gateway routing + SOCKS5
-npm run test:providers           # multi-provider registry, catalog selection, bridge routing
-npm run test:e2e                 # full CLI loop against a local mock upstream (scripts/test-cli-mock.mjs)
-npm run catalog:parity           # compare normalized fixture catalog against references/opencode catalogs
-npm run build:standalone         # dist/vapecode.mjs single-file bundle (Node 22.5+)
-npm run build:sea                # dist/vapecode(.exe) native SEA binary (requires Node 26+)
-npm run build:exe                # standalone + SEA
-npm run scan                     # scripts/scan-imports.mjs src (unresolved import report)
+bun install                      # install deps (bun.lock)
+bun run dev                      # run CLI under Bun (bunfig.toml preloads scripts/bun-preload.mjs)
+bun run typecheck                # tsc --noEmit (currently fails on tsconfig TS5090; not a reliable gate)
+bun run test:bridge              # protocol translation + streaming + tools
+bun run test:catalog             # models/providers dynamic catalog sync, cache
+bun run test:connect             # device OAuth, refresh, revoke
+bun run test:openhop             # gateway routing + SOCKS5
+bun run test:providers           # multi-provider registry, catalog selection, bridge routing
+bun run test:e2e                 # full CLI loop against a local mock upstream (scripts/test-cli-mock.mjs)
+bun run catalog:parity           # compare normalized fixture catalog against references/opencode catalogs
+bun run build:standalone         # dist/vapecode.mjs single-file Bun.build bundle (Bun 1.5+)
+bun run build:native             # dist/vapecode(.exe) native binary via bun build --compile
+bun run build:exe                # standalone + native
+bun run scan                     # bun scripts/scan-imports.mjs src (unresolved import report)
 ```
 
-Each test is a standalone script; run one directly with `node --import tsx scripts/<name>.mts` (or `node scripts/test-cli-mock.mjs` for e2e). Tests use local mock servers, no network/credentials. Test env overrides: `OPENCODE_BASE_URL`, `OPENCODE_API_KEY`, `OPENCODE_MODEL`, `VAPECODE_OPENHOP_DISABLE=1`, `VAPECODE_MODELS_PATH=scripts/fixtures/models-catalog.json`, `VAPECODE_OPENCODE_PLAN=paid|free`, `VAPECODE_OPENCODE_PLAN_TTL_MS`, `VAPECODE_OPENCODE_PLAN_TIMEOUT_MS`, `OPENCODE_CONSOLE_URL`, `VAPECODE_SKIP_AUTH=1`.
+Each test is a standalone script; run one directly with `bun scripts/<name>.mts` (or `bun scripts/test-cli-mock.mjs` for e2e). Tests use local mock servers, no network/credentials. Test env overrides: `OPENCODE_BASE_URL`, `OPENCODE_API_KEY`, `OPENCODE_MODEL`, `VAPECODE_OPENHOP_DISABLE=1`, `VAPECODE_MODELS_PATH=scripts/fixtures/models-catalog.json`, `VAPECODE_OPENCODE_PLAN=paid|free`, `VAPECODE_OPENCODE_PLAN_TTL_MS`, `VAPECODE_OPENCODE_PLAN_TIMEOUT_MS`, `OPENCODE_CONSOLE_URL`, `VAPECODE_SKIP_AUTH=1`.
 
 Other scripts: `scripts/check-missing.mjs`, `scripts/check-packages.mjs` (stub/package auditing), `scripts/gen-stubs.mjs`.
 
 ## Releasing
 
-1. Bump the product version in `scripts/text-hooks.mjs` and `scripts/build-standalone.mjs` (`MACRO.VERSION = "<x.y.z>-opencode"`) and update the version mention in this file. `package.json` stays `0.0.0`.
+1. Bump the product version in `src/macro.ts` (`MACRO.VERSION = "<x.y.z>-opencode"`) and update the version mention in this file. `package.json` stays `0.0.0`.
 2. Add the release entry to the root `CHANGELOG` (plain-text format: `version <x.y.z> <YYYY-MM-DD>` followed by `- ` lines, newest first — the in-app "What's new" screen fetches and parses this file).
 3. Commit the bump and push `main`.
-4. Push the matching tag (`git tag v<x.y.z>` + `git push origin v<x.y.z>`) — `.github/workflows/release.yml` triggers on `v*` tag pushes (or manual `workflow_dispatch`) and publishes gzip-compressed `vapecode-<os>-<arch>[.exe].gz` / `vapecode.mjs.gz` assets plus `SHA256SUMS` to the GitHub release.
+4. Push the matching tag (`git tag v<x.y.z>` + `git push origin v<x.y.z>`) — `.github/workflows/release.yml` triggers on `v*` tag pushes (or manual `workflow_dispatch`) and publishes gzip-compressed `vapecode-<os>-<arch>[.exe].gz` / `vapecode.mjs.gz` assets plus `SHA256SUMS` to the GitHub release. Release notes are extracted automatically from `CHANGELOG` by `scripts/extract-release-notes.mjs` (`VERSION="${GITHUB_REF_NAME#v}" bun scripts/extract-release-notes.mjs` writes `release-notes.md`).
 
 ## Changelog & git management
 
@@ -45,10 +46,10 @@ Other scripts: `scripts/check-missing.mjs`, `scripts/check-packages.mjs` (stub/p
 ## Architecture
 
 **Bootstrap / runtime shims**
-- `src/entrypoints/cli.tsx` — bootstrap entrypoint with zero-import fast paths for `--version` and other special flags, then dynamic-imports `src/main.tsx` (the Commander CLI, a very large reconstructed file).
-- `scripts/text-hooks.mjs` — Node module hooks needed to run the reconstructed source under tsx: defines `globalThis.MACRO`, loads `.md`/`.txt` as default-export string modules, aliases `unicorn-magic` and `@alcalzone/ansi-tokenize`, injects `createRequire` when `require()` is undeclared.
-- `tsconfig.json` `paths` maps native/optional deps (`bun:bundle`, `color-diff-napi`, `@ant/*`, etc.) to `src/vendor-stubs/*` and `src/native-ts/*`. `src/bun-bundle.ts` implements the `feature()` gate (returns false in external builds).
-- `scripts/build-standalone.mjs` bundles via esbuild into one ESM file; patches esbuild's throwing `__require` helper into a tolerant `createRequire` wrapper. `scripts/build-sea.mjs` wraps that bundle with Node 26 `--build-sea`.
+- `src/entrypoints/cli.tsx` — bootstrap entrypoint with zero-import fast paths for `--version` and other special flags, then dynamic-imports `src/main.tsx` (the Commander CLI, a very large reconstructed file). `src/macro.ts` is imported first so compiled bundles work.
+- `bunfig.toml` preloads `scripts/bun-preload.mjs`: imports `src/macro.ts` for `globalThis.MACRO`, registers `Bun.plugin` resolve aliases (`bun:bundle`→`src/bun-bundle.ts`, `unicorn-magic`→`src/vendor-stubs/unicorn-magic.ts`, `color-diff-napi`→`src/native-ts/color-diff/index.ts`, `vscode-jsonrpc/node.js`), and onLoad loads `.md`/`.txt` as default-export string modules.
+- `tsconfig.json` `paths` maps native/optional deps (`bun:bundle`, `color-diff-napi`, `@ant/*`, etc.) to `src/vendor-stubs/*` and `src/native-ts/*`; Bun types available. `src/bun-bundle.ts` implements the `feature()` gate (returns false in external builds).
+- `scripts/build-standalone.mjs` uses `Bun.build` to produce one single-file ESM bundle (`dist/vapecode.mjs`). `scripts/build-native.mjs` compiles the native binary via `bun build --compile` (`dist/vapecode` / `dist/vapecode.exe`); Node SEA / `build-sea.mjs` is gone.
 
 **Provider backend** (`src/services/provider/`)
 Modeled on OpenCode's `packages/ai/src`: declarative per-provider modules, a route layer, and one module per wire protocol.
@@ -75,12 +76,12 @@ Modeled on OpenCode's `packages/ai/src`: declarative per-provider modules, a rou
 - Branding: `src/components/LogoV2/WelcomeV2.tsx` ("Welcome to Vapecode").
 - `/yolo` command (`src/commands/yolo/`) + YOLO entry in the permission-mode Shift+Tab cycle (`getNextPermissionMode.ts`).
 - Built-in local WebSearch fallback (`src/tools/WebSearchTool/`, backed by a hosted search endpoint).
-- Standalone installer/updater: `src/services/release/install.ts` downloads release assets from `https://github.com/bayusetiawan42/vapecode/releases/latest/download` (`vapecode-<os>-<arch>[.exe].gz`, fallback `vapecode.mjs.gz` requiring Node 22.5+) into `~/.vapecode` with launcher in `~/.local/bin`; optional PATH update. Releases publish only gzip-compressed assets (minified bundle via `scripts/build-standalone.mjs`) plus `install.sh`/`install.ps1`/`update.sh`/`update.ps1` and a `SHA256SUMS` manifest; installers/updaters require the `.gz` assets, verify the checksum when present (best-effort if `SHA256SUMS` is missing), and do not fall back to raw asset names (releases no longer ship them; `0.4.0` and older must re-run the one-liner installer). Wired via `vapecode install` → `src/cli/handlers/vapecodeInstall.ts` and `vapecode update|upgrade` → `src/cli/update.ts` (which first fetches `update.sh`/`update.ps1` from the latest release and runs them so updater fixes ship without a new binary, falling back to the built-in `installVapecode` updater when the script is unavailable). Env overrides for testing: `VAPECODE_INSTALL_DIR`, `VAPECODE_BIN_DIR` (setting it disables PATH modification), `VAPECODE_RELEASE_URL`, `VAPECODE_NATIVE_BIN`, `VAPECODE_BUNDLE`, `VAPECODE_MACOS_SIGN_IDENTITY`. `install.sh` / `install.ps1` mirror the same behavior for one-liner installs; `.github/workflows/release.yml` builds the cross-OS release matrix, optionally signs macOS (Developer ID secrets) / Windows (PFX secrets) binaries, compresses with `scripts/compress-release.mjs gzip`, and publishes `SHA256SUMS` via `scripts/compress-release.mjs sums`; `scripts/check-release-assets.mjs artifacts` enforces the release asset contract (required `.gz` assets, four scripts, complete matching `SHA256SUMS`, no legacy raw assets) before publish. `scripts/build-sea.mjs` sets `useSnapshot: false`, `useCodeCache: false`, `execArgvExtension: "none"` and ad-hoc codesigns on macOS.
+- Standalone installer/updater: `src/services/release/install.ts` downloads release assets from `https://github.com/bayusetiawan42/vapecode/releases/latest/download` (`vapecode-<os>-<arch>[.exe].gz`, no runtime; fallback `vapecode.mjs.gz` requiring Bun 1.5+) into `~/.vapecode` with launcher in `~/.local/bin`; optional PATH update. Portable launchers run `bun "<target>"`; env override `VAPECODE_BUN_BIN` locates Bun. Native binaries need no runtime. Releases publish only gzip-compressed assets (minified bundle via `scripts/build-standalone.mjs`, native via `scripts/build-native.mjs`) plus `install.sh`/`install.ps1`/`update.sh`/`update.ps1` and a `SHA256SUMS` manifest; installers/updaters require the `.gz` assets, verify the checksum when present (best-effort if `SHA256SUMS` is missing), and do not fall back to raw asset names (releases no longer ship them; `0.4.0` and older must re-run the one-liner installer). Wired via `vapecode install` → `src/cli/handlers/vapecodeInstall.ts` and `vapecode update|upgrade` → `src/cli/update.ts` (which first fetches `update.sh`/`update.ps1` from the latest release and runs them so updater fixes ship without a new binary, falling back to the built-in `installVapecode` updater when the script is unavailable). Env overrides for testing: `VAPECODE_INSTALL_DIR`, `VAPECODE_BIN_DIR` (setting it disables PATH modification), `VAPECODE_RELEASE_URL`, `VAPECODE_NATIVE_BIN`, `VAPECODE_BUNDLE`, `VAPECODE_MACOS_SIGN_IDENTITY`, `VAPECODE_BUN_BIN`. `install.sh` / `install.ps1` mirror the same behavior for one-liner installs; `.github/workflows/release.yml` builds the cross-OS release matrix under Bun 1.5.0, optionally signs macOS (Developer ID secrets) / Windows (PFX secrets) binaries, compresses with `scripts/compress-release.mjs gzip`, and publishes `SHA256SUMS` via `scripts/compress-release.mjs sums`; `scripts/check-release-assets.mjs artifacts` enforces the release asset contract (required `.gz` assets, four scripts, complete matching `SHA256SUMS`, no legacy raw assets) before publish. `scripts/build-native.mjs` uses `bun build --compile` (Node SEA / `build-sea.mjs` removed); macOS signing (ad-hoc when no identity) is preserved.
 - Install progress + optional deps: `src/services/release/progress.ts` renders a 40-wide ASCII bar (`[###...] NN%  vapecode`) for the TS installer (live on TTY, 25% milestones when piped); `install.sh`/`install.ps1` implement the same bar inline for downloads. `src/services/release/warpSetup.ts` (`ensureWarp`) best-effort installs Cloudflare WARP via apt/dnf/pacman/zypper/brew/winget, then runs `registration new`, `mode proxy`, `proxy port 40000`, `connect`, and polls status; failures never fail the install. Skip with `VAPECODE_SKIP_WARP=1`; CLI override `VAPECODE_WARP_CLI`/`WARP_CLI`.
 
 ## Notes
 
 - Legacy Claude Code installer code (`src/commands/install.tsx`, `src/utils/nativeInstaller/*`, `src/cli/handlers/util.tsx`'s `installHandler`) still exists and is referenced by other handlers/doctor; do not wire `vapecode install`/`update` back to it.
 - `references/` is local research material, not part of the runtime; `src/README.md` is the leaked-source archive README.
-- Many source files are reconstructed from source maps: keep edits narrowly scoped, verify imports resolve with `npm run scan` if adding files, and prefer `.js` extension in relative imports of TS modules (matches existing convention).
+- Many source files are reconstructed from source maps: keep edits narrowly scoped, verify imports resolve with `bun run scan` if adding files, and prefer `.js` extension in relative imports of TS modules (matches existing convention).
 - Release publishing of the workflow requires gh CLI with `workflow` scope (`gh auth refresh -s workflow`).

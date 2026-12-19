@@ -10,7 +10,7 @@ Sign in once with `/connect` and unlock unlimited free models. No Anthropic acco
 [![Release](https://img.shields.io/github/v/release/bayusetiawan42/vapecode?color=6E56CF&label=release)](https://github.com/bayusetiawan42/vapecode/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/bayusetiawan42/vapecode/total?color=6E56CF&label=downloads)](https://github.com/bayusetiawan42/vapecode/releases)
 [![License](https://img.shields.io/badge/license-MIT-6E56CF)](LICENSE)
-[![Node.js](https://img.shields.io/badge/Node.js-22.5%2B-339933?logo=node.js&logoColor=white)](https://nodejs.org)
+[![Bun](https://img.shields.io/badge/Bun-1.5%2B-fbf0df?logo=bun&logoColor=black)](https://bun.sh)
 [![Platform](https://img.shields.io/badge/OS-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey)](#quickstart)
 
 [**Quickstart**](#quickstart) · [Features](#features) · [How it works](#how-it-works) · [Commands](#commands) · [Models](#models) · [Development](#development) · [FAQ](#faq)
@@ -50,7 +50,7 @@ irm https://github.com/bayusetiawan42/vapecode/releases/latest/download/install.
 </tr>
 </table>
 
-**1. Install** — downloads the native `vapecode` binary for your OS/arch into `~/.vapecode`, adds it to your `PATH`, and falls back to a single-file Node bundle (Node.js 22.5+) when no native build exists.
+**1. Install** — downloads the native `vapecode` binary for your OS/arch into `~/.vapecode` (no runtime required), adds it to your `PATH`, and falls back to a single-file Bun bundle (Bun 1.5+) when no native build exists.
 
 **2. Start the agent**
 
@@ -64,6 +64,7 @@ vapecode
 <summary>Upgrading, WARP setup, and Windows notes</summary>
 
 - **Upgrade:** run `vapecode update`. Works from `0.4.1` and newer; if you are on `0.4.0` or older (including `0.1.x`–`0.3.x`, too old to self-update), re-run the one-liner installer above — it replaces the binary in place.
+- **Upgrading from 0.4.x portable bundle:** earlier portable installs run under Node.js. Install Bun 1.5+ and re-run the one-liner installer — native binaries need no runtime, and the installer migrates stale Node launchers to Bun.
 - **WARP:** the installer best-effort installs and configures Cloudflare WARP in proxy mode so free-model egress rotation works after `/connect`. Skip it with `VAPECODE_SKIP_WARP=1`.
 - **Windows:** close and reopen your terminal after installing so the new `vapecode` command is picked up.
 
@@ -202,26 +203,26 @@ run `vapecode models refresh [--force]` to update it manually or
 
 ```sh
 git clone https://github.com/bayusetiawan42/vapecode && cd vapecode
-npm install --legacy-peer-deps
-npm run dev
+bun install
+bun run dev
 ```
 
-**Build standalone artifacts**
+**Build standalone artifacts** (Bun 1.5+)
 
 ```sh
-npm run build:standalone   # dist/vapecode.mjs — Node 22.5+
-npm run build:sea          # dist/vapecode(.exe) — native binary (Node 26+)
+bun run build:standalone   # dist/vapecode.mjs — portable Bun bundle
+bun run build:native       # dist/vapecode(.exe) — native binary via bun build --compile
 ```
 
 **Tests** (no network or credentials required)
 
 | Script | Covers |
 |---|---|
-| `npm run test:bridge` | Protocol translation, streaming, tools |
-| `npm run test:catalog` | Models/providers catalog sync and cache |
-| `npm run test:connect` | Device OAuth, refresh, revoke |
-| `npm run test:openhop` | Gateway routing and SOCKS5 |
-| `npm run test:e2e` | Full CLI loop against a mock upstream |
+| `bun run test:bridge` | Protocol translation, streaming, tools |
+| `bun run test:catalog` | Models/providers catalog sync and cache |
+| `bun run test:connect` | Device OAuth, refresh, revoke |
+| `bun run test:openhop` | Gateway routing and SOCKS5 |
+| `bun run test:e2e` | Full CLI loop against a mock upstream |
 
 ## FAQ
 

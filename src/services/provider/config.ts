@@ -1,8 +1,8 @@
 import { existsSync, readFileSync, statSync } from 'node:fs'
-import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { dirname, join, resolve, sep } from 'node:path'
 import { parse as parseJsonc } from 'jsonc-parser'
+import { DatabaseSync } from '../../utils/sqlite.js'
 import { OPENCODE_CONNECT_FILE } from './constants.js'
 import {
   getOpenCodeCatalogModel,
@@ -199,16 +199,6 @@ export function parseOpenCodeStoredCredential(
   }
 }
 
-let nodeSqliteRequire: any
-function loadNodeSqlite(): any | undefined {
-  try {
-    if (!nodeSqliteRequire) nodeSqliteRequire = createRequire(import.meta.url)
-    return nodeSqliteRequire('node:sqlite')
-  } catch {
-    return undefined
-  }
-}
-
 export function readOpenCodeDbCredential(
   providerID: string,
 ): OpenCodeStoredCredentialRow | undefined {
@@ -216,9 +206,6 @@ export function readOpenCodeDbCredential(
   if (!existsSync(dbPath)) return undefined
   let db: any
   try {
-    const sqlite = loadNodeSqlite()
-    const DatabaseSync = sqlite?.DatabaseSync
-    if (!DatabaseSync) return undefined
     db = new DatabaseSync(dbPath, { readOnly: true })
     const row = db
       .prepare(

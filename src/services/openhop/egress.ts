@@ -166,6 +166,10 @@ function isOpenHopDisabled(): boolean {
   )
 }
 
+function isBunRuntime(): boolean {
+  return process.versions.bun !== undefined
+}
+
 function stripIpv6Brackets(host: string): string {
   return host.length >= 2 && host.startsWith('[') && host.endsWith(']')
     ? host.slice(1, -1)
@@ -872,7 +876,13 @@ async function startGatewayServer(): Promise<number> {
     }
     if (request.headers.host !== undefined) {
       const defaultPort = target.port === 443 ? 443 : 80
-      if (!hostHeaderMatches(request.headers.host, target.host, target.port, defaultPort)) {
+      const hostHeader = request.headers.host
+      const matchesTarget = hostHeaderMatches(hostHeader, target.host, target.port, defaultPort)
+      // Bun's node:http CONNECT client sends the gateway's own Host header
+      // rather than the tunnel authority; accept that as well.
+      const matchesGateway =
+        gatewayPort > 0 && hostHeaderMatches(hostHeader, '127.0.0.1', gatewayPort, 80)
+      if (!matchesTarget && !matchesGateway) {
         rejectConnect('HTTP/1.1 400 Bad Request')
         return
       }
@@ -1327,12 +1337,28 @@ export async function openHopFetch(
     throwIfAborted(signal)
     hopStats.fetchRequests += 1
     hopStats.lastRequestAt = Date.now()
-    const dispatcher = await raceWithAbort(getOpenHopDispatcher(), signal)
-    throwIfAborted(signal)
-    const response = (await undiciFetch(prepared.input as any, {
-      ...(prepared.init as any),
-      dispatcher,
-    })) as unknown as Response
+    let response: Response
+    if (isBunRuntime()) {
+      // Under Bun, undici's ProxyAgent dispatcher is ignored and requests
+      // bypass the gateway. Use Bun's native fetch proxy support instead,
+      // passing the per-process gateway token as proxy headers.
+      const gatewayUrl = await raceWithAbort(getOpenHopGatewayUrl(), signal)
+      throwIfAborted(signal)
+      response = await fetch(prepared.input as any, {
+        ...(prepared.init as any),
+        proxy: {
+          url: gatewayUrl,
+          headers: { [GATEWAY_TOKEN_HEADER]: GATEWAY_TOKEN },
+        },
+      } as any)
+    } else {
+      const dispatcher = await raceWithAbort(getOpenHopDispatcher(), signal)
+      throwIfAborted(signal)
+      response = (await undiciFetch(prepared.input as any, {
+        ...(prepared.init as any),
+        dispatcher,
+      })) as unknown as Response
+    }
     if (
       response.status !== 429 &&
       response.status !== 402 &&

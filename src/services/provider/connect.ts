@@ -20,6 +20,7 @@ import {
   OPENCODE_CONSOLE_SERVER,
   OPENCODE_USER_AGENT,
 } from './constants.js'
+import { DatabaseSync } from '../../utils/sqlite.js'
 import { OpenCodeAuthError } from './errors.js'
 import { clearOpenCodePlanCache } from './plan.js'
 
@@ -205,9 +206,6 @@ export interface CredentialCleanupResult {
 }
 
 async function openCredentialDb(): Promise<any> {
-  const sqlite = await import('node:sqlite')
-  const DatabaseSync = (sqlite as any).DatabaseSync
-  if (!DatabaseSync) throw new Error('node:sqlite DatabaseSync is unavailable')
   const dbPath = join(getOpenCodeDataDir(), 'opencode.db')
   const db = new DatabaseSync(dbPath)
   try {

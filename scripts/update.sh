@@ -288,6 +288,18 @@ version_ge() {
   return 1
 }
 
+# Locate a Bun executable: VAPECODE_BUN_BIN if executable, else `bun` on PATH.
+resolve_bun() {
+  if [ -n "${VAPECODE_BUN_BIN:-}" ] && [ -x "$VAPECODE_BUN_BIN" ]; then
+    BUN_BIN="$VAPECODE_BUN_BIN"
+    return 0
+  fi
+  BUN_BIN=$(command -v bun 2>/dev/null || true)
+  if [ -n "$BUN_BIN" ] && [ -x "$BUN_BIN" ]; then return 0; fi
+  BUN_BIN=""
+  return 1
+}
+
 latest_release_version() {
   if [ -n "${VAPECODE_RELEASE_URL:-}" ] || [ "$FETCH_TOOL" != "curl" ]; then return 1; fi
   final=$(curl -fsSLI -o /dev/null -w '%{url_effective}' --max-time 15 "https://github.com/${REPO}/releases/latest" 2>/dev/null) || return 1
@@ -298,7 +310,9 @@ latest_release_version() {
   printf '%s' "$tag"
 }
 
-# Repoint stale launchers left in the other known Windows bin dirs.
+# Repoint stale launchers left in the other known Windows bin dirs. Old
+# node-based launchers are rewritten to the current bun/native launcher;
+# already-migrated bun launchers are refreshed idempotently.
 refresh_legacy_launchers() {
   if [ -n "${VAPECODE_BIN_DIR:-}" ] || [ -n "${VAPECODE_INSTALL_DIR:-}" ]; then return 0; fi
   cmd_exec=$1
@@ -316,20 +330,20 @@ refresh_legacy_launchers() {
 }
 
 write_launchers() {
-  use_node=$1
+  use_bun=$1
   target=$2
-  if [ "$use_node" = "1" ]; then
-    if [ -z "$NODE_BIN" ]; then NODE_BIN=$(command -v node 2>/dev/null || true); fi
-    if [ -z "$NODE_BIN" ]; then fail "Node.js is required to run $target but was not found on PATH."; fi
-    sh_exec="\"$NODE_BIN\" \"$target\""
+  if [ "$use_bun" = "1" ]; then
+    if [ -z "$BUN_BIN" ]; then resolve_bun || true; fi
+    if [ -z "$BUN_BIN" ]; then fail "Bun 1.5+ is required to run $target but was not found on PATH. Install Bun from https://bun.sh."; fi
+    sh_exec="bun \"$target\""
   else
     sh_exec="\"$target\""
   fi
   printf '#!/bin/sh\nexec %s "$@"\n' "$sh_exec" > "$BIN_DIR/vapecode" || fail "Failed to write launcher $BIN_DIR/vapecode"
   chmod +x "$BIN_DIR/vapecode" 2>/dev/null || fail "Failed to make $BIN_DIR/vapecode executable"
   if [ "$OS" = "windows" ]; then
-    if [ "$use_node" = "1" ]; then
-      cmd_exec="\"$NODE_BIN\" \"$(win_path "$target")\""
+    if [ "$use_bun" = "1" ]; then
+      cmd_exec="bun \"$(win_path "$target")\""
     else
       cmd_exec="\"$(win_path "$target")\""
     fi
@@ -458,15 +472,15 @@ EXT=""
 if [ "$OS" = "windows" ]; then EXT=".exe"; fi
 NATIVE_DEST="$INSTALL_DIR/vapecode${EXT}"
 BUNDLE="$INSTALL_DIR/vapecode.mjs"
-NODE_BIN=""
+BUN_BIN=""
 
 existing_version() {
   if [ -x "$NATIVE_DEST" ]; then
     v=$("$NATIVE_DEST" --version 2>/dev/null | head -n 1 || true)
     if [ -n "$v" ]; then printf '%s' "$v"; return 0; fi
   fi
-  if [ -f "$BUNDLE" ] && command -v node >/dev/null 2>&1; then
-    v=$(node "$BUNDLE" --version 2>/dev/null | head -n 1 || true)
+  if [ -f "$BUNDLE" ] && resolve_bun; then
+    v=$("$BUN_BIN" "$BUNDLE" --version 2>/dev/null | head -n 1 || true)
     if [ -n "$v" ]; then printf '%s' "$v"; return 0; fi
   fi
   if [ -x "$BIN_DIR/vapecode" ]; then
@@ -488,26 +502,26 @@ fi
 rm -f "$INSTALL_DIR/vapecode.exe.old" "$INSTALL_DIR"/vapecode.exe.old-* "$INSTALL_DIR/vapecode.old" "$INSTALL_DIR/vapecode-new.exe" "$INSTALL_DIR/vapecode-new.mjs" 2>/dev/null || true
 
 EXISTING_TARGET=""
-EXISTING_USE_NODE=0
+EXISTING_USE_BUN=0
 if [ -x "$NATIVE_DEST" ]; then
   EXISTING_TARGET="$NATIVE_DEST"
-  EXISTING_USE_NODE=0
+  EXISTING_USE_BUN=0
 elif [ -f "$BUNDLE" ]; then
   EXISTING_TARGET="$BUNDLE"
-  EXISTING_USE_NODE=1
+  EXISTING_USE_BUN=1
 fi
 CUR_V=$(existing_version 2>/dev/null || true)
 LATEST_V=$(latest_release_version 2>/dev/null || true)
 
 CURRENT=0
 TARGET_PATH=""
-USE_NODE=0
+USE_BUN=0
 VERSION=""
 if [ -n "$CUR_V" ] && [ -n "$EXISTING_TARGET" ]; then
   if [ -n "$LATEST_V" ] && version_ge "$CUR_V" "$LATEST_V"; then
     CURRENT=1
     TARGET_PATH="$EXISTING_TARGET"
-    USE_NODE="$EXISTING_USE_NODE"
+    USE_BUN="$EXISTING_USE_BUN"
     VERSION="$CUR_V"
     say "Vapecode $VERSION is already up to date."
   fi
@@ -532,7 +546,7 @@ if [ "$CURRENT" != "1" ] && [ -n "$OS" ] && [ -n "$ARCH" ]; then
         say "Vapecode $CUR_V is already up to date."
         rm -f "$NATIVE_STAGE"
         TARGET_PATH="$EXISTING_TARGET"
-        USE_NODE="$EXISTING_USE_NODE"
+        USE_BUN="$EXISTING_USE_BUN"
         VERSION="$CUR_V"
       else
         if ! mv -f "$NATIVE_STAGE" "$NATIVE_DEST" 2>/dev/null; then
@@ -565,25 +579,24 @@ if [ "$CURRENT" != "1" ] && [ -n "$OS" ] && [ -n "$ARCH" ]; then
           if [ -n "$OLD_DEST" ]; then rm -f "$OLD_DEST" 2>/dev/null || true; fi
         fi
         TARGET_PATH="$NATIVE_DEST"
-        USE_NODE=0
+        USE_BUN=0
         VERSION="$NEW_V"
       fi
     else
       NATIVE_STAGE=""
       rm -f "$INSTALL_DIR/vapecode-new${EXT}" 2>/dev/null || true
-      say "Native binary unavailable or failed to run; falling back to Node.js bundle."
+      say "Native binary unavailable or failed to run; falling back to Bun 1.5+ bundle."
     fi
   fi
 fi
 
 if [ "$CURRENT" != "1" ] && [ -z "$TARGET_PATH" ]; then
-  NODE_BIN=$(command -v node 2>/dev/null || true)
-  if [ -z "$NODE_BIN" ]; then
-    fail "No native build available for ${OS:-unknown}-${ARCH:-unknown}, and Node.js 22.5+ is not installed. Install Node from https://nodejs.org and rerun."
+  if ! resolve_bun; then
+    fail "No native build available for ${OS:-unknown}-${ARCH:-unknown}, and Bun 1.5+ is not installed. Install Bun from https://bun.sh and rerun."
   fi
-  NODE_OK=$("$NODE_BIN" -e 'const [a,b]=process.versions.node.split(".").map(Number); console.log(a>22||(a===22&&b>=5)?"yes":"no")' 2>/dev/null || true)
-  if [ "$NODE_OK" != "yes" ]; then
-    fail "Node.js 22.5+ is required (found $("$NODE_BIN" -v 2>/dev/null || echo unknown)). Upgrade and rerun."
+  BUN_FOUND=$("$BUN_BIN" --version 2>/dev/null | head -n 1 | tr -d '\r' || true)
+  if [ -z "$BUN_FOUND" ] || ! version_ge "$BUN_FOUND" "1.5.0"; then
+    fail "Bun 1.5+ is required (found ${BUN_FOUND:-unknown}). Upgrade from https://bun.sh and rerun."
   fi
 
   BUNDLE_STAGE="$INSTALL_DIR/vapecode-new.mjs"
@@ -599,7 +612,7 @@ if [ "$CURRENT" != "1" ] && [ -z "$TARGET_PATH" ]; then
     fail "Failed to download vapecode.mjs. Check your network and try again."
   fi
 
-  NEW_V=$("$NODE_BIN" "$BUNDLE_STAGE" --version 2>/dev/null | head -n 1 || true)
+  NEW_V=$("$BUN_BIN" "$BUNDLE_STAGE" --version 2>/dev/null | head -n 1 || true)
   if [ -z "$NEW_V" ]; then
     rm -f "$BUNDLE_STAGE"
     fail "Downloaded bundle failed to run. Check your network and try again."
@@ -608,13 +621,13 @@ if [ "$CURRENT" != "1" ] && [ -z "$TARGET_PATH" ]; then
     say "Vapecode $CUR_V is already up to date."
     rm -f "$BUNDLE_STAGE"
     TARGET_PATH="$BUNDLE"
-    USE_NODE=1
+    USE_BUN=1
     VERSION="$CUR_V"
   else
     mv -f "$BUNDLE_STAGE" "$BUNDLE" || fail "Failed to install $BUNDLE"
     BUNDLE_STAGE=""
     TARGET_PATH="$BUNDLE"
-    USE_NODE=1
+    USE_BUN=1
     VERSION="$NEW_V"
   fi
 fi
@@ -623,7 +636,7 @@ if [ -z "$TARGET_PATH" ]; then
   fail "Failed to update Vapecode."
 fi
 
-write_launchers "$USE_NODE" "$TARGET_PATH"
+write_launchers "$USE_BUN" "$TARGET_PATH"
 
 if ! VERSION_OUT=$("$BIN_DIR/vapecode" --version 2>&1); then
   fail "Installed launcher failed to run: $VERSION_OUT"

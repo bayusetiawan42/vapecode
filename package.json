@@ -6,26 +6,26 @@
   "description": "Claude Code with an OpenCode model backend",
   "license": "MIT",
   "scripts": {
-    "dev": "node --import tsx --import ./scripts/text-hooks.mjs src/entrypoints/cli.tsx",
-    "start": "node --import tsx --import ./scripts/text-hooks.mjs src/entrypoints/cli.tsx",
-    "scan": "node scripts/scan-imports.mjs src",
+    "dev": "bun src/entrypoints/cli.tsx",
+    "start": "bun src/entrypoints/cli.tsx",
+    "scan": "bun scripts/scan-imports.mjs src",
     "typecheck": "tsc --noEmit",
-    "build:standalone": "node scripts/build-standalone.mjs --out dist/vapecode.mjs",
-    "build:sea": "node scripts/build-sea.mjs",
-    "build:exe": "node scripts/build-standalone.mjs --out dist/vapecode.mjs && node scripts/build-sea.mjs",
-    "test:bridge": "node --import tsx scripts/test-bridge.mts",
-    "test:connect": "node --import tsx scripts/test-connect.mts",
-    "test:openhop": "node --import tsx scripts/test-openhop.mts",
-    "test:e2e": "node scripts/test-cli-mock.mjs",
-    "test:catalog": "node --import tsx scripts/test-catalog.mts",
-    "test:providers": "node --import tsx --import ./scripts/text-hooks.mjs scripts/test-providers.mts",
-    "catalog:parity": "node --import tsx scripts/check-catalog-parity.mts"
+    "build:standalone": "bun scripts/build-standalone.mjs --out dist/vapecode.mjs",
+    "build:native": "bun scripts/build-native.mjs",
+    "build:exe": "bun scripts/build-standalone.mjs --out dist/vapecode.mjs && bun scripts/build-native.mjs",
+    "test:bridge": "bun scripts/test-bridge.mts",
+    "test:connect": "bun scripts/test-connect.mts",
+    "test:openhop": "bun scripts/test-openhop.mts",
+    "test:e2e": "bun scripts/test-cli-mock.mjs",
+    "test:catalog": "bun scripts/test-catalog.mts",
+    "test:providers": "bun scripts/test-providers.mts",
+    "catalog:parity": "bun scripts/check-catalog-parity.mts"
   },
   "devDependencies": {
     "@types/node": "26.6.12",
     "@types/react": "19.3.4",
-    "tsx": "4.23.16",
-    "typescript": "7.0.2"
+    "typescript": "7.0.2",
+    "@types/bun": "1.5.0"
   },
   "dependencies": {
     "@alcalzone/ansi-tokenize": "0.4.0",
@@ -121,5 +121,9 @@
     "xss": "1.0.17",
     "yaml": "2.9.1",
     "zod": "3.25.76"
+  },
+  "packageManager": "bun@1.5.0",
+  "engines": {
+    "bun": ">=1.5.0"
   }
 }

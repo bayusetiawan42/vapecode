@@ -108,10 +108,8 @@ delete env.VAPECODE_SKIP_MODELS_SYNC;
 delete env.VAPECODE_MODELS_URL;
 
 const args = [
-  "--import",
-  "tsx",
-  "--import",
-  "./scripts/text-hooks.mjs",
+  "--preload",
+  "./scripts/bun-preload.mjs",
   "src/entrypoints/cli.tsx",
   "-p",
   "Use the Bash tool to run echo hello-from-tool, then tell me the result.",
