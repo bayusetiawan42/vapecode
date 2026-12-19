@@ -12,7 +12,7 @@
 # trivial to parse.
 
 version 0.4.8 2026-12-19
-- Added `/developer-mode` (and a `Developer mode` toggle in `/config`) to default-off mode where tool calls are grouped into summaries (`Ran N bash commands`, `Searched the web N times`, etc.); turning it ON expands tool output like verbose mode, while subagent tool calls are never grouped
+- Added `/zen-mode` (and a `Zen mode` toggle in `/config`, default ON) where tool calls are grouped into summaries (`Ran N bash commands`, `Searched the web N times`, etc.); turning it OFF shows tool calls normally (non-verbose), and `verbose` remains a separate setting — subagent tool calls are never grouped
 - Fixed subagent progress showing `0 tokens`: streaming usage is now mutated in place so normalized progress messages and task trackers see the final token counts
 
 version 0.4.7 2026-12-19

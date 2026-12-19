@@ -139,15 +139,15 @@ export function onChangeAppState({
     }))
   }
 
-  // developerMode
+  // zenMode
   if (
-    newState.developerMode !== oldState.developerMode &&
-    getGlobalConfig().developerMode !== newState.developerMode
+    newState.zenMode !== oldState.zenMode &&
+    getGlobalConfig().zenMode !== newState.zenMode
   ) {
-    const developerMode = newState.developerMode
+    const zenMode = newState.zenMode
     saveGlobalConfig(current => ({
       ...current,
-      developerMode,
+      zenMode,
     }))
   }
 

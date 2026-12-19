@@ -632,10 +632,10 @@ const externalTips: Tip[] = [
     },
   },
   {
-    id: 'developer-mode',
+    id: 'zen-mode',
     content: async ctx => {
       const cmd = color('suggestion', ctx.theme)
-      return `Use ${cmd('/developer-mode')} to expand tool output, or toggle Developer mode in ${cmd('/config')}`
+      return `Use ${cmd('/zen-mode')} to toggle grouped tool summaries, or toggle Zen mode in ${cmd('/config')}`
     },
     cooldownSessions: 10,
     isRelevant: async () => true,

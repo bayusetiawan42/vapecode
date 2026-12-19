@@ -209,6 +209,8 @@ type Props = {
   tools: Tools;
   commands: Command[];
   verbose: boolean;
+  /** Zen mode (default ON): group tool calls into summaries. OFF renders them individually without enabling verbose. */
+  zenMode?: boolean;
   toolJSX: {
     jsx: React.ReactNode | null;
     shouldHidePromptInput: boolean;
@@ -343,6 +345,7 @@ const MessagesImpl = ({
   tools,
   commands,
   verbose,
+  zenMode = true,
   toolJSX,
   toolUseConfirmQueue,
   inProgressToolUseIDs,
@@ -514,10 +517,12 @@ const MessagesImpl = ({
     const briefFiltered = briefToolNames.length > 0 && !isTranscriptMode ? isBriefOnly ? filterForBriefTool(messagesToShowNotTruncated, briefToolNames) : dropTextToolNames.length > 0 ? dropTextInBriefTurns(messagesToShowNotTruncated, dropTextToolNames) : messagesToShowNotTruncated : messagesToShowNotTruncated;
     const messagesToShow = shouldTruncate ? briefFiltered.slice(-MAX_MESSAGES_TO_SHOW_IN_TRANSCRIPT_MODE) : briefFiltered;
     const hasTruncatedMessages = shouldTruncate && briefFiltered.length > MAX_MESSAGES_TO_SHOW_IN_TRANSCRIPT_MODE;
-    const {
-      messages: groupedMessages
-    } = applyGrouping(messagesToShow, tools, verbose);
-    const collapsed = collapseBackgroundBashNotifications(collapseHookSummaries(collapseTeammateShutdowns(collapseReadSearchGroups(groupedMessages, tools))), verbose);
+    // Zen mode (default ON) groups tool calls into summaries. Turning it OFF
+    // skips grouping/collapse so tool calls render individually at their
+    // normal positions — independent of the verbose setting.
+    const groupedMessages = zenMode ? applyGrouping(messagesToShow, tools, verbose).messages : messagesToShow;
+    const groupedOrCollapsed = zenMode ? collapseReadSearchGroups(groupedMessages, tools) : groupedMessages;
+    const collapsed = collapseBackgroundBashNotifications(collapseHookSummaries(collapseTeammateShutdowns(groupedOrCollapsed)), verbose);
     const lookups = buildMessageLookups(normalizedMessages, messagesToShow);
     const hiddenMessageCount = messagesToShowNotTruncated.length - MAX_MESSAGES_TO_SHOW_IN_TRANSCRIPT_MODE;
     return {
@@ -526,7 +531,7 @@ const MessagesImpl = ({
       hasTruncatedMessages,
       hiddenMessageCount
     };
-  }, [verbose, normalizedMessages, isTranscriptMode, syntheticStreamingToolUseMessages, shouldTruncate, tools, isBriefOnly]);
+  }, [verbose, zenMode, normalizedMessages, isTranscriptMode, syntheticStreamingToolUseMessages, shouldTruncate, tools, isBriefOnly]);
 
   // Cheap slice — only runs when scroll range or slice config changes.
   const renderableMessages = useMemo(() => {
