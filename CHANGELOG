@@ -11,6 +11,9 @@
 # `version` line belongs to that release, so the file is both easy to read and
 # trivial to parse.
 
+version 0.4.8 2026-12-19
+- Fixed subagent progress showing `0 tokens`: streaming usage is now mutated in place so normalized progress messages and task trackers see the final token counts
+
 version 0.4.7 2026-12-19
 - Added `scripts/check-release-assets.mjs` and run it in the release workflow before publishing to enforce the asset contract (required `.gz` assets, install/update scripts, complete matching `SHA256SUMS`, no legacy raw assets)
 - Fixed shell download progress printing errors before the destination file exists (`install.sh`, `scripts/update.sh`)

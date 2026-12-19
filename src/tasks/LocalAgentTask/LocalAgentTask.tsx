@@ -38,25 +38,39 @@ export type AgentProgress = {
   summary?: string;
 };
 const MAX_RECENT_ACTIVITIES = 5;
+type MessageUsage = {
+  input_tokens: number;
+  output_tokens: number;
+  cache_creation_input_tokens?: number | null;
+  cache_read_input_tokens?: number | null;
+};
 export type ProgressTracker = {
   toolUseCount: number;
-  // Track input and output separately to avoid double-counting.
-  // input_tokens in Claude API is cumulative per turn (includes all previous context),
-  // so we keep the latest value. output_tokens is per-turn, so we sum those.
-  latestInputTokens: number;
-  cumulativeOutputTokens: number;
+  // Reference the usage objects from the yielded messages instead of copying
+  // their numbers: claude.ts fills the final usage in place on message_delta,
+  // after the message has been yielded (and tracked) with zero token counts.
+  // Multiple content-block messages from one response share the same usage
+  // object, so dedupe by identity and sum output_tokens once per response.
+  usageRefs: MessageUsage[];
+  seenUsage: WeakSet<object>;
   recentActivities: ToolActivity[];
 };
 export function createProgressTracker(): ProgressTracker {
   return {
     toolUseCount: 0,
-    latestInputTokens: 0,
-    cumulativeOutputTokens: 0,
+    usageRefs: [],
+    seenUsage: new WeakSet(),
     recentActivities: []
   };
 }
 export function getTokenCountFromTracker(tracker: ProgressTracker): number {
-  return tracker.latestInputTokens + tracker.cumulativeOutputTokens;
+  const latest = tracker.usageRefs[tracker.usageRefs.length - 1];
+  const latestInput = latest ? latest.input_tokens + (latest.cache_creation_input_tokens ?? 0) + (latest.cache_read_input_tokens ?? 0) : 0;
+  let cumulativeOutput = 0;
+  for (const usage of tracker.usageRefs) {
+    cumulativeOutput += usage.output_tokens ?? 0;
+  }
+  return latestInput + cumulativeOutput;
 }
 
 /**
@@ -69,10 +83,11 @@ export function updateProgressFromMessage(tracker: ProgressTracker, message: Mes
   if (message.type !== 'assistant') {
     return;
   }
-  const usage = message.message.usage;
-  // Keep latest input (it's cumulative in the API), sum outputs
-  tracker.latestInputTokens = usage.input_tokens + (usage.cache_creation_input_tokens ?? 0) + (usage.cache_read_input_tokens ?? 0);
-  tracker.cumulativeOutputTokens += usage.output_tokens;
+  const usage = message.message.usage as MessageUsage;
+  if (usage && !tracker.seenUsage.has(usage)) {
+    tracker.seenUsage.add(usage);
+    tracker.usageRefs.push(usage);
+  }
   for (const content of message.message.content) {
     if (content.type === 'tool_use') {
       tracker.toolUseCount++;

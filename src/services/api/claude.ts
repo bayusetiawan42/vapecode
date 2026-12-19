@@ -2233,17 +2233,26 @@ async function* queryModel(
             // message_delta arrives after content_block_stop with the real
             // values.
             //
-            // IMPORTANT: Use direct property mutation, not object replacement.
-            // The transcript write queue holds a reference to message.message
-            // and serializes it lazily (100ms flush interval). Object
-            // replacement ({ ...lastMsg.message, usage }) would disconnect
-            // the queued reference; direct mutation ensures the transcript
-            // captures the final values.
+            // IMPORTANT: Mutate usage in place instead of replacing it.
+            // - The transcript write queue holds a reference to
+            //   message.message and serializes it lazily (100ms flush
+            //   interval). Object replacement ({ ...lastMsg.message, usage })
+            //   would disconnect the queued reference.
+            // - Every content block yielded from the same response shares the
+            //   usage object taken from partialMessage at message_start, and
+            //   shallow clones (e.g. normalized agent progress messages) keep
+            //   that same reference. Mutating in place updates all of them
+            //   instead of only the last message, so subagent/progress
+            //   consumers never see the stale all-zero usage.
             stopReason = part.delta.stop_reason
 
             const lastMsg = newMessages.at(-1)
             if (lastMsg) {
-              lastMsg.message.usage = usage
+              if (lastMsg.message.usage) {
+                Object.assign(lastMsg.message.usage, usage)
+              } else {
+                lastMsg.message.usage = usage
+              }
               lastMsg.message.stop_reason = stopReason
             }
 
