@@ -138,6 +138,106 @@ function Download-WithProgress($Url, $Dest, $Label = "vapecode") {
   }
 }
 
+# Fetch and parse the release SHA256SUMS file once (cached in script scope).
+$script:SumsLoaded = $false
+$script:ReleaseSums = $null
+function Get-ReleaseSums {
+  if ($script:SumsLoaded) { return $script:ReleaseSums }
+  $script:SumsLoaded = $true
+  try {
+    $content = (Invoke-WebRequest -Uri "$ReleaseUrl/SHA256SUMS" -UseBasicParsing -TimeoutSec 30).Content
+    if (-not $content) { return $null }
+    $map = @{}
+    foreach ($line in ($content -split "`r?`n")) {
+      $line = $line.Trim()
+      if (-not $line) { continue }
+      $parts = $line -split '\s+'
+      if ($parts.Count -lt 2) { continue }
+      $hash = $parts[0].ToLowerInvariant()
+      if ($hash -notmatch '^[0-9a-f]{64}$') { continue }
+      $name = $parts[1]
+      if ($name.StartsWith('*')) { $name = $name.Substring(1) }
+      if ($name.StartsWith('./')) { $name = $name.Substring(2) }
+      $map[$name] = $hash
+    }
+    $script:ReleaseSums = $map
+  } catch {
+    $script:ReleaseSums = $null
+  }
+  return $script:ReleaseSums
+}
+
+function Get-Sha256Hex($Path) {
+  return (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash.ToLowerInvariant()
+}
+
+function Expand-GzipFile($SrcGz, $Dest) {
+  try { Add-Type -AssemblyName System.IO.Compression -ErrorAction SilentlyContinue } catch { }
+  $in = $null
+  $out = $null
+  try {
+    $in = [System.IO.File]::OpenRead($SrcGz)
+    $gz = New-Object System.IO.Compression.GZipStream($in, [System.IO.Compression.CompressionMode]::Decompress)
+    $out = [System.IO.File]::Create($Dest)
+    $gz.CopyTo($out)
+    $gz.Dispose()
+  } finally {
+    if ($out) { $out.Close() }
+    if ($in) { $in.Close() }
+  }
+}
+
+# Verify $Path against SHA256SUMS for $Name when an entry exists; returns $true if ok/absent,
+# $false on checksum mismatch (with an error line written).
+function Test-ReleaseChecksum($Path, $Name) {
+  $sums = Get-ReleaseSums
+  if (-not $sums) { return $true }
+  if (-not $sums.ContainsKey($Name)) { return $true }
+  $expected = $sums[$Name]
+  $actual = Get-Sha256Hex $Path
+  if ($actual -eq $expected) { return $true }
+  Write-Host "error: Checksum verification failed for $Name (expected $expected, got $actual)."
+  return $false
+}
+
+# Download a release asset, preferring the gzip-compressed form with SHA256SUMS
+# verification and falling back to the legacy uncompressed asset name.
+function Fetch-ReleaseAsset($AssetName, $Dest, $Label = "vapecode") {
+  $gzName = "$AssetName.gz"
+  $gzPath = "$Dest.gz"
+  Remove-Item $gzPath -Force -ErrorAction SilentlyContinue
+  $gzOk = $false
+  try {
+    Download-WithProgress "$ReleaseUrl/$gzName" $gzPath $Label
+    $gzOk = $true
+  } catch {
+    Remove-Item $gzPath -Force -ErrorAction SilentlyContinue
+  }
+  if ($gzOk) {
+    if (-not (Test-ReleaseChecksum $gzPath $gzName)) {
+      Remove-Item $gzPath -Force -ErrorAction SilentlyContinue
+      Remove-Item $Dest -Force -ErrorAction SilentlyContinue
+      return $false
+    }
+    try {
+      Expand-GzipFile $gzPath $Dest
+    } catch {
+      Write-Host "error: Failed to decompress $gzName."
+      Remove-Item $gzPath -Force -ErrorAction SilentlyContinue
+      Remove-Item $Dest -Force -ErrorAction SilentlyContinue
+      return $false
+    }
+    Remove-Item $gzPath -Force -ErrorAction SilentlyContinue
+    return $true
+  }
+  Download-WithProgress "$ReleaseUrl/$AssetName" $Dest $Label
+  if (-not (Test-ReleaseChecksum $Dest $AssetName)) {
+    Remove-Item $Dest -Force -ErrorAction SilentlyContinue
+    return $false
+  }
+  return $true
+}
+
 function Find-WarpCli {
   $candidates = @()
   if ($env:VAPECODE_WARP_CLI) { $candidates += $env:VAPECODE_WARP_CLI }
@@ -329,7 +429,9 @@ if (-not $IsCurrent -and $Arch) {
     if ($env:VAPECODE_NATIVE_BIN -and (Test-Path $env:VAPECODE_NATIVE_BIN)) {
       Copy-Item $env:VAPECODE_NATIVE_BIN $NativeStage -Force
     } else {
-      Download-WithProgress "$ReleaseUrl/vapecode-windows-$Arch.exe" $NativeStage "vapecode"
+      if (-not (Fetch-ReleaseAsset "vapecode-windows-$Arch.exe" $NativeStage "vapecode")) {
+        throw "native binary download failed"
+      }
     }
     $NativeLines = @(& $NativeStage --version 2>$null)
     $NativeExit = $LASTEXITCODE
@@ -388,7 +490,9 @@ if (-not $IsCurrent -and -not $TargetPath) {
     if ($env:VAPECODE_BUNDLE -and (Test-Path $env:VAPECODE_BUNDLE)) {
       Copy-Item $env:VAPECODE_BUNDLE $BundleStage -Force
     } else {
-      Download-WithProgress "$ReleaseUrl/vapecode.mjs" $BundleStage "vapecode"
+      if (-not (Fetch-ReleaseAsset "vapecode.mjs" $BundleStage "vapecode")) {
+        throw "bundle download failed"
+      }
     }
   } catch {
     Remove-Item $BundleStage -Force -ErrorAction SilentlyContinue

@@ -47,6 +47,9 @@ try {
       mainFormat: "module",
       output: outPath,
       disableExperimentalSEAWarning: true,
+      useSnapshot: false,
+      useCodeCache: false,
+      execArgvExtension: "none",
     }),
   );
 
@@ -60,6 +63,19 @@ try {
 
 if (platform !== "win32") {
   await chmod(outPath, 0o755);
+}
+
+if (platform === "darwin") {
+  const identity = process.env.VAPECODE_MACOS_SIGN_IDENTITY;
+  const args =
+    identity && identity.length > 0
+      ? ["--force", "--timestamp", "--options", "runtime", "--sign", identity, outPath]
+      : ["--sign", "-", outPath];
+  try {
+    execFileSync("codesign", args, { stdio: "inherit" });
+  } catch (error) {
+    console.warn(`Warning: codesign failed for ${outPath}: ${error.message}`);
+  }
 }
 const size = (await stat(outPath)).size;
 console.log(`Built ${outPath} (${(size / 1024 / 1024).toFixed(1)} MB) for ${platform}-${arch}`);

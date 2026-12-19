@@ -63,16 +63,99 @@ jobs:
         if: runner.os == 'Windows'
         run: .\${{ matrix.asset }} --version
 
+      - name: Sign macOS binary (optional)
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          MACOS_SIGNING_CERT_P12: ${{ secrets.MACOS_SIGNING_CERT_P12 }}
+          MACOS_SIGNING_CERT_PASSWORD: ${{ secrets.MACOS_SIGNING_CERT_PASSWORD }}
+          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${MACOS_SIGNING_CERT_P12:-}" ] || [ -z "${MACOS_SIGNING_IDENTITY:-}" ]; then
+            echo "No macOS signing certificate configured; skipping"
+            exit 0
+          fi
+          CERT_DIR="$(mktemp -d)"
+          KEYCHAIN="$CERT_DIR/signing.keychain-db"
+          CERT_FILE="$CERT_DIR/cert.p12"
+          cleanup() {
+            security delete-keychain "$KEYCHAIN" >/dev/null 2>&1 || true
+            rm -rf "$CERT_DIR"
+          }
+          trap cleanup EXIT
+          printf '%s' "$MACOS_SIGNING_CERT_P12" | openssl base64 -d -out "$CERT_FILE"
+          security create-keychain -p "" "$KEYCHAIN"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN"
+          security unlock-keychain -p "" "$KEYCHAIN"
+          security import "$CERT_FILE" -k "$KEYCHAIN" -P "$MACOS_SIGNING_CERT_PASSWORD" -A -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "" "$KEYCHAIN" >/dev/null
+          security list-keychains -d user -s "$KEYCHAIN" $(security list-keychains -d user | tr -d '"')
+          codesign --force --timestamp --options runtime --sign "$MACOS_SIGNING_IDENTITY" "${{ matrix.asset }}"
+          codesign --verify --strict --verbose=2 "${{ matrix.asset }}"
+
+      - name: Sign Windows binary (optional)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          WINDOWS_SIGNING_PFX: ${{ secrets.WINDOWS_SIGNING_PFX }}
+          WINDOWS_SIGNING_PFX_PASSWORD: ${{ secrets.WINDOWS_SIGNING_PFX_PASSWORD }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:WINDOWS_SIGNING_PFX)) {
+            Write-Host "No Windows signing certificate configured; skipping"
+            exit 0
+          }
+          $pfxPath = Join-Path $env:RUNNER_TEMP "signing.pfx"
+          $thumbprint = $null
+          try {
+            [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WINDOWS_SIGNING_PFX))
+            $pwd = ConvertTo-SecureString $env:WINDOWS_SIGNING_PFX_PASSWORD -AsPlainText -Force
+            $cert = Import-PfxCertificate -FilePath $pfxPath -CertStoreLocation Cert:\CurrentUser\My -Password $pwd
+            $thumbprint = $cert.Thumbprint
+            $target = "${{ matrix.asset }}"
+            $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin" -Recurse -Filter signtool.exe -ErrorAction SilentlyContinue |
+              Where-Object { $_.FullName -match '\\x64\\' } |
+              Sort-Object FullName -Descending |
+              Select-Object -First 1
+            if ($signtool) {
+              & $signtool.FullName sign /fd SHA256 /tr "http://timestamp.digicert.com" /td SHA256 /sha1 $thumbprint $target
+              if ($LASTEXITCODE -ne 0) { throw "signtool failed with exit code $LASTEXITCODE" }
+            } else {
+              $signingCert = Get-Item "Cert:\CurrentUser\My\$thumbprint"
+              $sig = Set-AuthenticodeSignature -FilePath $target -Certificate $signingCert -TimestampServer "http://timestamp.digicert.com"
+              if ($sig.Status -ne 'Valid') { throw "Set-AuthenticodeSignature failed: $($sig.Status)" }
+            }
+            $verify = Get-AuthenticodeSignature -FilePath $target
+            if ($verify.Status -ne 'Valid') { throw "Signature verification failed: $($verify.Status)" }
+          } finally {
+            Remove-Item $pfxPath -Force -ErrorAction SilentlyContinue
+            if ($thumbprint) {
+              Remove-Item "Cert:\CurrentUser\My\$thumbprint" -Force -ErrorAction SilentlyContinue
+            }
+          }
+
+      - name: Compress artifact
+        shell: bash
+        run: |
+          set -euo pipefail
+          node scripts/compress-release.mjs gzip "${{ matrix.asset }}"
+          rm -f "${{ matrix.asset }}"
+
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.asset }}
-          path: ${{ matrix.asset }}
+          name: ${{ matrix.asset }}.gz
+          path: ${{ matrix.asset }}.gz
+          compression-level: 0
 
   release:
     needs: build
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
 
       - uses: actions/download-artifact@v4
         with:
@@ -83,7 +166,26 @@ jobs:
         run: npm ci --legacy-peer-deps
 
       - name: Build portable Node bundle
-        run: npm run build:standalone && cp dist/vapecode.mjs artifacts/vapecode.mjs && cp install.sh artifacts/install.sh && cp install.ps1 artifacts/install.ps1
+        run: |
+          set -euo pipefail
+          npm run build:standalone
+          node scripts/compress-release.mjs gzip dist/vapecode.mjs
+          cp dist/vapecode.mjs.gz artifacts/vapecode.mjs.gz
+          cp install.sh artifacts/install.sh
+          cp install.ps1 artifacts/install.ps1
+
+      - name: Clean raw artifacts and generate checksums
+        run: |
+          set -euo pipefail
+          rm -f artifacts/vapecode-linux-x64 \
+                artifacts/vapecode-linux-arm64 \
+                artifacts/vapecode-darwin-arm64 \
+                artifacts/vapecode-darwin-x64 \
+                artifacts/vapecode-windows-x64.exe \
+                artifacts/vapecode.mjs
+          node scripts/compress-release.mjs sums artifacts
+          ls -lh artifacts
+          cat artifacts/SHA256SUMS
 
       - name: Publish release
         uses: softprops/action-gh-release@v2

@@ -45,7 +45,11 @@ NATIVE_STAGE=""
 BUNDLE_STAGE=""
 SUDO=""
 PATH_INJECTED=0
+TMP_GZ=""
+SUMS_FETCHED=0
+SUMS_FILE=""
 cleanup() {
+  if [ -n "$TMP_GZ" ]; then rm -f "$TMP_GZ" 2>/dev/null || true; fi
   if [ -n "$NATIVE_STAGE" ]; then rm -f "$NATIVE_STAGE" 2>/dev/null || true; fi
   if [ -n "$BUNDLE_STAGE" ]; then rm -f "$BUNDLE_STAGE" 2>/dev/null || true; fi
   if [ -n "$WORK_DIR" ]; then rm -rf "$WORK_DIR" 2>/dev/null || true; fi
@@ -154,6 +158,120 @@ download_with_progress() {
   fi
   if [ -t 1 ]; then printf '\r\033[K'; fi
   rm -f "$dest"
+  return 1
+}
+
+# Fetch and parse the release SHA256SUMS file once (best effort; silent).
+load_release_sums() {
+  if [ "$SUMS_FETCHED" = "1" ]; then return 0; fi
+  SUMS_FETCHED=1
+  SUMS_FILE=""
+  if [ -z "$WORK_DIR" ]; then return 0; fi
+  sums_tmp="$WORK_DIR/SHA256SUMS"
+  if [ "$FETCH_TOOL" = "curl" ]; then
+    if curl -fsSL --max-time 30 "$RELEASE_URL/SHA256SUMS" -o "$sums_tmp" 2>/dev/null; then
+      SUMS_FILE="$sums_tmp"
+    else
+      rm -f "$sums_tmp" 2>/dev/null || true
+    fi
+  else
+    if wget -q --timeout=30 -O "$sums_tmp" "$RELEASE_URL/SHA256SUMS" 2>/dev/null; then
+      SUMS_FILE="$sums_tmp"
+    else
+      rm -f "$sums_tmp" 2>/dev/null || true
+    fi
+  fi
+  return 0
+}
+
+# Print the lowercase SHA-256 for <filename> from SHA256SUMS, or fail if absent.
+sums_lookup() {
+  sums_name=$1
+  load_release_sums
+  if [ -z "$SUMS_FILE" ] || [ ! -f "$SUMS_FILE" ]; then return 1; fi
+  awk -v n="$sums_name" '
+    {
+      sub(/\r$/, "")
+      if (NF < 2) next
+      h = tolower($1)
+      f = $2
+      sub(/^\*/, "", f)
+      sub(/^\.\//, "", f)
+      if (length(h) == 64 && h ~ /^[0-9a-f]+$/ && f == n) { print h; found = 1; exit }
+    }
+    END { if (!found) exit 1 }
+  ' "$SUMS_FILE"
+}
+
+sha256_file() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum "$1" 2>/dev/null | awk '{ print tolower($1); exit }'
+  elif command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 "$1" 2>/dev/null | awk '{ print tolower($1); exit }'
+  elif command -v openssl >/dev/null 2>&1; then
+    openssl dgst -sha256 "$1" 2>/dev/null | awk '{ print tolower($NF); exit }'
+  else
+    return 1
+  fi
+}
+
+verify_release_checksum() {
+  verify_file=$1
+  verify_name=$2
+  # Load in this shell (not in the command-substitution subshell) so the cache persists.
+  load_release_sums
+  verify_expected=$(sums_lookup "$verify_name" 2>/dev/null || true)
+  if [ -z "$verify_expected" ]; then return 0; fi
+  verify_actual=$(sha256_file "$verify_file" 2>/dev/null || true)
+  if [ -z "$verify_actual" ]; then
+    warn "No SHA-256 tool available; skipping checksum verification for $verify_name."
+    return 0
+  fi
+  if [ "$verify_actual" = "$verify_expected" ]; then return 0; fi
+  printf 'error: Checksum verification failed for %s (expected %s, got %s).\n' "$verify_name" "$verify_expected" "$verify_actual" >&2
+  return 1
+}
+
+# Download a release asset, preferring the gzip-compressed form with SHA256SUMS
+# verification and falling back to the legacy uncompressed asset name.
+fetch_release_asset() {
+  asset_name=$1
+  asset_dest=$2
+  asset_label=${3:-vapecode}
+  asset_gz_name="${asset_name}.gz"
+  TMP_GZ="${asset_dest}.gz"
+  rm -f "$TMP_GZ" 2>/dev/null || true
+  if download_with_progress "${RELEASE_URL}/${asset_gz_name}" "$TMP_GZ" "$asset_label"; then
+    if ! verify_release_checksum "$TMP_GZ" "$asset_gz_name"; then
+      rm -f "$TMP_GZ" "$asset_dest" 2>/dev/null || true
+      TMP_GZ=""
+      return 1
+    fi
+    if ! command -v gzip >/dev/null 2>&1; then
+      printf 'error: gzip is required to decompress %s but was not found.\n' "$asset_gz_name" >&2
+      rm -f "$TMP_GZ" "$asset_dest" 2>/dev/null || true
+      TMP_GZ=""
+      return 1
+    fi
+    if ! gzip -dc "$TMP_GZ" > "$asset_dest" 2>/dev/null; then
+      printf 'error: Failed to decompress %s.\n' "$asset_gz_name" >&2
+      rm -f "$TMP_GZ" "$asset_dest" 2>/dev/null || true
+      TMP_GZ=""
+      return 1
+    fi
+    rm -f "$TMP_GZ" 2>/dev/null || true
+    TMP_GZ=""
+    return 0
+  fi
+  rm -f "$TMP_GZ" 2>/dev/null || true
+  TMP_GZ=""
+  if download_with_progress "${RELEASE_URL}/${asset_name}" "$asset_dest" "$asset_label"; then
+    if ! verify_release_checksum "$asset_dest" "$asset_name"; then
+      rm -f "$asset_dest" 2>/dev/null || true
+      return 1
+    fi
+    return 0
+  fi
   return 1
 }
 
@@ -492,13 +610,12 @@ fi
 
 NATIVE_OK=0
 if [ "$CURRENT" != "1" ] && [ -n "$OS" ] && [ -n "$ARCH" ]; then
-  NATIVE_URL="${RELEASE_URL}/vapecode-${OS}-${ARCH}${EXT}"
   NATIVE_STAGE="$INSTALL_DIR/vapecode-new${EXT}"
   STAGED=0
   if [ -n "${VAPECODE_NATIVE_BIN:-}" ] && [ -f "$VAPECODE_NATIVE_BIN" ]; then
     cp "$VAPECODE_NATIVE_BIN" "$NATIVE_STAGE" || fail "Failed to copy $VAPECODE_NATIVE_BIN"
     STAGED=1
-  elif download_with_progress "$NATIVE_URL" "$NATIVE_STAGE" vapecode; then
+  elif fetch_release_asset "vapecode-${OS}-${ARCH}${EXT}" "$NATIVE_STAGE" vapecode; then
     STAGED=1
   else
     rm -f "$NATIVE_STAGE"
@@ -549,7 +666,7 @@ if [ "$CURRENT" != "1" ] && [ -z "$TARGET_PATH" ]; then
   if [ -n "${VAPECODE_BUNDLE:-}" ] && [ -f "$VAPECODE_BUNDLE" ]; then
     cp "$VAPECODE_BUNDLE" "$BUNDLE_STAGE" || fail "Failed to copy $VAPECODE_BUNDLE"
     STAGED=1
-  elif download_with_progress "${RELEASE_URL}/vapecode.mjs" "$BUNDLE_STAGE" vapecode; then
+  elif fetch_release_asset "vapecode.mjs" "$BUNDLE_STAGE" vapecode; then
     STAGED=1
   fi
   if [ "$STAGED" != "1" ]; then

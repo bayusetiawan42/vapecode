@@ -3,7 +3,8 @@
 // Mirrors install.sh / install.ps1 in TypeScript so `vapecode install` and
 // `vapecode update` work identically without shell scripts.
 import { execFile } from 'node:child_process';
-import { createWriteStream } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { createReadStream, createWriteStream } from 'node:fs';
 import {
   appendFile,
   chmod,
@@ -20,6 +21,7 @@ import { basename, join } from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
+import { createGunzip } from 'node:zlib';
 import type { VapecodeProgress } from './progress.js';
 import { ensureWarp, isWarpSetupSkipped } from './warpSetup.js';
 
@@ -148,6 +150,95 @@ async function downloadFile(
     await rm(dest, { force: true }).catch(() => {});
     return false;
   }
+}
+
+type ChecksumMap = Map<string, string>;
+
+// Fetch and parse the release's GNU-format SHA256SUMS file. Returns undefined
+// when the release predates checksums or the network is unavailable, making
+// verification best-effort for old releases.
+async function fetchChecksums(releaseUrl: string): Promise<ChecksumMap | undefined> {
+  try {
+    const response = await fetch(`${releaseUrl}/SHA256SUMS`, {
+      redirect: 'follow',
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!response.ok) return undefined;
+    const text = await response.text();
+    const sums: ChecksumMap = new Map();
+    for (const rawLine of text.split(/\r?\n/)) {
+      const match = rawLine.trim().match(/^([a-fA-F0-9]{64})\s+\*?(.+?)\s*$/);
+      if (match) sums.set(match[2].toLowerCase(), match[1].toLowerCase());
+    }
+    return sums;
+  } catch {
+    return undefined;
+  }
+}
+
+async function sha256File(filePath: string): Promise<string> {
+  const hash = createHash('sha256');
+  await pipeline(createReadStream(filePath), hash);
+  return hash.digest('hex');
+}
+
+async function gunzipFile(src: string, dest: string): Promise<void> {
+  await pipeline(createReadStream(src), createGunzip(), createWriteStream(dest));
+}
+
+async function verifyChecksum(
+  filePath: string,
+  fileName: string,
+  sums: ChecksumMap | undefined,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const expected = sums?.get(fileName.toLowerCase());
+  if (!expected) return { ok: true };
+  const actual = await sha256File(filePath).catch(() => undefined);
+  if (!actual || actual.toLowerCase() !== expected) {
+    await rm(filePath, { force: true }).catch(() => {});
+    return { ok: false, error: `Checksum verification failed for ${fileName}` };
+  }
+  return { ok: true };
+}
+
+interface ReleaseAssetDownload {
+  ok: boolean;
+  error?: string;
+}
+
+// Downloads a release asset preferring the gzip-compressed variant, then
+// falling back to the legacy raw name for older releases. Checksums are
+// verified when present in SHA256SUMS.
+async function downloadReleaseAsset(
+  releaseUrl: string,
+  assetName: string,
+  destPath: string,
+  sums: ChecksumMap | undefined,
+  onProgress?: (ratio: number) => void,
+): Promise<ReleaseAssetDownload> {
+  const gzName = `${assetName}.gz`;
+  const gzPath = `${destPath}.gz`;
+  const gzOk = await downloadFile(`${releaseUrl}/${gzName}`, gzPath, onProgress);
+  if (gzOk) {
+    const verified = await verifyChecksum(gzPath, gzName, sums);
+    if (!verified.ok) return { ok: false, error: verified.error };
+    try {
+      await gunzipFile(gzPath, destPath);
+    } catch {
+      await rm(gzPath, { force: true }).catch(() => {});
+      await rm(destPath, { force: true }).catch(() => {});
+      return { ok: false, error: `Failed to decompress ${gzName}` };
+    }
+    await rm(gzPath, { force: true }).catch(() => {});
+    return { ok: true };
+  }
+  await rm(gzPath, { force: true }).catch(() => {});
+
+  const rawOk = await downloadFile(`${releaseUrl}/${assetName}`, destPath, onProgress);
+  if (!rawOk) return { ok: false };
+  const verified = await verifyChecksum(destPath, assetName, sums);
+  if (!verified.ok) return { ok: false, error: verified.error };
+  return { ok: true };
 }
 
 // Replace `dest` with `src`, working around the Windows lock on a running
@@ -347,6 +438,13 @@ export async function installVapecode(
   const messages: string[] = [];
   const releaseUrl = getReleaseUrl();
   const force = options.force ?? false;
+  let nativeError: string | undefined;
+  let checksumError: string | undefined;
+  let checksumsPromise: Promise<ChecksumMap | undefined> | undefined;
+  const getChecksums = () => {
+    checksumsPromise ??= fetchChecksums(releaseUrl);
+    return checksumsPromise;
+  };
 
   log(`Installing Vapecode into ${installDir} ...`);
   await mkdir(installDir, { recursive: true });
@@ -377,12 +475,20 @@ export async function installVapecode(
     } else {
       log(`Downloading ${assetName} ...`);
       progress(0);
-      nativeOk = await downloadFile(
-        `${releaseUrl}/${assetName}`,
+      const download = await downloadReleaseAsset(
+        releaseUrl,
+        assetName,
         staged,
+        await getChecksums(),
         ratio => progress(Math.round(ratio * 85)),
       );
-      if (nativeOk) progress(85);
+      nativeOk = download.ok;
+      if (nativeOk) {
+        progress(85);
+      } else if (download.error) {
+        nativeError = download.error;
+        log(download.error);
+      }
     }
 
     if (nativeOk) {
@@ -457,20 +563,32 @@ export async function installVapecode(
   } else {
     log('Downloading vapecode.mjs ...');
     progress(0);
-    bundleOk = await downloadFile(`${releaseUrl}/vapecode.mjs`, stagedBundle, ratio =>
-      progress(Math.round(ratio * 85)),
+    const download = await downloadReleaseAsset(
+      releaseUrl,
+      'vapecode.mjs',
+      stagedBundle,
+      await getChecksums(),
+      ratio => progress(Math.round(ratio * 85)),
     );
-    if (bundleOk) progress(85);
+    bundleOk = download.ok;
+    if (bundleOk) {
+      progress(85);
+    } else if (download.error) {
+      checksumError = download.error;
+      log(download.error);
+    }
   }
 
   if (!bundleOk) {
     const message = 'Failed to download Vapecode release assets. Check your network and try again.';
     log(message);
+    const detail = checksumError ?? nativeError;
+    const failureMessages = detail ? [detail, message] : [message];
     return {
       ok: false,
       installDir,
       launcher: join(binDir, isWindows ? 'vapecode.cmd' : 'vapecode'),
-      messages: [message],
+      messages: failureMessages,
     };
   }
 
