@@ -4,7 +4,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Overview
 
-Vapecode is a standalone CLI coding agent: a partially reconstructed Claude Code codebase (from leaked source maps — many modules are stubs, some files carry inline base64 sourcemaps and are huge single-line blobs) re-plugged onto an OpenCode model backend. Interactive startup requires an OpenCode `/connect` sign-in (device OAuth, prompted at first launch — never during installation) to use unlimited free models via the embedded OpenHop gateway; no Anthropic account is required. Product name/version `0.5.1-opencode` lives in `MACRO` (`src/macro.ts`, single source of truth; `scripts/bun-preload.mjs` for dev, build scripts/bundle import it for bundles) and is printed with a ` (Vapecode)` suffix by `--version`. Runtime/toolchain requirement: Bun 1.5+.
+Vapecode is a standalone CLI coding agent: a partially reconstructed Claude Code codebase (from leaked source maps — many modules are stubs, some files carry inline base64 sourcemaps and are huge single-line blobs) re-plugged onto an OpenCode model backend. Interactive startup requires an OpenCode `/connect` sign-in (device OAuth, prompted at first launch — never during installation) to use unlimited free models via the embedded OpenHop gateway; no Anthropic account is required. Product name/version `0.5.2-opencode` lives in `MACRO` (`src/macro.ts`, single source of truth; `scripts/bun-preload.mjs` for dev, build scripts/bundle import it for bundles) and is printed with a ` (Vapecode)` suffix by `--version`. Runtime/toolchain requirement: Bun 1.5+.
 
 ## Commands
 

@@ -4,13 +4,14 @@ import { createServer, request as httpRequest, type Server } from 'node:http'
 import net from 'node:net'
 import { connect as tlsConnect } from 'node:tls'
 import { fetch as undiciFetch, ProxyAgent, type Dispatcher } from 'undici'
-import { findWarpCli, hopWarpOnce } from './warp.js'
+import { findWarpCli, hopWarpOnce, repairWarpConnection } from './warp.js'
 import { hopTorOnce, parseHostPort, torControlAddress } from './tor.js'
 import { burnedBlockCount, isBurnedBlock, markBurnedBlock, normalizeEgressBlock, parseCloudflareTrace, type EgressIdentity } from './identity.js'
 
 const DEFAULT_WARP_SOCKS = '127.0.0.1:40000'
 const DEFAULT_TOR_SOCKS = '127.0.0.1:9050'
 const WARP_RECHECK_MS = 30_000
+const WARP_RECOVERY_COOLDOWN_MS = 10_000
 const DEFAULT_MAX_FREE_LIMIT_ROTATIONS = 3
 const DEFAULT_HOP_TRIES = 8
 interface TraceEndpoint {
@@ -26,8 +27,9 @@ const TRACE_ENDPOINTS: TraceEndpoint[] = [
 ]
 const DEFAULT_TRACE_TIMEOUT_MS = 4_000
 const DEFAULT_PROBE_BUDGET_MS = 8_000
-const DEFAULT_ROTATION_BUDGET_MS = 30_000
+const DEFAULT_ROTATION_BUDGET_MS = 90_000
 const DEFAULT_PROXY_WAIT_MS = 6_000
+const SAME_BLOCK_RECHECK_DELAY_MS = 300
 const RECENT_EVENT_LIMIT = 12
 const GATEWAY_TOKEN_HEADER = 'x-openhop-token'
 const GATEWAY_TOKEN = randomBytes(32).toString('base64url')
@@ -133,6 +135,8 @@ let proxyRoundRobin = 0
 let rotationEpoch = 0
 let activeFetches = 0
 let rotationPromise: Promise<boolean> | undefined
+let warpRecoveryPromise: Promise<boolean> | undefined
+let warpRecoveryCooldownUntil = 0
 let lastRotationError: string | undefined
 let lastEgressBlock: string | undefined
 let cachedIdentity: EgressIdentity | undefined
@@ -164,6 +168,10 @@ function explicitProxyAddress(): string | undefined {
   return value || undefined
 }
 
+function defaultWarpSocks(): string {
+  return process.env.VAPECODE_OPENHOP_WARP_SOCKS?.trim() || DEFAULT_WARP_SOCKS
+}
+
 function explicitRotationMode(): 'warp' | 'tor' | 'none' | undefined {
   const explicit = process.env.VAPECODE_OPENHOP_ROTATION?.trim().toLowerCase()
   if (explicit === 'tor' || explicit === 'warp' || explicit === 'none') return explicit
@@ -181,7 +189,7 @@ export function resolveEgressProxyAddresses(): string[] {
       .filter(Boolean)
     if (list.length > 0) return list
   }
-  return [rotationMode() === 'tor' ? DEFAULT_TOR_SOCKS : DEFAULT_WARP_SOCKS]
+  return [rotationMode() === 'tor' ? DEFAULT_TOR_SOCKS : defaultWarpSocks()]
 }
 
 export function resolveEgressProxyAddress(): string {
@@ -443,6 +451,39 @@ async function connectViaSocks5(
   }
 }
 
+async function probeSocks5Proxy(
+  proxyAddress: string,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  throwIfAborted(signal)
+  const address = parseHostPort(proxyAddress, 40000)
+  let socket: net.Socket | undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const onAbort = () => {
+    const reason = signal ? abortReason(signal) : new DOMException('Aborted', 'AbortError')
+    socket?.destroy(reason instanceof Error ? reason : new Error(String(reason)))
+  }
+  try {
+    socket = await connectDirect(address.host, address.port, signal)
+    signal?.addEventListener('abort', onAbort, { once: true })
+    const reader = new SocketReader(socket)
+    timer = setTimeout(() => {
+      socket?.destroy(new Error(`SOCKS5 handshake with ${proxyAddress} timed out`))
+    }, 2_000)
+    socket.write(Buffer.from([0x05, 0x01, 0x00]))
+    const method = await reader.read(2)
+    reader.detach()
+    return method[0] === 0x05 && method[1] === 0x00
+  } catch (error) {
+    if (signal?.aborted) throw abortReason(signal)
+    return false
+  } finally {
+    if (timer) clearTimeout(timer)
+    signal?.removeEventListener('abort', onAbort)
+    socket?.destroy()
+  }
+}
+
 async function warpIsAvailable(
   proxyAddress: string = selectedProxyAddress(),
   signal?: AbortSignal,
@@ -471,6 +512,77 @@ function hasExplicitEgressProxy(): boolean {
   if (explicitProxyAddress()) return true
   const mode = explicitRotationMode()
   return mode === 'warp' || mode === 'tor'
+}
+
+function canRepairWarpProxy(proxyAddress: string): boolean {
+  if (isOpenHopDisabled()) return false
+  if (rotationMode() === 'tor') return false
+  if (explicitProxyAddress()) return false
+  if (proxyAddress !== defaultWarpSocks()) return false
+  return Boolean(findWarpCli())
+}
+
+/**
+ * Bring the default WARP tunnel back when the local proxy port stops answering.
+ * Single-flight and cooled down after a failed attempt so a failed daemon
+ * cannot spawn a storm of reconnects; the underlying install is never reset.
+ */
+async function recoverWarpProxy(
+  forceReconnect: boolean,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  if (isOpenHopDisabled() || rotationPromise) return false
+  if (warpRecoveryPromise) {
+    try {
+      return await raceWithAbort(warpRecoveryPromise, signal)
+    } catch (error) {
+      if (signal?.aborted) throw error
+      return false
+    }
+  }
+  if (Date.now() < warpRecoveryCooldownUntil) return false
+
+  const proxyAddress = defaultWarpSocks()
+  const attempt = (async () => {
+    recordEvent(
+      'proxy',
+      `WARP proxy ${proxyAddress} unavailable — restoring WARP connection`,
+    )
+    try {
+      const result = await repairWarpConnection({
+        forceReconnect,
+        proxyPort: 40000,
+      })
+      if (!result.ok) {
+        throw new Error(result.output || 'WARP did not reconnect')
+      }
+      const ready = await waitForEgressProxy(proxyAddress)
+      if (!ready) {
+        throw new Error(`WARP proxy ${proxyAddress} still unreachable after reconnect`)
+      }
+      proxyAvailability.set(proxyAddress, { available: true, checkedAt: Date.now() })
+      warpRecoveryCooldownUntil = 0
+      recordEvent('proxy', `WARP proxy ${proxyAddress} restored`)
+      return true
+    } catch (error: any) {
+      warpRecoveryCooldownUntil = Date.now() + WARP_RECOVERY_COOLDOWN_MS
+      recordEvent(
+        'proxy',
+        `WARP proxy ${proxyAddress} repair failed: ${error?.message ?? String(error)}`,
+      )
+      return false
+    }
+  })()
+  warpRecoveryPromise = attempt
+  void attempt.finally(() => {
+    if (warpRecoveryPromise === attempt) warpRecoveryPromise = undefined
+  })
+  try {
+    return await raceWithAbort(attempt, signal)
+  } catch (error) {
+    if (signal?.aborted) throw error
+    return false
+  }
 }
 
 function isOpenCodeHost(host: string): boolean {
@@ -505,7 +617,7 @@ function egressPoolCandidates(): EgressCandidate[] {
         return { address, mode }
       })
   }
-  const candidates: EgressCandidate[] = [{ address: DEFAULT_WARP_SOCKS, mode: 'warp' }]
+  const candidates: EgressCandidate[] = [{ address: defaultWarpSocks(), mode: 'warp' }]
   if (process.env.VAPECODE_OPENHOP_TOR_CONTROL?.trim()) {
     candidates.push({ address: DEFAULT_TOR_SOCKS, mode: 'tor' })
   }
@@ -552,37 +664,59 @@ async function connectEgress(
   throwIfAborted(signal)
   let proxyAddress = selectedProxyAddress()
   const failClosed = forceProxy || hasExplicitEgressProxy() || isOpenCodeHost(host)
+  let proxyAvailable = false
 
-  if (!isOpenHopDisabled() && !(await warpIsAvailable(proxyAddress, signal))) {
-    const healthy = await selectHealthyEgress()
-    const candidate = healthy >= 0 ? egressPoolCandidates()[healthy] : undefined
-    if (candidate) {
-      proxyAddress = candidate.address
-      proxyRoundRobin = healthy
-      proxyAvailability.set(proxyAddress, { available: true, checkedAt: Date.now() })
-      recordEvent('proxy', `Failed over to ${proxyAddress} (${candidate.mode})`)
+  if (!isOpenHopDisabled()) {
+    proxyAvailable = await warpIsAvailable(proxyAddress, signal)
+    if (!proxyAvailable) {
+      const healthy = await selectHealthyEgress()
+      const candidate = healthy >= 0 ? egressPoolCandidates()[healthy] : undefined
+      if (candidate) {
+        proxyAddress = candidate.address
+        proxyRoundRobin = healthy
+        proxyAvailability.set(proxyAddress, { available: true, checkedAt: Date.now() })
+        recordEvent('proxy', `Failed over to ${proxyAddress} (${candidate.mode})`)
+        proxyAvailable = true
+      }
+    }
+    // A freshly booted or briefly stalled WARP daemon can refuse the proxy
+    // port before any request can rotate; restore the tunnel before failing closed.
+    if (!proxyAvailable && canRepairWarpProxy(proxyAddress)) {
+      proxyAvailable = await recoverWarpProxy(true, signal)
     }
   }
 
-  if (!isOpenHopDisabled() && (await warpIsAvailable(proxyAddress, signal))) {
-    try {
-      const socket = await connectViaSocks5(proxyAddress, host, port, signal)
-      hopStats.proxyConnections += 1
-      return trackUpstream(socket)
-    } catch (error) {
-      if (signal?.aborted) throw error
-      // WARP/Tor can be installed but disconnected; direct egress keeps the CLI usable,
-      // unless the user explicitly configured a proxy/rotation (then fail closed).
-      proxyAvailability.set(proxyAddress, { available: false, checkedAt: Date.now() })
-      hopStats.proxyFailures += 1
-      if (failClosed) {
-        recordEvent('proxy', `Proxy ${proxyAddress} unreachable — refusing direct egress`)
-        throw new Error(
-          `Egress proxy ${proxyAddress} is unreachable: ${error?.message ?? String(error)}`,
-        )
+  if (proxyAvailable) {
+    let lastError: unknown
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      try {
+        const socket = await connectViaSocks5(proxyAddress, host, port, signal)
+        hopStats.proxyConnections += 1
+        return trackUpstream(socket)
+      } catch (error) {
+        if (signal?.aborted) throw error
+        lastError = error
+        if (
+          attempt === 0 &&
+          canRepairWarpProxy(proxyAddress) &&
+          (await recoverWarpProxy(true, signal))
+        ) {
+          continue
+        }
+        break
       }
-      recordEvent('proxy', `Proxy ${proxyAddress} unreachable — using direct egress`)
     }
+    // WARP/Tor can be installed but disconnected; direct egress keeps the CLI usable,
+    // unless the user explicitly configured a proxy/rotation (then fail closed).
+    proxyAvailability.set(proxyAddress, { available: false, checkedAt: Date.now() })
+    hopStats.proxyFailures += 1
+    if (failClosed) {
+      recordEvent('proxy', `Proxy ${proxyAddress} unreachable — refusing direct egress`)
+      throw new Error(
+        `Egress proxy ${proxyAddress} is unreachable: ${(lastError as any)?.message ?? String(lastError)}`,
+      )
+    }
+    recordEvent('proxy', `Proxy ${proxyAddress} unreachable — using direct egress`)
   } else if (failClosed) {
     hopStats.proxyFailures += 1
     recordEvent('proxy', `Proxy ${proxyAddress} unavailable — refusing direct egress`)
@@ -1311,17 +1445,16 @@ function proxyWaitMs(): number {
 async function waitForEgressProxy(
   proxyAddress: string = selectedProxyAddress(),
 ): Promise<boolean> {
-  const address = parseHostPort(proxyAddress, 40000)
   const deadline = Date.now() + proxyWaitMs()
-  while (Date.now() < deadline) {
+  do {
     try {
-      const socket = await connectDirect(address.host, address.port)
-      socket.destroy()
-      return true
+      if (await probeSocks5Proxy(proxyAddress)) return true
     } catch {
-      await new Promise(resolve => setTimeout(resolve, 250))
+      // Retry until the proxy answers the SOCKS5 greeting or the wait expires.
     }
-  }
+    if (Date.now() >= deadline) break
+    await new Promise(resolve => setTimeout(resolve, 250))
+  } while (Date.now() < deadline)
   return false
 }
 
@@ -1371,6 +1504,19 @@ function rotationBackoffMs(attempt: number): number {
 
 function sleepMs(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms))
+}
+
+async function pauseBeforeNextHop(
+  attempt: number,
+  tries: number,
+  deadline: number,
+): Promise<void> {
+  if (attempt >= tries) return
+  const delay = rotationBackoffMs(attempt - 1)
+  if (delay <= 0) return
+  const remaining = deadline - Date.now()
+  if (remaining <= 0) return
+  await sleepMs(Math.min(delay, remaining))
 }
 
 function hopTries(): number {
@@ -1450,6 +1596,7 @@ async function rotateForFreeLimit(confirmedBurn = false): Promise<boolean> {
             recordEvent('error', `Rotation failed (${mode}): ${hop.output.slice(0, 120)}`)
             // A missing CLI never fixes itself inside this loop.
             if (/not found|no such file/i.test(hop.output)) break
+            await pauseBeforeNextHop(attempt, tries, deadline)
             continue
           }
           if (Date.now() >= deadline) {
@@ -1461,13 +1608,25 @@ async function rotateForFreeLimit(confirmedBurn = false): Promise<boolean> {
           if (!ready) {
             lastRotationError = `egress proxy (${proxyAddress}) is not accepting connections`
             recordEvent('error', `Rotation failed: ${lastRotationError}`)
+            await pauseBeforeNextHop(attempt, tries, deadline)
             continue
           }
           proxyAvailability.set(proxyAddress, { available: true, checkedAt: Date.now() })
-          const after = canProbe
+          let after = canProbe
             ? await probeEgressIdentity().catch(() => undefined)
             : undefined
-          const afterBlock = normalizeEgressBlock(after?.address)
+          let afterBlock = normalizeEgressBlock(after?.address)
+          if (canProbe && beforeBlock && afterBlock === beforeBlock) {
+            // A probe taken while the old tunnel is still draining can report
+            // the previous block. Recheck once after a short settle before
+            // spending another key rotation on the same answer.
+            await sleepMs(SAME_BLOCK_RECHECK_DELAY_MS)
+            const recheck = await probeEgressIdentity().catch(() => undefined)
+            if (recheck) {
+              after = recheck
+              afterBlock = normalizeEgressBlock(recheck.address) ?? afterBlock
+            }
+          }
           if (!afterBlock) {
             if (!canProbe || !beforeBlock) {
               // No trace reachable: nothing to measure against, so trust the
@@ -1481,6 +1640,7 @@ async function rotateForFreeLimit(confirmedBurn = false): Promise<boolean> {
             }
             lastRotationError = 'could not read the egress address after rotating'
             recordEvent('error', `Rotation try ${attempt}: ${lastRotationError}`)
+            await pauseBeforeNextHop(attempt, tries, deadline)
             continue
           }
           if (mode === 'warp' && after?.warp === 'off') {
@@ -1494,11 +1654,13 @@ async function rotateForFreeLimit(confirmedBurn = false): Promise<boolean> {
           if (beforeBlock && afterBlock === beforeBlock) {
             lastRotationError = `Cloudflare handed back the same block (${afterBlock})`
             recordEvent('rotation', `Rotation try ${attempt}: ${lastRotationError}`)
+            await pauseBeforeNextHop(attempt, tries, deadline)
             continue
           }
           if (isBurnedBlock(afterBlock)) {
             lastRotationError = `rotated into a block already used up today (${afterBlock})`
             recordEvent('rotation', `Rotation try ${attempt}: ${lastRotationError}`)
+            await pauseBeforeNextHop(attempt, tries, deadline)
             continue
           }
           applyFreshEgress()

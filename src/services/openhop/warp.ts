@@ -10,9 +10,27 @@ export interface WarpHopResult {
 
 const WARP_COMMAND_TIMEOUT_MS = 20_000
 const WARP_CONNECT_TIMEOUT_MS = 45_000
+const WARP_REPAIR_WAIT_MS = 10_000
+const WARP_POST_CONNECT_SETTLE_MS = 1_500
+const WARP_STATUS_POLL_MS = 300
+const WARP_PROXY_PORT = 40000
 
 function sleep(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms))
+}
+
+function warpPostConnectSettleMs(): number {
+  const raw = process.env.VAPECODE_WARP_POST_CONNECT_SETTLE_MS?.trim()
+  if (!raw) return WARP_POST_CONNECT_SETTLE_MS
+  const value = Number(raw)
+  return Number.isFinite(value) && value >= 0 ? value : WARP_POST_CONNECT_SETTLE_MS
+}
+
+function warpRepairWaitMs(): number {
+  const raw = process.env.VAPECODE_WARP_REPAIR_WAIT_MS?.trim()
+  if (!raw) return WARP_REPAIR_WAIT_MS
+  const value = Number(raw)
+  return Number.isFinite(value) && value > 0 ? value : WARP_REPAIR_WAIT_MS
 }
 
 export function findWarpCli(): string | undefined {
@@ -253,14 +271,120 @@ async function readWarpStatus(
   return { connected, raw: output }
 }
 
-async function waitForConnected(warpBin: string): Promise<boolean> {
-  const deadline = Date.now() + WARP_CONNECT_TIMEOUT_MS
+async function waitForConnected(
+  warpBin: string,
+  timeoutMs: number = WARP_CONNECT_TIMEOUT_MS,
+): Promise<boolean> {
+  // warp-cli connect can return before the daemon leaves the old session, and
+  // the first status read then still reports the pre-hop Connected state.
+  const settleMs = warpPostConnectSettleMs()
+  if (settleMs > 0) await sleep(settleMs)
+  const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
     const status = await readWarpStatus(warpBin)
     if (status.connected) return true
-    await sleep(300)
+    await sleep(WARP_STATUS_POLL_MS)
   }
   return false
+}
+
+async function ensureWarpProxySettings(
+  warpBin: string,
+  proxyPort: number,
+): Promise<string[]> {
+  const logs: string[] = []
+  const { code, output } = await runWarp(warpBin, ['-j', 'settings', 'list'], 10_000)
+  if (code !== 0) return logs
+  const start = output.indexOf('{')
+  const end = output.lastIndexOf('}')
+  if (start === -1 || end <= start) return logs
+  let settings: any
+  try {
+    const parsed = JSON.parse(output.slice(start, end + 1))
+    settings = parsed?.settings ?? parsed
+  } catch {
+    return logs
+  }
+  if (!settings || typeof settings !== 'object') return logs
+  if (
+    typeof settings.operation_mode === 'string' &&
+    settings.operation_mode.trim().toLowerCase() !== 'proxy'
+  ) {
+    const result = await runWarp(warpBin, ['mode', 'proxy'], 10_000)
+    if (result.output) logs.push(result.output)
+  }
+  if (
+    settings.proxy_port !== undefined &&
+    Number(settings.proxy_port) !== proxyPort
+  ) {
+    const result = await runWarp(warpBin, ['proxy', 'port', String(proxyPort)], 10_000)
+    if (result.output) logs.push(result.output)
+  }
+  return logs
+}
+
+/**
+ * Restore a dead or disconnected WARP tunnel without touching its registration.
+ * The first stage reconnects the existing session; if that does not bring the
+ * tunnel back, a second stage resets the endpoint and rotates keys once.
+ *
+ * Settings are written only when they differ: every `warp-cli settings` write
+ * drops the tunnel, so a healthy Connected state is never disturbed here.
+ */
+export async function repairWarpConnection(
+  options: { forceReconnect?: boolean; proxyPort?: number } = {},
+): Promise<WarpHopResult> {
+  const warpBin = findWarpCli()
+  if (!warpBin) return { ok: false, output: 'warp-cli not found' }
+  const logs: string[] = []
+  const record = (result: { code: number; output: string }) => {
+    if (result.output) logs.push(result.output)
+  }
+  const forceReconnect = options.forceReconnect === true
+  const proxyPort = options.proxyPort ?? WARP_PROXY_PORT
+  const waitMs = warpRepairWaitMs()
+
+  let status = await readWarpStatus(warpBin)
+  if (!forceReconnect && status.connected) {
+    return { ok: true, output: status.raw || logs.join('\n') }
+  }
+  // Let an in-flight boot handshake finish before disconnecting it.
+  if (/connecting|reconnecting/.test(status.raw.toLowerCase())) {
+    if (await waitForConnected(warpBin, waitMs)) {
+      return { ok: true, output: logs.join('\n') || status.raw }
+    }
+  }
+
+  const settingLogs = await ensureWarpProxySettings(warpBin, proxyPort)
+  logs.push(...settingLogs)
+
+  if (!forceReconnect) {
+    status = await readWarpStatus(warpBin)
+    if (status.connected) return { ok: true, output: logs.join('\n') || status.raw }
+    record(await runWarp(warpBin, ['connect']))
+    if (await waitForConnected(warpBin, waitMs)) {
+      return { ok: true, output: logs.join('\n') }
+    }
+  } else {
+    record(await runWarp(warpBin, ['disconnect']))
+    await sleep(1000)
+    record(await runWarp(warpBin, ['connect']))
+    if (await waitForConnected(warpBin, waitMs)) {
+      return { ok: true, output: logs.join('\n') }
+    }
+  }
+
+  // Still unreachable: reset the endpoint and rotate keys once, keeping the
+  // registration intact.
+  record(await runWarp(warpBin, ['disconnect']))
+  await sleep(1000)
+  record(await runWarp(warpBin, ['tunnel', 'endpoint', 'reset']))
+  record(await runWarp(warpBin, ['tunnel', 'rotate-keys']))
+  record(await runWarp(warpBin, ['connect']))
+  if (await waitForConnected(warpBin, waitMs)) {
+    return { ok: true, output: logs.join('\n') }
+  }
+  return { ok: false, output: logs.join('\n') || 'WARP did not reconnect' }
 }
 
 /**

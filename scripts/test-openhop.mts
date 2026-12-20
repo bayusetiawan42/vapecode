@@ -383,6 +383,7 @@ try {
   process.env.VAPECODE_OPENHOP_PROBE = '0'
   process.env.VAPECODE_OPENHOP_SOCKS = `127.0.0.1:${socksPort}`
   process.env.VAPECODE_WARP_CLI = fakeWarpCli
+  process.env.VAPECODE_WARP_POST_CONNECT_SETTLE_MS = '0'
   process.env.FAKE_WARP_LOG = fakeWarpLog
   process.env.VAPECODE_OPENHOP_MAX_ROTATIONS = '2'
   // Tests target loopback mock servers through the gateway; allowlist them.
@@ -1085,7 +1086,11 @@ try {
         timeoutMs: number,
       ) => Promise<{ code: number; output: string }>)
     | undefined
+  const hopWarpOnce = (warpModule as any).hopWarpOnce as
+    | (() => Promise<{ ok: boolean; output: string }>)
+    | undefined
   assert.equal(typeof runCommand, 'function')
+  assert.equal(typeof hopWarpOnce, 'function')
   const argResult = await runCommand!(
     argEchoCli,
     [`hello & echo pwned > ${injectionMarker}`],
@@ -1109,6 +1114,85 @@ try {
     'timed out WARP command must not leave a surviving child process',
   )
   console.log('PASS WARP command quoting and timeout process-tree cleanup')
+
+  // 17b. hopWarpOnce waits out the post-connect settle instead of trusting a
+  //      stale Connected status left over from the previous tunnel session.
+  const statefulWarpScript = join(tempRoot, 'stateful-warp.mjs')
+  const statefulWarpState = join(tempRoot, 'stateful-warp-state.json')
+  const statefulWarpLog = join(tempRoot, 'stateful-warp.log')
+  const statefulWarpCli = join(
+    tempRoot,
+    process.platform === 'win32' ? 'stateful-warp.cmd' : 'stateful-warp.sh',
+  )
+  writeFileSync(
+    statefulWarpScript,
+    [
+      "import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'",
+      `const statePath = ${JSON.stringify(statefulWarpState)}`,
+      `const logPath = ${JSON.stringify(statefulWarpLog)}`,
+      'const args = process.argv.slice(2)',
+      'const now = Date.now()',
+      'const state = existsSync(statePath) ? JSON.parse(readFileSync(statePath, "utf8")) : {}',
+      'if (args.includes("connect")) {',
+      '  writeFileSync(statePath, JSON.stringify({ connectAt: now }))',
+      '  appendFileSync(logPath, `connect|${now}\\n`)',
+      '  console.log("Success")',
+      '  process.exit(0)',
+      '}',
+      'if (args.includes("status")) {',
+      '  const connectAt = Number(state.connectAt ?? 0)',
+      '  const age = connectAt ? now - connectAt : 0',
+      '  const status = age < 180 ? "Connected" : age < 500 ? "Connecting" : "Connected"',
+      '  appendFileSync(logPath, `status|${now}|${status}\\n`)',
+      '  console.log(JSON.stringify({ status }))',
+      '  process.exit(0)',
+      '}',
+      'appendFileSync(logPath, `${args.join(" ")}|${now}\\n`)',
+      'console.log("Success")',
+      '',
+    ].join('\n'),
+  )
+  if (process.platform === 'win32') {
+    writeFileSync(
+      statefulWarpCli,
+      `@echo off\r\n"${process.execPath}" "${statefulWarpScript}" %*\r\n`,
+    )
+  } else {
+    writeFileSync(
+      statefulWarpCli,
+      `#!/bin/sh\nexec "${process.execPath}" "${statefulWarpScript}" "$@"\n`,
+      { mode: 0o755 },
+    )
+  }
+  const savedStatefulWarpCli = process.env.VAPECODE_WARP_CLI
+  const savedStatefulWarpSettle = process.env.VAPECODE_WARP_POST_CONNECT_SETTLE_MS
+  try {
+    process.env.VAPECODE_WARP_CLI = statefulWarpCli
+    process.env.VAPECODE_WARP_POST_CONNECT_SETTLE_MS = '300'
+    const settledHop = await hopWarpOnce!()
+    assert.equal(settledHop.ok, true)
+    const statefulLines = readFileSync(statefulWarpLog, 'utf8').trim().split('\n')
+    const connectAt = Number(
+      statefulLines.find(line => line.startsWith('connect|'))?.split('|')[1],
+    )
+    const firstStatusAt = Number(
+      statefulLines.find(line => line.startsWith('status|'))?.split('|')[1],
+    )
+    assert(Number.isFinite(connectAt) && Number.isFinite(firstStatusAt))
+    assert(
+      firstStatusAt - connectAt >= 250,
+      `expected post-connect settle before status, got ${firstStatusAt - connectAt}ms`,
+    )
+    console.log('PASS WARP hop waits out stale Connected before polling status')
+  } finally {
+    if (savedStatefulWarpCli === undefined) delete process.env.VAPECODE_WARP_CLI
+    else process.env.VAPECODE_WARP_CLI = savedStatefulWarpCli
+    if (savedStatefulWarpSettle === undefined) {
+      delete process.env.VAPECODE_WARP_POST_CONNECT_SETTLE_MS
+    } else {
+      process.env.VAPECODE_WARP_POST_CONNECT_SETTLE_MS = savedStatefulWarpSettle
+    }
+  }
 
   // 18. Probe-backed rotation verification: only a changed, unburnt block is
   //     accepted, WARP leaks stop the loop, confirmed exhaustion burns the block
@@ -1192,7 +1276,14 @@ try {
     const before18c = '2a09:bac5:1803:0001::1'
     const stale18c = before18c
     const fresh18c = '2a09:bac5:1803:0002::1'
-    traceQueue.push({ ip: before18c }, { ip: stale18c }, { ip: fresh18c })
+    // Same-block answer once, then the post-hop recheck confirms it is still
+    // the old block; the next hop lands on the fresh block.
+    traceQueue.push(
+      { ip: before18c },
+      { ip: stale18c },
+      { ip: stale18c },
+      { ip: fresh18c },
+    )
     const hopsBefore18c = warpHopCount()
     response = await egress.openHopFetch(directUrl, {
       method: 'POST',
@@ -1296,6 +1387,117 @@ try {
     resetTrace()
     identity.clearBurnedBlocks()
     restoreProbeEnv()
+  }
+
+  // 19. A dead WARP proxy triggers on-demand tunnel recovery before failing closed.
+  const savedRecoveryEnv = {
+    socks: process.env.VAPECODE_OPENHOP_SOCKS,
+    openhopSocks: process.env.OPENHOP_SOCKS_PROXY,
+    warpSocks: process.env.VAPECODE_OPENHOP_WARP_SOCKS,
+    rotation: process.env.VAPECODE_OPENHOP_ROTATION,
+    proxyWait: process.env.VAPECODE_OPENHOP_PROXY_WAIT_MS,
+    repairWait: process.env.VAPECODE_WARP_REPAIR_WAIT_MS,
+  }
+  let recoverySocksServer: net.Server | undefined
+  let recoveryRefusedServer: net.Server | undefined
+  let recoveryRefusedTimer: ReturnType<typeof setTimeout> | undefined
+  try {
+    delete process.env.VAPECODE_OPENHOP_SOCKS
+    delete process.env.OPENHOP_SOCKS_PROXY
+    process.env.VAPECODE_OPENHOP_ROTATION = 'warp'
+    process.env.VAPECODE_OPENHOP_PROXY_WAIT_MS = '2000'
+    process.env.VAPECODE_WARP_REPAIR_WAIT_MS = '2000'
+    process.env.VAPECODE_WARP_CLI = fakeWarpCli
+
+    // 19a. TCP accepts but the SOCKS5 greeting drops; repair reconnects and retries.
+    identity.clearBurnedBlocks()
+    resetTrace()
+    let recoverySocksHealthy = false
+    recoverySocksServer = net.createServer(socket => {
+      if (recoverySocksHealthy) {
+        handleSocksConnection(socket)
+        return
+      }
+      socket.once('data', () => socket.destroy())
+      socket.on('error', () => {})
+    })
+    await new Promise<void>(resolve => recoverySocksServer!.listen(0, '127.0.0.1', resolve))
+    const recoveryAddress = recoverySocksServer.address()
+    assert(recoveryAddress && typeof recoveryAddress === 'object')
+    process.env.VAPECODE_OPENHOP_WARP_SOCKS = `127.0.0.1:${recoveryAddress.port}`
+    recoveryRefusedTimer = setTimeout(() => {
+      recoverySocksHealthy = true
+    }, 150)
+    const warpLogBeforeRecovery = readFileSync(fakeWarpLog, 'utf8')
+    const response19a = await egress.openHopFetch(directUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ message: 'recovery ping' }),
+    })
+    assert.equal(response19a.status, 200)
+    await response19a.text()
+    const recoveryEvents = egress
+      .getOpenHopStats()
+      .recent.filter(event => event.kind === 'proxy')
+      .map(event => event.message)
+    assert(
+      recoveryEvents.some(message => message.includes('WARP proxy') && message.includes('restored')),
+      `expected WARP restore event, got: ${recoveryEvents.join(' | ')}`,
+    )
+    const warpLogAfterRecovery = readFileSync(fakeWarpLog, 'utf8')
+    const recoveryCommands = warpLogAfterRecovery.slice(warpLogBeforeRecovery.length)
+    assert.match(recoveryCommands, /disconnect/)
+    assert.match(recoveryCommands, /connect/)
+    assert.doesNotMatch(recoveryCommands, /rotate-keys/)
+    console.log('PASS broken WARP SOCKS handshake triggers reconnect and request retry')
+
+    // 19b. The proxy port refuses connections until the daemon finishes coming up.
+    clearTimeout(recoveryRefusedTimer)
+    recoveryRefusedTimer = undefined
+    await new Promise<void>(resolve => recoverySocksServer!.close(() => resolve()))
+    recoverySocksServer = undefined
+
+    const probeReserved = net.createServer()
+    await new Promise<void>(resolve => probeReserved.listen(0, '127.0.0.1', resolve))
+    const reservedAddress = probeReserved.address()
+    assert(reservedAddress && typeof reservedAddress === 'object')
+    const refusedPort = reservedAddress.port
+    await new Promise<void>(resolve => probeReserved.close(() => resolve()))
+    process.env.VAPECODE_OPENHOP_WARP_SOCKS = `127.0.0.1:${refusedPort}`
+    recoveryRefusedTimer = setTimeout(() => {
+      recoveryRefusedServer = net.createServer(handleSocksConnection)
+      recoveryRefusedServer.listen(refusedPort, '127.0.0.1')
+    }, 150)
+    const response19b = await egress.openHopFetch(directUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ message: 'recovery ping two' }),
+    })
+    assert.equal(response19b.status, 200)
+    await response19b.text()
+    assert(recoveryRefusedServer, 'expected recovery proxy listener to start')
+    console.log('PASS refused WARP proxy port triggers reconnect and request retry')
+  } finally {
+    if (recoveryRefusedTimer) clearTimeout(recoveryRefusedTimer)
+    if (recoverySocksServer) {
+      await new Promise<void>(resolve => recoverySocksServer!.close(() => resolve()))
+    }
+    if (recoveryRefusedServer) {
+      await new Promise<void>(resolve => recoveryRefusedServer!.close(() => resolve()))
+    }
+    for (const [key, value] of [
+      ['VAPECODE_OPENHOP_SOCKS', savedRecoveryEnv.socks],
+      ['OPENHOP_SOCKS_PROXY', savedRecoveryEnv.openhopSocks],
+      ['VAPECODE_OPENHOP_WARP_SOCKS', savedRecoveryEnv.warpSocks],
+      ['VAPECODE_OPENHOP_ROTATION', savedRecoveryEnv.rotation],
+      ['VAPECODE_OPENHOP_PROXY_WAIT_MS', savedRecoveryEnv.proxyWait],
+      ['VAPECODE_WARP_REPAIR_WAIT_MS', savedRecoveryEnv.repairWait],
+    ] as const) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+    resetTrace()
+    identity.clearBurnedBlocks()
   }
 } catch (error) {
   exitCode = 1

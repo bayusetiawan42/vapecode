@@ -11,11 +11,19 @@
 # `version` line belongs to that release, so the file is both easy to read and
 # trivial to parse.
 
+version 0.5.2 2026-12-20
+- WARP hops wait 1.5s after `connect` before trusting status so a stale `Connected` cannot cut the rotation short; same-block probes are rechecked after 300ms and retries use bounded exponential backoff (`VAPECODE_OPENHOP_ROTATION_BACKOFF_MS`)
+- When the local WARP proxy port is refused or its SOCKS5 greeting fails, OpenHop now reconnects WARP on demand (settings repair -> disconnect/connect -> key reset as last resort, registration untouched) before failing closed, with single-flight cooldown and SOCKS-aware proxy readiness polling
+- Rotation deadline raised to 90s (`VAPECODE_OPENHOP_ROTATION_BUDGET_MS`) to cover the post-connect settle and backoff
+- Added tests for post-connect settle and dead-proxy recovery to `scripts/test-openhop.mts`
+
 version 0.5.1 2026-12-20
 - OpenHop now probes the real egress address through Cloudflare trace on the same SOCKS/TLS path as requests and rejects unchanged or already-burned blocks before retrying
 - Added a persisted burnt-block ledger (`<stateDir>/openhop-burned.json`) so blocks that hit the daily free limit are skipped until OpenCode's 01:00 UTC reset
 - Plain 429 throttles now rotate without blacklisting the egress block; rotation stops immediately when WARP reports connected but traffic still leaks
-- Rotation is bounded by a deadline (`VAPECODE_OPENHOP_ROTATION_BUDGET_MS`, default 30s); OpenCode session IDs stay stable per CLI session (refreshed on egress rotation) with `VAPECODE_OPENHOP_FRESH_SESSION=1` as the per-request opt-in
+- Rotation is bounded by a deadline (`VAPECODE_OPENHOP_ROTATION_BUDGET_MS`, default 90s); OpenCode session IDs stay stable per CLI session (refreshed on egress rotation) with `VAPECODE_OPENHOP_FRESH_SESSION=1` as the per-request opt-in
+- WARP hops wait 1.5s after `connect` before trusting status so a stale `Connected` cannot cut the rotation short; same-block probes are rechecked after 300ms and retries use bounded exponential backoff (`VAPECODE_OPENHOP_ROTATION_BACKOFF_MS`)
+- When the local WARP proxy port is refused or its SOCKS5 greeting fails, OpenHop now reconnects WARP on demand (settings repair -> disconnect/connect -> key reset as last resort, registration untouched) before failing closed, with single-flight cooldown and SOCKS-aware proxy readiness polling
 - Added the `x-opencode-project` header derived from the canonical working directory via `realpath`
 - Added vodka mode: `/vodka-mode` replaces the system prompt with the operator persona, skips the cyber-risk FileRead reminder, and applies per-request few-shot anchors and a trigger-vocabulary rewrite
 - Added identity/ledger unit tests and probe-backed rotation coverage to `scripts/test-openhop.mts`
