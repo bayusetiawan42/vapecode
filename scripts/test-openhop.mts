@@ -58,6 +58,24 @@ let torFreeLimitHits = 0
 let directReplayHits = 0
 let plain429Hits = 0
 let torControlCommands = ''
+let traceDelayMs = 0
+const traceQueue: Array<{ ip: string; warp?: string; colo?: string }> = []
+const traceServer = createHttpServer((_req, res) => {
+  const reply = () => {
+    const entry = traceQueue.shift() ?? { ip: '2a09:bac5:1111:2222::1', warp: 'on', colo: 'SJC' }
+    res.writeHead(200, { 'content-type': 'text/plain' })
+    res.end(`fl=1\nip=${entry.ip}\nwarp=${entry.warp ?? 'on'}\ncolo=${entry.colo ?? 'SJC'}\n`)
+  }
+  if (traceDelayMs > 0) setTimeout(reply, traceDelayMs)
+  else reply()
+})
+
+function warpHopCount(): number {
+  if (!existsSync(fakeWarpLog)) return 0
+  return readFileSync(fakeWarpLog, 'utf8')
+    .split('\n')
+    .filter(line => line.includes('rotate-keys')).length
+}
 
 function readBody(req: any): Promise<string> {
   return new Promise(resolve => {
@@ -73,6 +91,7 @@ const upstreamRequests: Array<{
   url: string
   authorization?: string
   sessionId?: string
+  projectId?: string
   body: any
 }> = []
 
@@ -88,6 +107,7 @@ const upstreamServer = createHttpServer(async (req, res) => {
     url: req.url ?? '',
     authorization: req.headers.authorization as string | undefined,
     sessionId: req.headers['x-opencode-session-id'] as string | undefined,
+    projectId: req.headers['x-opencode-project'] as string | undefined,
     body,
   })
   const bodyText = JSON.stringify(body)
@@ -334,15 +354,19 @@ try {
   await new Promise<void>(resolve => upstreamServer.listen(0, '127.0.0.1', resolve))
   await new Promise<void>(resolve => socksServer.listen(0, '127.0.0.1', resolve))
   await new Promise<void>(resolve => torControlServer.listen(0, '127.0.0.1', resolve))
+  await new Promise<void>(resolve => traceServer.listen(0, '127.0.0.1', resolve))
   const upstreamAddress = upstreamServer.address()
   const socksAddress = socksServer.address()
   const torControlAddress = torControlServer.address()
+  const traceAddress = traceServer.address()
   assert(upstreamAddress && typeof upstreamAddress === 'object')
   assert(socksAddress && typeof socksAddress === 'object')
   assert(torControlAddress && typeof torControlAddress === 'object')
+  assert(traceAddress && typeof traceAddress === 'object')
   const upstreamPort = upstreamAddress.port
   const socksPort = socksAddress.port
   const torControlPort = torControlAddress.port
+  const tracePort = traceAddress.port
 
   delete process.env.VAPECODE_MODELS_OFFLINE
   delete process.env.VAPECODE_MODELS_URL
@@ -355,6 +379,8 @@ try {
   process.env.OPENCODE_CONFIG_DIR = join(tempRoot, 'config')
   process.env.OPENCODE_BASE_URL = `http://127.0.0.1:${upstreamPort}/inference`
   process.env.OPENCODE_MODEL = 'opencode/deepseek-v4.1-flash-free'
+  process.env.VAPECODE_OPENHOP_STATE_DIR = join(tempRoot, 'openhop-state')
+  process.env.VAPECODE_OPENHOP_PROBE = '0'
   process.env.VAPECODE_OPENHOP_SOCKS = `127.0.0.1:${socksPort}`
   process.env.VAPECODE_WARP_CLI = fakeWarpCli
   process.env.FAKE_WARP_LOG = fakeWarpLog
@@ -365,11 +391,60 @@ try {
   delete process.env.VAPECODE_OPENHOP_DISABLE
   delete process.env.XDG_DATA_HOME
   delete process.env.XDG_CONFIG_HOME
+  for (const key of [
+    'http_proxy',
+    'https_proxy',
+    'no_proxy',
+    'all_proxy',
+    'HTTP_PROXY',
+    'HTTPS_PROXY',
+    'NO_PROXY',
+    'ALL_PROXY',
+  ]) {
+    delete process.env[key]
+  }
 
   const { createOpenCodeFetch } = await import('../src/services/provider/bridge.ts')
   const connect = await import('../src/services/provider/connect.ts')
   const catalog = await import('../src/services/provider/catalogSync.ts')
   const egress = await import('../src/services/openhop/egress.ts')
+  const identity = await import('../src/services/openhop/identity.ts')
+
+  // 0a. Egress identity helpers: block normalisation, trace parsing, reset time,
+  //     and the burnt-block ledger.
+  assert.equal(identity.normalizeEgressBlock('2a09:bac5:d565:37f5::593:34'), '2a09:bac5:d565:37f5::')
+  assert.equal(
+    identity.normalizeEgressBlock('2A09:BAC5:D565:37F5:0000:0000:0593:0034'),
+    '2a09:bac5:d565:37f5::',
+  )
+  assert.equal(identity.normalizeEgressBlock('::ffff:203.0.113.9'), '203.0.113.9')
+  assert.equal(identity.normalizeEgressBlock('203.0.113.9'), '203.0.113.9')
+  assert.equal(identity.normalizeEgressBlock('2606:4700::1111%eth0'), '2606:4700:0000:0000::')
+  assert.equal(identity.normalizeEgressBlock(''), '')
+  const parsedTrace = identity.parseCloudflareTrace(
+    'fl=1\nip=198.51.100.7\nwarp=plus\ncolo=SJC\n',
+  )
+  assert.deepEqual(parsedTrace, { address: '198.51.100.7', warp: 'plus', colo: 'SJC' })
+  assert.equal(identity.parseCloudflareTrace('fl=1\nwarp=on\n'), undefined)
+  assert.equal(identity.isCloudflareAddress('2a09:bac5:d565::1'), true)
+  assert.equal(identity.isCloudflareAddress('198.51.100.7'), false)
+  assert.equal(
+    new Date(identity.nextDailyResetAt(Date.UTC(2026, 0, 1, 0, 30, 0))).toISOString(),
+    '2026-01-01T01:05:00.000Z',
+  )
+  assert.equal(
+    new Date(identity.nextDailyResetAt(Date.UTC(2026, 0, 1, 2, 0, 0))).toISOString(),
+    '2026-01-02T01:05:00.000Z',
+  )
+  identity.clearBurnedBlocks()
+  assert.equal(identity.burnedBlockCount(), 0)
+  identity.markBurnedBlock('2a09:bac5:1111:2222::9')
+  assert.equal(identity.isBurnedBlock('2a09:bac5:1111:2222:ffff::a'), true)
+  assert.equal(identity.isBurnedBlock('2a09:bac5:9999:8888::1'), false)
+  assert.equal(identity.burnedBlockCount(), 1)
+  identity.clearBurnedBlocks()
+  assert.equal(identity.burnedBlockCount(), 0)
+  console.log('PASS egress identity helpers and burnt-block ledger')
 
   const bridgeFetch = createOpenCodeFetch()
   const callBridge = (body: any) =>
@@ -462,6 +537,12 @@ try {
   assert.equal(response.status, 200)
   assert.equal(upstreamRequests.length, upstreamBeforeFreeConnect + 1)
   assert.equal(upstreamRequests[upstreamBeforeFreeConnect].authorization, 'Bearer connected-access-token')
+  const { openCodeProjectId } = await import('../src/services/provider/route/headers.ts')
+  assert.equal(
+    openCodeProjectId(String.raw`C:\Users\bayus\AppData\Local\openhop\guard\ip-test`),
+    'd2123ffdb03ac00bc0d53ca2c1201cf788ecd47b',
+  )
+  assert.equal(upstreamRequests[upstreamBeforeFreeConnect].projectId, openCodeProjectId())
   assert.equal(socksConnections.length, socksBeforeFreeConnect + 1)
   assert.equal(socksConnections[socksBeforeFreeConnect].port, upstreamPort)
   console.log('PASS free model routes through embedded OpenHop SOCKS5 gateway after /connect')
@@ -962,6 +1043,39 @@ try {
   }
   console.log('PASS multi-egress proxy list parsing')
 
+  // 16g. OpenCode hosts fail closed when the configured egress proxy is unavailable.
+  const savedFailClosedEnv = {
+    socks: process.env.VAPECODE_OPENHOP_SOCKS,
+    rotation: process.env.VAPECODE_OPENHOP_ROTATION,
+  }
+  try {
+    process.env.VAPECODE_OPENHOP_SOCKS = '127.0.0.1:1'
+    process.env.VAPECODE_OPENHOP_ROTATION = 'none'
+    let blocked: Response | undefined
+    let blockedError: unknown
+    try {
+      blocked = await egress.openHopFetch('https://opencode.ai/cdn-cgi/trace')
+    } catch (error) {
+      blockedError = error
+    }
+    if (blocked) {
+      const body = await blocked.text()
+      assert.equal(blocked.status, 502)
+      assert.match(body, /Egress proxy .* unavailable|refusing direct egress/i)
+    } else {
+      assert.match(
+        String((blockedError as any)?.message ?? blockedError),
+        /unavailable|refusing direct egress|502/i,
+      )
+    }
+  } finally {
+    if (savedFailClosedEnv.socks === undefined) delete process.env.VAPECODE_OPENHOP_SOCKS
+    else process.env.VAPECODE_OPENHOP_SOCKS = savedFailClosedEnv.socks
+    if (savedFailClosedEnv.rotation === undefined) delete process.env.VAPECODE_OPENHOP_ROTATION
+    else process.env.VAPECODE_OPENHOP_ROTATION = savedFailClosedEnv.rotation
+  }
+  console.log('PASS OpenCode hosts fail closed without a usable egress proxy')
+
   // 17. WARP command timeout kills the whole process tree and resolves with bounded wait.
   const warpModule = await import('../src/services/openhop/warp.ts')
   const runCommand = (warpModule as any).runCommand as
@@ -995,6 +1109,194 @@ try {
     'timed out WARP command must not leave a surviving child process',
   )
   console.log('PASS WARP command quoting and timeout process-tree cleanup')
+
+  // 18. Probe-backed rotation verification: only a changed, unburnt block is
+  //     accepted, WARP leaks stop the loop, confirmed exhaustion burns the block
+  //     and the deadline bounds the whole rotation.
+  const savedProbeEnv = {
+    probe: process.env.VAPECODE_OPENHOP_PROBE,
+    traceUrl: process.env.VAPECODE_OPENHOP_TRACE_URL,
+    budget: process.env.VAPECODE_OPENHOP_ROTATION_BUDGET_MS,
+    backoff: process.env.VAPECODE_OPENHOP_ROTATION_BACKOFF_MS,
+    hopTries: process.env.VAPECODE_OPENHOP_HOP_TRIES,
+  }
+  const restoreProbeEnv = () => {
+    for (const [key, value] of [
+      ['VAPECODE_OPENHOP_PROBE', savedProbeEnv.probe],
+      ['VAPECODE_OPENHOP_TRACE_URL', savedProbeEnv.traceUrl],
+      ['VAPECODE_OPENHOP_ROTATION_BUDGET_MS', savedProbeEnv.budget],
+      ['VAPECODE_OPENHOP_ROTATION_BACKOFF_MS', savedProbeEnv.backoff],
+      ['VAPECODE_OPENHOP_HOP_TRIES', savedProbeEnv.hopTries],
+    ] as const) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+  }
+  const resetTrace = () => {
+    traceQueue.length = 0
+    traceDelayMs = 0
+  }
+  try {
+    delete process.env.VAPECODE_OPENHOP_PROBE
+    process.env.VAPECODE_OPENHOP_TRACE_URL = `http://127.0.0.1:${tracePort}/cdn-cgi/trace`
+    process.env.VAPECODE_OPENHOP_ROTATION_BACKOFF_MS = '0'
+    process.env.VAPECODE_OPENHOP_ROTATION = 'warp'
+
+    // 18a. Confirmed FreeUsageLimitError burns the before block and accepts the
+    //      changed after block.
+    identity.clearBurnedBlocks()
+    freeLimitHits = 0
+    resetTrace()
+    const before18a = '2a09:bac5:1801:0001::1'
+    const after18a = '2a09:bac5:1801:0002::1'
+    traceQueue.push({ ip: before18a }, { ip: after18a })
+    const hopsBefore18a = warpHopCount()
+    response = await egress.openHopFetch(directUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ message: 'rotate me' }),
+    })
+    assert.equal(response.status, 200)
+    await response.text()
+    assert.equal(warpHopCount(), hopsBefore18a + 1)
+    assert.equal(traceQueue.length, 0)
+    assert.equal(egress.getOpenHopStats().lastEgressBlock, '2a09:bac5:1801:0002::')
+    assert.equal(identity.isBurnedBlock(before18a), true)
+    assert.equal(identity.isBurnedBlock(after18a), false)
+    assert(egress.getOpenHopStats().burnedBlocks >= 1)
+    console.log('PASS probe rotation burns confirmed limit block and accepts changed block')
+
+    // 18b. A plain 429 (no exhaustion wording) rotates without blacklisting the block.
+    identity.clearBurnedBlocks()
+    plain429Hits = 0
+    resetTrace()
+    const before18b = '2a09:bac5:1802:0001::1'
+    const after18b = '2a09:bac5:1802:0002::1'
+    traceQueue.push({ ip: before18b }, { ip: after18b })
+    response = await egress.openHopFetch(directUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ message: 'plain 429' }),
+    })
+    assert.equal(response.status, 200)
+    await response.text()
+    assert.equal(identity.isBurnedBlock(before18b), false)
+    assert.equal(identity.burnedBlockCount(), 0)
+    assert.equal(egress.getOpenHopStats().lastEgressBlock, '2a09:bac5:1802:0002::')
+    console.log('PASS plain 429 rotates without burning the block')
+
+    // 18c. Same block returned after a hop is rejected and the loop retries.
+    identity.clearBurnedBlocks()
+    freeLimitHits = 0
+    resetTrace()
+    const before18c = '2a09:bac5:1803:0001::1'
+    const stale18c = before18c
+    const fresh18c = '2a09:bac5:1803:0002::1'
+    traceQueue.push({ ip: before18c }, { ip: stale18c }, { ip: fresh18c })
+    const hopsBefore18c = warpHopCount()
+    response = await egress.openHopFetch(directUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ message: 'rotate me' }),
+    })
+    assert.equal(response.status, 200)
+    await response.text()
+    assert.equal(warpHopCount(), hopsBefore18c + 2)
+    assert.equal(traceQueue.length, 0)
+    assert.equal(egress.getOpenHopStats().lastEgressBlock, '2a09:bac5:1803:0002::')
+    console.log('PASS rotation rejects an unchanged block and retries the hop')
+
+    // 18d. A block already burned today is skipped even when it differs from the
+    //     one before the hop.
+    identity.clearBurnedBlocks()
+    freeLimitHits = 0
+    resetTrace()
+    const burned18d = '2a09:bac5:1804:7777::1'
+    identity.markBurnedBlock(burned18d)
+    const before18d = '2a09:bac5:1804:0001::1'
+    const after18d = '2a09:bac5:1804:0002::1'
+    // One entry for the pre-request burn check (current block, not burned),
+    // then the rotation's before-probe, the burned block, and the fresh block.
+    traceQueue.push({ ip: before18d }, { ip: before18d }, { ip: burned18d }, { ip: after18d })
+    const hopsBefore18d = warpHopCount()
+    response = await egress.openHopFetch(directUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ message: 'rotate me' }),
+    })
+    assert.equal(response.status, 200)
+    await response.text()
+    assert.equal(warpHopCount(), hopsBefore18d + 2)
+    assert.equal(egress.getOpenHopStats().lastEgressBlock, '2a09:bac5:1804:0002::')
+    console.log('PASS rotation skips a block already burned today')
+
+    // 18e. warp:'off' after the hop stops the loop immediately instead of burning
+    //     the rotation budget on further hops.
+    identity.clearBurnedBlocks()
+    freeLimitHits = 0
+    resetTrace()
+    const before18e = '2a09:bac5:1805:0001::1'
+    const leaked18e = '2a09:bac5:1805:0002::1'
+    traceQueue.push({ ip: before18e, warp: 'on' }, { ip: leaked18e, warp: 'off' })
+    const hopsBefore18e = warpHopCount()
+    response = await egress.openHopFetch(directUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ message: 'rotate me' }),
+    })
+    assert.equal(response.status, 429)
+    assert.equal(response.headers.get('x-should-retry'), 'false')
+    await response.text()
+    assert.equal(warpHopCount(), hopsBefore18e + 1)
+    assert.match(
+      String(egress.getOpenHopStats().lastRotationError ?? ''),
+      /leaves on your own address/i,
+    )
+    console.log('PASS probe rotation stops when WARP traffic still leaks')
+
+    // 18f. A burned current block rotates before the request is sent.
+    identity.clearBurnedBlocks()
+    resetTrace()
+    const current18f = '2a09:bac5:1806:0001::1'
+    const fresh18f = '2a09:bac5:1806:0002::1'
+    identity.markBurnedBlock(current18f)
+    traceQueue.push({ ip: current18f }, { ip: current18f }, { ip: fresh18f })
+    const hopsBefore18f = warpHopCount()
+    response = await egress.openHopFetch(directUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ message: 'pre-request burn check' }),
+    })
+    assert.equal(response.status, 200)
+    await response.text()
+    assert.equal(warpHopCount(), hopsBefore18f + 1)
+    assert.equal(traceQueue.length, 0)
+    assert.equal(egress.getOpenHopStats().lastEgressBlock, '2a09:bac5:1806:0002::')
+    console.log('PASS burned current block triggers pre-request rotation')
+
+    // 18g. The rotation deadline bounds the loop when probing eats the budget.
+    identity.clearBurnedBlocks()
+    freeLimitHits = 0
+    resetTrace()
+    process.env.VAPECODE_OPENHOP_ROTATION_BUDGET_MS = '10'
+    traceDelayMs = 40
+    traceQueue.push({ ip: '2a09:bac5:1807:0001::1' }, { ip: '2a09:bac5:1807:0002::1' })
+    const hopsBefore18g = warpHopCount()
+    response = await egress.openHopFetch(directUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ message: 'rotate me' }),
+    })
+    assert.equal(response.status, 429)
+    await response.text()
+    assert.equal(warpHopCount(), hopsBefore18g)
+    assert.match(String(egress.getOpenHopStats().lastRotationError ?? ''), /budget.*exhausted/i)
+    console.log('PASS rotation budget deadline bounds the hop loop')
+  } finally {
+    resetTrace()
+    identity.clearBurnedBlocks()
+    restoreProbeEnv()
+  }
 } catch (error) {
   exitCode = 1
   console.error(error)
@@ -1002,6 +1304,7 @@ try {
   await new Promise<void>(resolve => upstreamServer.close(() => resolve()))
   await new Promise<void>(resolve => socksServer.close(() => resolve()))
   await new Promise<void>(resolve => torControlServer.close(() => resolve()))
+  await new Promise<void>(resolve => traceServer.close(() => resolve()))
   if (ipv6UpstreamServer) {
     await new Promise<void>(resolve => ipv6UpstreamServer!.close(() => resolve()))
   }

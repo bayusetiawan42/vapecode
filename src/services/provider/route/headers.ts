@@ -1,4 +1,5 @@
-import { randomBytes } from 'node:crypto'
+import { createHash, randomBytes } from 'node:crypto'
+import { realpathSync } from 'node:fs'
 import type { OpenCodeProviderConfig, ResolvedOpenCodeModel } from '../config.js'
 import { getEgressRotationEpoch } from '../../openhop/egress.js'
 import { getSessionId } from '../../../bootstrap/state.js'
@@ -8,6 +9,7 @@ const OPENCODE_ID_CHARS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopq
 let lastOpenCodeTimestamp = 0
 let openCodeIdCounter = 0
 let cachedOpenCodeSession: { source: string; epoch: number; id: string } | undefined
+let cachedOpenCodeProject: { cwd: string; id: string } | undefined
 
 export function createOpenCodeSessionId(): string {
   const timestamp = Date.now()
@@ -43,13 +45,49 @@ export function openCodeSessionId(): string {
   return cachedOpenCodeSession.id
 }
 
+function canonicalProjectCwd(cwd: string): string {
+  try {
+    return realpathSync.native(cwd)
+  } catch {
+    // Nonexistent or unreadable paths keep the caller's spelling so the hash
+    // remains deterministic for tests and for directories not yet created.
+    return cwd
+  }
+}
+
+export function openCodeProjectId(cwd = process.cwd()): string {
+  const canonical = canonicalProjectCwd(cwd)
+  if (cachedOpenCodeProject?.cwd !== canonical) {
+    // OpenCode derives a directory project's ID from its canonical working
+    // directory; the free-model gateway keys its request checks on this header.
+    cachedOpenCodeProject = {
+      cwd: canonical,
+      id: createHash('sha1').update(`directory:${canonical}`).digest('hex'),
+    }
+  }
+  return cachedOpenCodeProject.id
+}
+
+function freshSessionPerRequest(): boolean {
+  const raw = process.env.VAPECODE_OPENHOP_FRESH_SESSION
+  if (!raw) return false
+  const normalized = raw.trim().toLowerCase()
+  return normalized === '1' || normalized === 'true' || normalized === 'yes'
+}
+
 export function setOpenCodeSessionHeaders(headers: Headers): void {
-  const session = openCodeSessionId()
+  // The free tier accounts a made-up session id separately from a real chat's
+  // session, and that made-up counter does not come back with a new address —
+  // so a fresh random id per request made every rotation pointless. Keep one
+  // id per CLI session, refreshed only when the egress address changes.
+  // Set VAPECODE_OPENHOP_FRESH_SESSION=1 for the old per-request behaviour.
+  const session = freshSessionPerRequest() ? createOpenCodeSessionId() : openCodeSessionId()
   headers.set('x-opencode-session-id', session)
   headers.set('x-session-affinity', session)
   headers.set('X-Session-Id', session)
   headers.set('x-opencode-session', session)
   headers.set('x-opencode-client', 'cli')
+  headers.set('x-opencode-project', openCodeProjectId())
 }
 
 export function setAuthHeader(headers: Headers, resolved: ResolvedOpenCodeModel, token: string | undefined): void {

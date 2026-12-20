@@ -2,14 +2,31 @@ import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { lookup as dnsLookup } from 'node:dns/promises'
 import { createServer, request as httpRequest, type Server } from 'node:http'
 import net from 'node:net'
+import { connect as tlsConnect } from 'node:tls'
 import { fetch as undiciFetch, ProxyAgent, type Dispatcher } from 'undici'
 import { findWarpCli, hopWarpOnce } from './warp.js'
 import { hopTorOnce, parseHostPort, torControlAddress } from './tor.js'
+import { burnedBlockCount, isBurnedBlock, markBurnedBlock, normalizeEgressBlock, parseCloudflareTrace, type EgressIdentity } from './identity.js'
 
 const DEFAULT_WARP_SOCKS = '127.0.0.1:40000'
 const DEFAULT_TOR_SOCKS = '127.0.0.1:9050'
 const WARP_RECHECK_MS = 30_000
-const DEFAULT_MAX_FREE_LIMIT_ROTATIONS = 6
+const DEFAULT_MAX_FREE_LIMIT_ROTATIONS = 3
+const DEFAULT_HOP_TRIES = 8
+interface TraceEndpoint {
+  host: string
+  port: number
+  path: string
+  secure: boolean
+}
+const TRACE_ENDPOINTS: TraceEndpoint[] = [
+  { host: 'opencode.ai', port: 443, path: '/cdn-cgi/trace', secure: true },
+  { host: 'cloudflare.com', port: 443, path: '/cdn-cgi/trace', secure: true },
+  { host: 'one.one.one.one', port: 443, path: '/cdn-cgi/trace', secure: true },
+]
+const DEFAULT_TRACE_TIMEOUT_MS = 4_000
+const DEFAULT_PROBE_BUDGET_MS = 8_000
+const DEFAULT_ROTATION_BUDGET_MS = 30_000
 const DEFAULT_PROXY_WAIT_MS = 6_000
 const RECENT_EVENT_LIMIT = 12
 const GATEWAY_TOKEN_HEADER = 'x-openhop-token'
@@ -67,6 +84,8 @@ export interface OpenHopStats {
   lastLimitAt?: number
   lastRotationAt?: number
   lastRotationError?: string
+  lastEgressBlock?: string
+  burnedBlocks: number
   bytesUp: number
   bytesDown: number
   recent: OpenHopEvent[]
@@ -109,11 +128,34 @@ let gatewayDispatcher: Dispatcher | undefined
 let dispatcherPromise: Promise<Dispatcher> | undefined
 const proxyAvailability = new Map<string, { available: boolean; checkedAt: number }>()
 const gatewaySockets = new Set<net.Socket>()
+const upstreamSockets = new Set<net.Socket>()
 let proxyRoundRobin = 0
 let rotationEpoch = 0
 let activeFetches = 0
 let rotationPromise: Promise<boolean> | undefined
 let lastRotationError: string | undefined
+let lastEgressBlock: string | undefined
+let cachedIdentity: EgressIdentity | undefined
+let cachedIdentityAt = 0
+const IDENTITY_TTL_MS = 60_000
+
+function trackUpstream(socket: net.Socket): net.Socket {
+  upstreamSockets.add(socket)
+  socket.once('close', () => upstreamSockets.delete(socket))
+  return socket
+}
+
+/** Drop every established upstream connection so the next request dials on the new egress. */
+function closeUpstreamSockets(): void {
+  for (const socket of upstreamSockets) {
+    try {
+      socket.destroy()
+    } catch {
+      // already closed
+    }
+  }
+  upstreamSockets.clear()
+}
 
 function explicitProxyAddress(): string | undefined {
   const value =
@@ -431,19 +473,102 @@ function hasExplicitEgressProxy(): boolean {
   return mode === 'warp' || mode === 'tor'
 }
 
+function isOpenCodeHost(host: string): boolean {
+  const normalized = stripIpv6Brackets(host.trim().toLowerCase()).replace(/\.$/, '')
+  return (
+    normalized === 'opencode.ai' ||
+    normalized.endsWith('.opencode.ai') ||
+    normalized === 'opencode.com' ||
+    normalized.endsWith('.opencode.com')
+  )
+}
+
+interface EgressCandidate {
+  address: string
+  mode: 'warp' | 'tor'
+}
+
+/**
+ * Ordered egress candidates for failover. Explicit SOCKS entries win; otherwise
+ * WARP is primary and Tor joins the pool only when a control port is configured.
+ */
+function egressPoolCandidates(): EgressCandidate[] {
+  const explicit = explicitProxyAddress()
+  if (explicit) {
+    return explicit
+      .split(',')
+      .map(entry => entry.trim())
+      .filter(Boolean)
+      .map(address => {
+        const { port } = parseHostPort(address, 40000)
+        const mode: 'warp' | 'tor' = port === 9050 || port === 9150 ? 'tor' : 'warp'
+        return { address, mode }
+      })
+  }
+  const candidates: EgressCandidate[] = [{ address: DEFAULT_WARP_SOCKS, mode: 'warp' }]
+  if (process.env.VAPECODE_OPENHOP_TOR_CONTROL?.trim()) {
+    candidates.push({ address: DEFAULT_TOR_SOCKS, mode: 'tor' })
+  }
+  return candidates
+}
+
+function probeEgressAddress(address: string, timeoutMs: number): Promise<boolean> {
+  const { host, port } = parseHostPort(address, 40000)
+  return new Promise(resolve => {
+    const socket = net.connect({ host, port })
+    let settled = false
+    const finish = (ok: boolean) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      socket.destroy()
+      resolve(ok)
+    }
+    const timer = setTimeout(() => finish(false), timeoutMs)
+    socket.once('connect', () => finish(true))
+    socket.once('error', () => finish(false))
+  })
+}
+
+/**
+ * Probe every candidate in parallel and return the index of the first live one
+ * in preference order. Returns -1 when none answer.
+ */
+async function selectHealthyEgress(): Promise<number> {
+  const candidates = egressPoolCandidates()
+  if (candidates.length === 0) return -1
+  const probes = await Promise.all(
+    candidates.map(candidate => probeEgressAddress(candidate.address, 1500)),
+  )
+  return probes.findIndex(ok => ok)
+}
+
 async function connectEgress(
   host: string,
   port: number,
   signal?: AbortSignal,
+  forceProxy = false,
 ): Promise<net.Socket> {
   throwIfAborted(signal)
-  const proxyAddress = selectedProxyAddress()
-  const failClosed = hasExplicitEgressProxy()
+  let proxyAddress = selectedProxyAddress()
+  const failClosed = forceProxy || hasExplicitEgressProxy() || isOpenCodeHost(host)
+
+  if (!isOpenHopDisabled() && !(await warpIsAvailable(proxyAddress, signal))) {
+    const healthy = await selectHealthyEgress()
+    const candidate = healthy >= 0 ? egressPoolCandidates()[healthy] : undefined
+    if (candidate) {
+      proxyAddress = candidate.address
+      proxyRoundRobin = healthy
+      proxyAvailability.set(proxyAddress, { available: true, checkedAt: Date.now() })
+      recordEvent('proxy', `Failed over to ${proxyAddress} (${candidate.mode})`)
+    }
+  }
+
   if (!isOpenHopDisabled() && (await warpIsAvailable(proxyAddress, signal))) {
     try {
       const socket = await connectViaSocks5(proxyAddress, host, port, signal)
       hopStats.proxyConnections += 1
-      return socket
+      return trackUpstream(socket)
     } catch (error) {
       if (signal?.aborted) throw error
       // WARP/Tor can be installed but disconnected; direct egress keeps the CLI usable,
@@ -453,7 +578,7 @@ async function connectEgress(
       if (failClosed) {
         recordEvent('proxy', `Proxy ${proxyAddress} unreachable — refusing direct egress`)
         throw new Error(
-          `Configured egress proxy ${proxyAddress} is unreachable: ${error?.message ?? String(error)}`,
+          `Egress proxy ${proxyAddress} is unreachable: ${error?.message ?? String(error)}`,
         )
       }
       recordEvent('proxy', `Proxy ${proxyAddress} unreachable — using direct egress`)
@@ -461,12 +586,152 @@ async function connectEgress(
   } else if (failClosed) {
     hopStats.proxyFailures += 1
     recordEvent('proxy', `Proxy ${proxyAddress} unavailable — refusing direct egress`)
-    throw new Error(`Configured egress proxy ${proxyAddress} is unavailable`)
+    throw new Error(`Egress proxy ${proxyAddress} is unavailable`)
   }
   throwIfAborted(signal)
   const socket = await connectDirect(host, port, signal)
   hopStats.directConnections += 1
-  return socket
+  return trackUpstream(socket)
+}
+
+function traceTimeoutMs(): number {
+  const raw = Number(process.env.VAPECODE_OPENHOP_TRACE_TIMEOUT_MS)
+  return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_TRACE_TIMEOUT_MS
+}
+
+function probeBudgetMs(): number {
+  const raw = Number(process.env.VAPECODE_OPENHOP_PROBE_BUDGET_MS)
+  return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_PROBE_BUDGET_MS
+}
+
+function traceEndpoints(): TraceEndpoint[] {
+  const override = process.env.VAPECODE_OPENHOP_TRACE_URL?.trim()
+  if (override) {
+    try {
+      const url = new URL(override)
+      if (url.protocol === 'http:' || url.protocol === 'https:') {
+        const secure = url.protocol === 'https:'
+        const port = url.port ? Number(url.port) : secure ? 443 : 80
+        if (Number.isInteger(port) && port > 0 && port <= 65535) {
+          return [{
+            host: url.hostname,
+            port,
+            path: `${url.pathname}${url.search}` || '/cdn-cgi/trace',
+            secure,
+          }]
+        }
+      }
+    } catch {
+      // Malformed override: keep the default trace endpoints.
+    }
+  }
+  return TRACE_ENDPOINTS
+}
+
+function traceOnce(
+  endpoint: TraceEndpoint,
+  signal: AbortSignal | undefined,
+): Promise<string | undefined> {
+  return new Promise(resolve => {
+    let settled = false
+    let socket: net.Socket | undefined
+    let tlsSocket: ReturnType<typeof tlsConnect> | undefined
+    const finish = (text?: string) => {
+      if (settled) return
+      settled = true
+      try {
+        tlsSocket?.destroy()
+      } catch {
+        // already closed
+      }
+      try {
+        socket?.destroy()
+      } catch {
+        // already closed
+      }
+      resolve(text)
+    }
+    const timer = setTimeout(() => finish(undefined), traceTimeoutMs())
+    const done = (text?: string) => {
+      clearTimeout(timer)
+      finish(text)
+    }
+    const issueRequest = (connection: net.Socket) => {
+      const hostHeader =
+        endpoint.port === 443 || endpoint.port === 80
+          ? endpoint.host
+          : `${endpoint.host}:${endpoint.port}`
+      // connectViaSocks5 detaches its reader with socket.pause(); resume so
+      // response bytes flow once httpRequest attaches its data listeners.
+      connection.resume()
+      // The connection already carries the right transport (plain socket for
+      // http:, TLS socket for https:), so issue plain HTTP/1.1 framing over it.
+      // httpsRequest would try to wrap the already-TLS socket a second time.
+      const req = httpRequest(
+        {
+          host: endpoint.host,
+          port: endpoint.port,
+          path: endpoint.path,
+          method: 'GET',
+          headers: { host: hostHeader, 'user-agent': 'vapecode-openhop-probe' },
+          createConnection: () => connection as any,
+        },
+        response => {
+          let body = ''
+          response.setEncoding('utf8')
+          response.on('data', chunk => {
+            body += chunk
+            if (body.length > 4096) response.destroy()
+          })
+          response.on('end', () => done(body))
+          response.on('error', () => done(undefined))
+        },
+      )
+      req.on('error', () => done(undefined))
+      req.end()
+    }
+    void (async () => {
+      try {
+        socket = await connectEgress(endpoint.host, endpoint.port, signal, true)
+        if (settled) {
+          socket.destroy()
+          return
+        }
+        if (!endpoint.secure) {
+          issueRequest(socket)
+          return
+        }
+        tlsSocket = tlsConnect({
+          socket,
+          servername: net.isIP(endpoint.host) ? undefined : endpoint.host,
+        })
+        tlsSocket.once('error', () => done(undefined))
+        tlsSocket.once('secureConnect', () => issueRequest(tlsSocket as any))
+      } catch {
+        done(undefined)
+      }
+    })()
+  })
+}
+
+/**
+ * The address OpenCode's traffic actually leaves with, measured through the same
+ * egress path as the request. `warp: 'off'` means WARP is "connected" but the
+ * traffic still leaves on the real address — rotating then changes nothing.
+ */
+export async function probeEgressIdentity(
+  signal?: AbortSignal,
+): Promise<EgressIdentity | undefined> {
+  const deadline = Date.now() + probeBudgetMs()
+  for (const endpoint of traceEndpoints()) {
+    throwIfAborted(signal)
+    if (Date.now() >= deadline) break
+    const body = await traceOnce(endpoint, signal)
+    if (!body) continue
+    const identity = parseCloudflareTrace(body)
+    if (identity) return identity
+  }
+  return undefined
 }
 
 function parsePortNumber(raw: string): number {
@@ -1071,7 +1336,92 @@ function rotationMode(): 'warp' | 'tor' | 'none' {
   return 'warp'
 }
 
-async function rotateForFreeLimit(): Promise<boolean> {
+function torControlConfigured(): boolean {
+  return Boolean(process.env.VAPECODE_OPENHOP_TOR_CONTROL?.trim())
+}
+
+/**
+ * Hop the configured egress, falling back to the other transport when the
+ * primary one is installed but failing. WARP and Tor cover different failure
+ * modes, so one dead transport should not strand the request.
+ */
+async function performEgressHop(mode: 'warp' | 'tor'): Promise<{ ok: boolean; output: string }> {
+  const primary = mode === 'tor' ? await hopTorOnce() : await hopWarpOnce()
+  if (primary.ok) return primary
+  const fallbackMode: 'warp' | 'tor' = mode === 'tor' ? 'warp' : 'tor'
+  const fallbackAvailable =
+    fallbackMode === 'warp' ? Boolean(findWarpCli()) : torControlConfigured()
+  if (!fallbackAvailable) return primary
+  const fallback = fallbackMode === 'tor' ? await hopTorOnce() : await hopWarpOnce()
+  if (fallback.ok) {
+    recordEvent('rotation', `Primary ${mode} hop failed; ${fallbackMode} hop succeeded`)
+    return fallback
+  }
+  return primary
+}
+
+/** Bounded exponential backoff with jitter between rotation attempts. */
+function rotationBackoffMs(attempt: number): number {
+  const raw = Number(process.env.VAPECODE_OPENHOP_ROTATION_BACKOFF_MS)
+  const base = Number.isFinite(raw) && raw >= 0 ? raw : 250
+  if (base === 0) return 0
+  const backoff = Math.min(base * 2 ** attempt, 5_000)
+  return backoff + Math.floor(Math.random() * 150)
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise(resolve => setTimeout(resolve, ms))
+}
+
+function hopTries(): number {
+  const raw = Number(process.env.VAPECODE_OPENHOP_HOP_TRIES)
+  return Number.isFinite(raw) && raw > 0
+    ? Math.min(Math.floor(raw), 10)
+    : DEFAULT_HOP_TRIES
+}
+
+function applyFreshEgress(): void {
+  const previous = gatewayDispatcher
+  gatewayDispatcher = undefined
+  if (previous) {
+    // Close without awaiting so in-flight streams on the old dispatcher can
+    // finish draining instead of being torn down mid-response.
+    void previous.close().catch(() => {
+      // Already closed.
+    })
+  }
+  // Tunnels opened before the hop keep the old address; a retry over them would
+  // hit the same limit again. Drop them so the next request dials fresh.
+  closeUpstreamSockets()
+  proxyAvailability.clear()
+  cachedIdentity = undefined
+  rotationEpoch += 1
+}
+
+function probeDisabled(): boolean {
+  const raw = process.env.VAPECODE_OPENHOP_PROBE?.trim().toLowerCase()
+  return raw === '0' || raw === 'false' || raw === 'off'
+}
+
+function rotationBudgetMs(): number {
+  const raw = Number(process.env.VAPECODE_OPENHOP_ROTATION_BUDGET_MS)
+  return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_ROTATION_BUDGET_MS
+}
+
+/**
+ * Take a new egress address and prove it is new before the caller retries.
+ *
+ * WARP happily hands back the same /64 (and the shared pool arrives mostly used
+ * up), so a blind retry burns the rotation budget and re-hits the limit on the
+ * same address. This mirrors zen_guard's loop: read the address before, hop,
+ * read it again, skip anything unchanged or already burnt today, and give up
+ * with a clear reason instead of looping.
+ *
+ * `confirmedBurn` is true only when the upstream actually reported free-limit
+ * exhaustion; transient and proactive rotations must not blacklist the current
+ * block for the rest of the day.
+ */
+async function rotateForFreeLimit(confirmedBurn = false): Promise<boolean> {
   if (isOpenHopDisabled()) return false
   if (!rotationPromise) {
     rotationPromise = (async () => {
@@ -1081,40 +1431,90 @@ async function rotateForFreeLimit(): Promise<boolean> {
           lastRotationError = 'egress rotation is disabled'
           return false
         }
-        const result = mode === 'tor' ? await hopTorOnce() : await hopWarpOnce()
-        if (!result.ok) {
-          lastRotationError = result.output
-          hopStats.rotationsFailed += 1
-          recordEvent('error', `Rotation failed (${mode}): ${result.output.slice(0, 120)}`)
-          return false
+        const deadline = Date.now() + rotationBudgetMs()
+        const canProbe = !probeDisabled()
+        const before = canProbe
+          ? await probeEgressIdentity().catch(() => undefined)
+          : undefined
+        const beforeBlock = normalizeEgressBlock(before?.address)
+        if (confirmedBurn && beforeBlock) markBurnedBlock(beforeBlock)
+        const tries = hopTries()
+        for (let attempt = 1; attempt <= tries; attempt++) {
+          if (Date.now() >= deadline) {
+            lastRotationError = `rotation budget (${rotationBudgetMs()}ms) exhausted`
+            break
+          }
+          const hop = await performEgressHop(mode)
+          if (!hop.ok) {
+            lastRotationError = hop.output
+            recordEvent('error', `Rotation failed (${mode}): ${hop.output.slice(0, 120)}`)
+            // A missing CLI never fixes itself inside this loop.
+            if (/not found|no such file/i.test(hop.output)) break
+            continue
+          }
+          if (Date.now() >= deadline) {
+            lastRotationError = `rotation budget (${rotationBudgetMs()}ms) exhausted`
+            break
+          }
+          const proxyAddress = selectedProxyAddress()
+          const ready = await waitForEgressProxy(proxyAddress)
+          if (!ready) {
+            lastRotationError = `egress proxy (${proxyAddress}) is not accepting connections`
+            recordEvent('error', `Rotation failed: ${lastRotationError}`)
+            continue
+          }
+          proxyAvailability.set(proxyAddress, { available: true, checkedAt: Date.now() })
+          const after = canProbe
+            ? await probeEgressIdentity().catch(() => undefined)
+            : undefined
+          const afterBlock = normalizeEgressBlock(after?.address)
+          if (!afterBlock) {
+            if (!canProbe || !beforeBlock) {
+              // No trace reachable: nothing to measure against, so trust the
+              // hop the way the old path did instead of refusing to rotate.
+              applyFreshEgress()
+              lastRotationError = undefined
+              hopStats.rotationsSucceeded += 1
+              hopStats.lastRotationAt = Date.now()
+              recordEvent('rotation', `Rotated egress via ${mode} (address unverified)`)
+              return true
+            }
+            lastRotationError = 'could not read the egress address after rotating'
+            recordEvent('error', `Rotation try ${attempt}: ${lastRotationError}`)
+            continue
+          }
+          if (mode === 'warp' && after?.warp === 'off') {
+            // warp-cli says "Connected" while the traffic leaves on the real
+            // address. Another hop will not change that.
+            lastRotationError =
+              'WARP reports connected but traffic still leaves on your own address'
+            recordEvent('error', `Rotation stopped: ${lastRotationError}`)
+            break
+          }
+          if (beforeBlock && afterBlock === beforeBlock) {
+            lastRotationError = `Cloudflare handed back the same block (${afterBlock})`
+            recordEvent('rotation', `Rotation try ${attempt}: ${lastRotationError}`)
+            continue
+          }
+          if (isBurnedBlock(afterBlock)) {
+            lastRotationError = `rotated into a block already used up today (${afterBlock})`
+            recordEvent('rotation', `Rotation try ${attempt}: ${lastRotationError}`)
+            continue
+          }
+          applyFreshEgress()
+          lastRotationError = undefined
+          lastEgressBlock = afterBlock
+          hopStats.rotationsSucceeded += 1
+          hopStats.lastRotationAt = Date.now()
+          recordEvent(
+            'rotation',
+            `Rotated egress ${beforeBlock || '?'} -> ${afterBlock} via ${mode}`,
+          )
+          return true
         }
-        const previous = gatewayDispatcher
-        gatewayDispatcher = undefined
-        if (previous) {
-          // Close without awaiting so in-flight streams on the old dispatcher
-          // can finish draining instead of being torn down mid-response.
-          void previous.close().catch(() => {
-            // Already closed.
-          })
-        }
-        proxyAvailability.clear()
-        const proxyList = resolveEgressProxyAddresses()
-        proxyRoundRobin = proxyList.length > 1 ? (proxyRoundRobin + 1) % proxyList.length : 0
-        const proxyAddress = selectedProxyAddress()
-        const ready = await waitForEgressProxy(proxyAddress)
-        if (!ready) {
-          lastRotationError = `egress proxy (${proxyAddress}) is not accepting connections`
-          hopStats.rotationsFailed += 1
-          recordEvent('error', `Rotation failed: ${lastRotationError}`)
-          return false
-        }
-        proxyAvailability.set(proxyAddress, { available: true, checkedAt: Date.now() })
-        rotationEpoch += 1
-        lastRotationError = undefined
-        hopStats.rotationsSucceeded += 1
-        hopStats.lastRotationAt = Date.now()
-        recordEvent('rotation', `Rotated egress via ${mode}`)
-        return true
+        hopStats.rotationsFailed += 1
+        recordEvent('error', `Rotation gave up: ${lastRotationError ?? 'no fresh address'}`)
+        return false
       } catch (error: any) {
         lastRotationError = error?.message ?? String(error)
         hopStats.rotationsFailed += 1
@@ -1128,14 +1528,10 @@ async function rotateForFreeLimit(): Promise<boolean> {
   return await rotationPromise
 }
 
-function isFreeLimitResponse(
-  status: number,
-  text: string,
-  headers?: Headers,
-): boolean {
+function isQuotaExhaustionResponse(status: number, text: string): boolean {
   if (status !== 429 && status !== 402 && status !== 403) return false
   const lower = text.toLowerCase()
-  const matched =
+  return (
     lower.includes('free-limit') ||
     lower.includes('freeusagelimiterror') ||
     lower.includes('free usage limit') ||
@@ -1147,9 +1543,19 @@ function isFreeLimitResponse(
     lower.includes('quotaexceeded') ||
     lower.includes('quota exceeded') ||
     lower.includes('usage limit reached')
-  if (matched) return true
-  // A plain 429 with no Retry-After is the free-tier limit rather than a
-  // transient per-minute throttle (which carries Retry-After).
+  )
+}
+
+function isFreeLimitResponse(
+  status: number,
+  text: string,
+  headers?: Headers,
+): boolean {
+  if (isQuotaExhaustionResponse(status, text)) return true
+  // A plain 429 with no Retry-After is treated as the free-tier limit rather
+  // than a transient per-minute throttle (which carries Retry-After), but it
+  // does not permanently burn the current block because it lacks an explicit
+  // exhaustion signal.
   if (status === 429 && !headers?.get('retry-after')) return true
   return false
 }
@@ -1252,6 +1658,33 @@ function proactiveRotationMs(): number {
   return Number.isFinite(raw) && raw > 0 ? raw : 0
 }
 
+/** Cached egress identity — one trace probe per minute, not per request. */
+async function currentEgressIdentity(): Promise<EgressIdentity | undefined> {
+  if (cachedIdentity && Date.now() - cachedIdentityAt < IDENTITY_TTL_MS) return cachedIdentity
+  const identity = await probeEgressIdentity().catch(() => undefined)
+  if (identity) {
+    cachedIdentity = identity
+    cachedIdentityAt = Date.now()
+    lastEgressBlock = normalizeEgressBlock(identity.address)
+  }
+  return identity
+}
+
+/**
+ * Skip the wasted round trip when this address already answered with the free
+ * limit today: take a fresh one before sending, not after being rejected.
+ */
+async function rotateIfCurrentBlockBurned(signal?: AbortSignal): Promise<void> {
+  if (burnedBlockCount() === 0) return
+  if (probeDisabled()) return
+  if (rotationMode() === 'none') return
+  const identity = await raceWithAbort(currentEgressIdentity(), signal).catch(() => undefined)
+  const block = normalizeEgressBlock(identity?.address)
+  if (!block || !isBurnedBlock(block)) return
+  recordEvent('rotation', `Current egress ${block} is used up today — rotating before the request`)
+  await raceWithAbort(rotateForFreeLimit(), signal).catch(() => false)
+}
+
 function maybeProactiveRotate(): Promise<boolean> | undefined {
   const interval = proactiveRotationMs()
   if (interval <= 0 || activeFetches > 0) return undefined
@@ -1333,6 +1766,7 @@ export async function openHopFetch(
   if (proactive) {
     await raceWithAbort(proactive, signal).catch(() => false)
   }
+  await rotateIfCurrentBlockBurned(signal).catch(() => undefined)
   for (let rotations = 0; ; rotations++) {
     throwIfAborted(signal)
     hopStats.fetchRequests += 1
@@ -1394,7 +1828,8 @@ export async function openHopFetch(
       throw new TypeError('OpenHop cannot retry a request with a non-replayable body')
     }
     throwIfAborted(signal)
-    const rotated = await raceWithAbort(rotateForFreeLimit(), signal)
+    const confirmedBurn = isQuotaExhaustionResponse(response.status, text)
+    const rotated = await raceWithAbort(rotateForFreeLimit(confirmedBurn), signal)
     if (rotated) hopStats.retries += 1
     if (!rotated) {
       headers.set('x-should-retry', 'false')
@@ -1405,6 +1840,10 @@ export async function openHopFetch(
           headers,
         }),
       )
+    }
+    const backoff = rotationBackoffMs(rotations)
+    if (backoff > 0) {
+      await raceWithAbort(sleepMs(backoff), signal)
     }
     prepared.init = applyRefreshedHeaders(prepared.init, refreshHeaders)
     throwIfAborted(signal)
@@ -1454,6 +1893,8 @@ export function getOpenHopStats(): OpenHopStats {
     lastLimitAt: hopStats.lastLimitAt,
     lastRotationAt: hopStats.lastRotationAt,
     lastRotationError,
+    lastEgressBlock,
+    burnedBlocks: burnedBlockCount(),
     bytesUp: hopStats.bytesUp,
     bytesDown: hopStats.bytesDown,
     recent: hopStats.recent.slice(),
