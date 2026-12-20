@@ -347,82 +347,95 @@ export function CollapsedReadSearchContent({
   }
   if (searchCount > 0) {
     const isFirst_0 = nonMemParts.length === 0;
-    const searchVerb = isActiveGroup ? isFirst_0 ? 'Searching for' : 'searching for' : isFirst_0 ? 'Searched for' : 'searched for';
+    const searchVerb = isFirst_0 ? 'Searched for' : 'searched for';
     if (!isFirst_0) {
       nonMemParts.push(<Text key="comma-s">, </Text>);
     }
     nonMemParts.push(<Text key="search">
-        {searchVerb} <Text bold>{searchCount}</Text>{' '}
-        {searchCount === 1 ? 'pattern' : 'patterns'}
+        {isActiveGroup ? <><Text bold>{searchCount}</Text> search</> : <>
+            {searchVerb} <Text bold>{searchCount}</Text>{' '}
+            {searchCount === 1 ? 'pattern' : 'patterns'}
+          </>}
       </Text>);
   }
   if (readCount > 0) {
     const isFirst_1 = nonMemParts.length === 0;
-    const readVerb = isActiveGroup ? isFirst_1 ? 'Reading' : 'reading' : isFirst_1 ? 'Read' : 'read';
+    const readVerb = isFirst_1 ? 'Read' : 'read';
     if (!isFirst_1) {
       nonMemParts.push(<Text key="comma-r">, </Text>);
     }
     nonMemParts.push(<Text key="read">
-        {readVerb} <Text bold>{readCount}</Text>{' '}
-        {readCount === 1 ? 'file' : 'files'}
+        {isActiveGroup ? <><Text bold>{readCount}</Text> read</> : <>
+            {readVerb} <Text bold>{readCount}</Text>{' '}
+            {readCount === 1 ? 'file' : 'files'}
+          </>}
       </Text>);
   }
   if (listCount > 0) {
     const isFirst_2 = nonMemParts.length === 0;
-    const listVerb = isActiveGroup ? isFirst_2 ? 'Listing' : 'listing' : isFirst_2 ? 'Listed' : 'listed';
+    const listVerb = isFirst_2 ? 'Listed' : 'listed';
     if (!isFirst_2) {
       nonMemParts.push(<Text key="comma-l">, </Text>);
     }
     nonMemParts.push(<Text key="list">
-        {listVerb} <Text bold>{listCount}</Text>{' '}
-        {listCount === 1 ? 'directory' : 'directories'}
+        {isActiveGroup ? <><Text bold>{listCount}</Text> list</> : <>
+            {listVerb} <Text bold>{listCount}</Text>{' '}
+            {listCount === 1 ? 'directory' : 'directories'}
+          </>}
       </Text>);
   }
   if (replCount > 0) {
-    const replVerb = isActiveGroup ? "REPL'ing" : "REPL'd";
     if (nonMemParts.length > 0) {
       nonMemParts.push(<Text key="comma-repl">, </Text>);
     }
     nonMemParts.push(<Text key="repl">
-        {replVerb} <Text bold>{replCount}</Text>{' '}
-        {replCount === 1 ? 'time' : 'times'}
+        {isActiveGroup ? <><Text bold>{replCount}</Text> repl</> : <>
+            REPL'd <Text bold>{replCount}</Text>{' '}
+            {replCount === 1 ? 'time' : 'times'}
+          </>}
       </Text>);
   }
   if (mcpCallCount > 0) {
     const serverLabel = message.mcpServerNames?.map(n => n.replace(/^claude\.ai /, '')).join(', ') || 'MCP';
     const isFirst_3 = nonMemParts.length === 0;
-    const verb_0 = isActiveGroup ? isFirst_3 ? 'Querying' : 'querying' : isFirst_3 ? 'Queried' : 'queried';
+    const verb_0 = isFirst_3 ? 'Queried' : 'queried';
     if (!isFirst_3) {
       nonMemParts.push(<Text key="comma-mcp">, </Text>);
     }
     nonMemParts.push(<Text key="mcp">
-        {verb_0} {serverLabel}
-        {mcpCallCount > 1 && <>
-            {' '}
-            <Text bold>{mcpCallCount}</Text> times
+        {isActiveGroup ? <><Text bold>{mcpCallCount}</Text> mcp</> : <>
+            {verb_0} {serverLabel}
+            {mcpCallCount > 1 && <>
+                {' '}
+                <Text bold>{mcpCallCount}</Text> times
+              </>}
           </>}
       </Text>);
   }
   if (webSearchCount > 0) {
     const isFirst_ws = nonMemParts.length === 0;
-    const webSearchVerb = isActiveGroup ? isFirst_ws ? 'Searching the web' : 'searching the web' : isFirst_ws ? 'Searched the web' : 'searched the web';
+    const webSearchVerb = isFirst_ws ? 'Searched the web' : 'searched the web';
     if (!isFirst_ws) {
       nonMemParts.push(<Text key="comma-websearch">, </Text>);
     }
     nonMemParts.push(<Text key="websearch">
-        {webSearchVerb} <Text bold>{webSearchCount}</Text>{' '}
-        {webSearchCount === 1 ? 'time' : 'times'}
+        {isActiveGroup ? <><Text bold>{webSearchCount}</Text> websearch</> : <>
+            {webSearchVerb} <Text bold>{webSearchCount}</Text>{' '}
+            {webSearchCount === 1 ? 'time' : 'times'}
+          </>}
       </Text>);
   }
   if (bashCount > 0) {
     const isFirst_4 = nonMemParts.length === 0;
-    const verb_1 = isActiveGroup ? isFirst_4 ? 'Running' : 'running' : isFirst_4 ? 'Ran' : 'ran';
+    const verb_1 = isFirst_4 ? 'Ran' : 'ran';
     if (!isFirst_4) {
       nonMemParts.push(<Text key="comma-bash">, </Text>);
     }
     nonMemParts.push(<Text key="bash">
-        {verb_1} <Text bold>{bashCount}</Text> bash{' '}
-        {bashCount === 1 ? 'command' : 'commands'}
+        {isActiveGroup ? <><Text bold>{bashCount}</Text> bash</> : <>
+            {verb_1} <Text bold>{bashCount}</Text> bash{' '}
+            {bashCount === 1 ? 'command' : 'commands'}
+          </>}
       </Text>);
   }
 
@@ -431,32 +444,38 @@ export function CollapsedReadSearchContent({
   const memParts: React.ReactNode[] = [];
   if (memoryReadCount > 0) {
     const isFirst_5 = !hasPrecedingNonMem && memParts.length === 0;
-    const verb_2 = isActiveGroup ? isFirst_5 ? 'Recalling' : 'recalling' : isFirst_5 ? 'Recalled' : 'recalled';
+    const verb_2 = isFirst_5 ? 'Recalled' : 'recalled';
     if (!isFirst_5) {
       memParts.push(<Text key="comma-mr">, </Text>);
     }
     memParts.push(<Text key="mem-read">
-        {verb_2} <Text bold>{memoryReadCount}</Text>{' '}
-        {memoryReadCount === 1 ? 'memory' : 'memories'}
+        {isActiveGroup ? <><Text bold>{memoryReadCount}</Text> memory</> : <>
+            {verb_2} <Text bold>{memoryReadCount}</Text>{' '}
+            {memoryReadCount === 1 ? 'memory' : 'memories'}
+          </>}
       </Text>);
   }
   if (memorySearchCount > 0) {
     const isFirst_6 = !hasPrecedingNonMem && memParts.length === 0;
-    const verb_3 = isActiveGroup ? isFirst_6 ? 'Searching' : 'searching' : isFirst_6 ? 'Searched' : 'searched';
+    const verb_3 = isFirst_6 ? 'Searched' : 'searched';
     if (!isFirst_6) {
       memParts.push(<Text key="comma-ms">, </Text>);
     }
-    memParts.push(<Text key="mem-search">{`${verb_3} memories`}</Text>);
+    memParts.push(<Text key="mem-search">
+        {isActiveGroup ? <><Text bold>{memorySearchCount}</Text> memory</> : `${verb_3} memories`}
+      </Text>);
   }
   if (memoryWriteCount > 0) {
     const isFirst_7 = !hasPrecedingNonMem && memParts.length === 0;
-    const verb_4 = isActiveGroup ? isFirst_7 ? 'Writing' : 'writing' : isFirst_7 ? 'Wrote' : 'wrote';
+    const verb_4 = isFirst_7 ? 'Wrote' : 'wrote';
     if (!isFirst_7) {
       memParts.push(<Text key="comma-mw">, </Text>);
     }
     memParts.push(<Text key="mem-write">
-        {verb_4} <Text bold>{memoryWriteCount}</Text>{' '}
-        {memoryWriteCount === 1 ? 'memory' : 'memories'}
+        {isActiveGroup ? <><Text bold>{memoryWriteCount}</Text> memory</> : <>
+            {verb_4} <Text bold>{memoryWriteCount}</Text>{' '}
+            {memoryWriteCount === 1 ? 'memory' : 'memories'}
+          </>}
       </Text>);
   }
   return <Box flexDirection="column" marginTop={1} backgroundColor={bg}>
