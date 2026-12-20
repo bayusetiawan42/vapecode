@@ -64,8 +64,8 @@ const PERMISSION_MODE_CONFIG: Partial<
     external: 'acceptEdits',
   },
   bypassPermissions: {
-    title: 'YOLO',
-    shortTitle: 'YOLO',
+    title: 'Accept everything',
+    shortTitle: 'AcceptAll',
     symbol: '⏵⏵',
     color: 'error',
     external: 'bypassPermissions',

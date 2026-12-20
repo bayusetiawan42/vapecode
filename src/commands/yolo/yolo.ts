@@ -18,7 +18,7 @@ function isRootOutsideSandbox(): boolean {
 export const call: LocalCommandCall = async (args, context) => {
   const arg = args.trim().toLowerCase()
   if (arg && arg !== 'on' && arg !== 'off' && arg !== 'toggle') {
-    return { type: 'text', value: 'Usage: /yolo [on|off]' }
+    return { type: 'text', value: 'Usage: /dangerously-bypass-permission [on|off]' }
   }
 
   const current = context.getAppState().toolPermissionContext
@@ -30,14 +30,14 @@ export const call: LocalCommandCall = async (args, context) => {
       return {
         type: 'text',
         value:
-          'YOLO mode is disabled by settings or organization policy (permissions.disableBypassPermissionsMode).',
+          'Accept everything mode is disabled by settings or organization policy (permissions.disableBypassPermissionsMode).',
       }
     }
     if (isRootOutsideSandbox()) {
       return {
         type: 'text',
         value:
-          'YOLO mode cannot be enabled as root/sudo outside a sandbox container.',
+          'Accept everything mode cannot be enabled as root/sudo outside a sandbox container.',
       }
     }
     context.setAppState(prev => {
@@ -59,7 +59,7 @@ export const call: LocalCommandCall = async (args, context) => {
     return {
       type: 'text',
       value:
-        'YOLO mode on — all permission prompts are auto-approved. Explicit ask rules and protected paths (.git, .claude, shell configs) still prompt. Use /yolo off or Shift+Tab to exit.',
+        'Accept everything on — all permission prompts are auto-approved. Explicit ask rules and protected paths (.git, .claude, shell configs) still prompt. Use /dangerously-bypass-permission off or Shift+Tab to exit.',
     }
   }
 
@@ -75,5 +75,5 @@ export const call: LocalCommandCall = async (args, context) => {
       },
     }
   })
-  return { type: 'text', value: 'YOLO mode off — back to default permissions.' }
+  return { type: 'text', value: 'Accept everything off — back to default permissions.' }
 }

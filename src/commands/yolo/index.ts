@@ -2,9 +2,9 @@ import type { Command } from '../../commands.js'
 
 const yolo = {
   type: 'local',
-  name: 'yolo',
+  name: 'dangerously-bypass-permission',
   description:
-    'Toggle YOLO mode: auto-approve every permission prompt (edits, commands, tools)',
+    'Toggle accept-everything mode: auto-approve every permission prompt (edits, commands, tools)',
   argumentHint: '[on|off]',
   supportsNonInteractive: false,
   load: () => import('./yolo.js'),
