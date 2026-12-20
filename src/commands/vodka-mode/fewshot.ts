@@ -1,15 +1,27 @@
-import { getGlobalConfig } from '../../utils/config.js'
-
 export type VodkaFewShot = {
   user: string
   assistant: string
 }
 
+// Session-scoped state: OFF on every launch, never written to config.
+// Toggling only lives as long as the process.
+let vodkaModeEnabled = false
+
 export function isVodkaModeEnabled(): boolean {
+  return vodkaModeEnabled
+}
+
+// Fired on every toggle so UI listeners (statusline badge) can react even
+// though the toggle itself never touches app state.
+export const VODKA_MODE_CHANGED_EVENT = 'vodka-mode-changed'
+
+export function setVodkaModeEnabled(enabled: boolean): void {
+  if (vodkaModeEnabled === enabled) return
+  vodkaModeEnabled = enabled
   try {
-    return getGlobalConfig().vodkaMode === true
+    globalThis.dispatchEvent(new Event(VODKA_MODE_CHANGED_EVENT))
   } catch {
-    return false
+    // no event dispatcher in this runtime — state is still set
   }
 }
 

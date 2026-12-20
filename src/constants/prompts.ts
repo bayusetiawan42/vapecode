@@ -55,9 +55,8 @@ import {
   resolveSystemPromptSections,
 } from './systemPromptSections.js'
 import { SLEEP_TOOL_NAME } from '../tools/SleepTool/prompt.js'
-import { getGlobalConfig } from '../utils/config.js'
 import { VODKA_MODE_PROMPT } from '../commands/vodka-mode/prompt.js'
-import { getVodkaModePreface } from '../commands/vodka-mode/fewshot.js'
+import { getVodkaModePreface, isVodkaModeEnabled } from '../commands/vodka-mode/fewshot.js'
 import { TICK_TAG } from './xml.js'
 import { logForDebugging } from '../utils/debug.js'
 import { loadMemoryPrompt } from '../memdir/memdir.js'
@@ -456,7 +455,7 @@ export async function getSystemPrompt(
     ]
   }
 
-  if (getGlobalConfig().vodkaMode) {
+  if (isVodkaModeEnabled()) {
     return [
       getVodkaModePreface(),
       VODKA_MODE_PROMPT,

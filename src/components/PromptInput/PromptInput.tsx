@@ -32,6 +32,7 @@ import { usePromptSuggestion } from '../../hooks/usePromptSuggestion.js';
 import { useTerminalSize } from '../../hooks/useTerminalSize.js';
 import { useTypeahead } from '../../hooks/useTypeahead.js';
 import type { BorderTextOptions } from '../../ink/render-border.js';
+import { isVodkaModeEnabled, VODKA_MODE_CHANGED_EVENT } from '../../commands/vodka-mode/fewshot.js';
 import { stringWidth } from '../../ink/stringWidth.js';
 import { Box, type ClickEvent, type Key, Text, useInput } from '../../ink.js';
 import { useOptionalKeybindingContext } from '../../keybindings/KeybindingContext.js';
@@ -411,6 +412,14 @@ function PromptInput({
   const [showThinkingToggle, setShowThinkingToggle] = useState(false);
   const [showAutoModeOptIn, setShowAutoModeOptIn] = useState(false);
   const [previousModeBeforeAuto, setPreviousModeBeforeAuto] = useState<PermissionMode | null>(null);
+  // Session-scoped vodka toggle — never in app state, so subscribe to its own
+  // event. Local state re-renders this memoized component on toggle.
+  const [vodkaModeOn, setVodkaModeOn] = useState(isVodkaModeEnabled());
+  useEffect(() => {
+    const onChange = () => setVodkaModeOn(isVodkaModeEnabled());
+    globalThis.addEventListener?.(VODKA_MODE_CHANGED_EVENT, onChange);
+    return () => globalThis.removeEventListener?.(VODKA_MODE_CHANGED_EVENT, onChange);
+  }, []);
   const autoModeOptInTimeoutRef = useRef<NodeJS.Timeout | null>(null);
 
   // Check if cursor is on the first line of input
@@ -2265,7 +2274,7 @@ function PromptInput({
             </Box>
           </Box>
           <Text color={swarmBanner.bgColor}>{'─'.repeat(columns)}</Text>
-        </> : <Box flexDirection="row" alignItems="flex-start" justifyContent="flex-start" borderColor={getBorderColor()} borderStyle="round" borderLeft={false} borderRight={false} borderBottom width="100%" borderText={buildBorderText(showFastIcon ?? false, showFastIconHint, fastModeCooldown)}>
+        </> : <Box flexDirection="row" alignItems="flex-start" justifyContent="flex-start" borderColor={getBorderColor()} borderStyle="round" borderLeft={false} borderRight={false} borderBottom width="100%" borderText={buildBorderText(showFastIcon ?? false, showFastIconHint, fastModeCooldown, vodkaModeOn)}>
           <PromptInputModeIndicator mode={mode} isLoading={isLoading} viewingAgentName={viewingAgentName} viewingAgentColor={viewingAgentColor} />
           <Box flexGrow={1} flexShrink={1} onClick={handleInputClick}>
             {textInputElement}
@@ -2325,11 +2334,21 @@ function getInitialPasteId(messages: Message[]): number {
   }
   return maxId + 1;
 }
-function buildBorderText(showFastIcon: boolean, showFastIconHint: boolean, fastModeCooldown: boolean): BorderTextOptions | undefined {
-  if (!showFastIcon) return undefined;
+function buildBorderText(showFastIcon: boolean, showFastIconHint: boolean, fastModeCooldown: boolean, vodkaOn: boolean): BorderTextOptions | undefined {
+  // Red badge hugs the left of any existing top-border label; with no label
+  // it takes the far-right edge on its own (align: 'end').
+  const vodkaSeg = vodkaOn ? chalk.bgRed(chalk.white(' Vodka ')) : '';
+  if (!showFastIcon) {
+    return vodkaOn ? {
+      content: vodkaSeg,
+      position: 'top',
+      align: 'end',
+      offset: 0
+    } : undefined;
+  }
   const fastSeg = showFastIconHint ? `${getFastIconString(true, fastModeCooldown)} ${chalk.dim('/fast')}` : getFastIconString(true, fastModeCooldown);
   return {
-    content: ` ${fastSeg} `,
+    content: vodkaOn ? `${vodkaSeg} ${fastSeg} ` : ` ${fastSeg} `,
     position: 'top',
     align: 'end',
     offset: 0

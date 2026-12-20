@@ -61,7 +61,8 @@ import {
   getMergedBetas,
   getModelBetas,
 } from '../../utils/betas.js'
-import { getGlobalConfig, getOrCreateUserID } from '../../utils/config.js'
+import { getOrCreateUserID } from '../../utils/config.js'
+import { isVodkaModeEnabled } from '../../commands/vodka-mode/fewshot.js'
 import {
   CAPPED_DEFAULT_MAX_TOKENS,
   getModelMaxOutputTokens,
@@ -1358,7 +1359,7 @@ async function* queryModel(
   systemPrompt = asSystemPrompt(
     [
       getAttributionHeader(fingerprint),
-      ...(getGlobalConfig().vodkaMode
+      ...(isVodkaModeEnabled()
         ? []
         : [
             getCLISyspromptPrefix({

@@ -218,7 +218,6 @@ export type GlobalConfig = {
   customNotifyCommand?: string
   verbose: boolean
   zenMode: boolean
-  vodkaMode: boolean
   customApiKeyResponses?: {
     approved?: string[]
     rejected?: string[]
@@ -593,7 +592,6 @@ function createDefaultGlobalConfig(): GlobalConfig {
     preferredNotifChannel: 'auto',
     verbose: false,
     zenMode: true,
-    vodkaMode: false,
     editorMode: 'normal',
     autoCompactEnabled: true,
     showTurnDuration: true,
@@ -636,7 +634,6 @@ export const GLOBAL_CONFIG_KEYS = [
   'theme',
   'verbose',
   'zenMode',
-  'vodkaMode',
   'preferredNotifChannel',
   'shiftEnterKeyBindingInstalled',
   'editorMode',
