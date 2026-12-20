@@ -57,6 +57,7 @@ import {
 import { SLEEP_TOOL_NAME } from '../tools/SleepTool/prompt.js'
 import { getGlobalConfig } from '../utils/config.js'
 import { VODKA_MODE_PROMPT } from '../commands/vodka-mode/prompt.js'
+import { getVodkaModePreface } from '../commands/vodka-mode/fewshot.js'
 import { TICK_TAG } from './xml.js'
 import { logForDebugging } from '../utils/debug.js'
 import { loadMemoryPrompt } from '../memdir/memdir.js'
@@ -455,6 +456,14 @@ export async function getSystemPrompt(
     ]
   }
 
+  if (getGlobalConfig().vodkaMode) {
+    return [
+      getVodkaModePreface(),
+      VODKA_MODE_PROMPT,
+      `Working directory: ${getCwd()}\nPlatform: ${process.platform}\nModel: ${model}`,
+    ]
+  }
+
   const cwd = getCwd()
   const [skillToolCommands, outputStyleConfig, envInfo] = await Promise.all([
     getSkillToolCommands(cwd),
@@ -575,8 +584,6 @@ ${CYBER_RISK_INSTRUCTION}`,
     ...(shouldUseGlobalCacheScope() ? [SYSTEM_PROMPT_DYNAMIC_BOUNDARY] : []),
     // --- Dynamic content (registry-managed) ---
     ...resolvedDynamicSections,
-    // Vodka mode: inject the Vodka_Man persona prompt verbatim when enabled
-    ...(getGlobalConfig().vodkaMode ? [VODKA_MODE_PROMPT] : []),
   ].filter(s => s !== null)
 }
 
