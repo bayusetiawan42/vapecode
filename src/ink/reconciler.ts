@@ -475,8 +475,14 @@ const reconciler = createReconciler<
   preloadInstance(): boolean {
     return true
   },
-  startSuspendingCommit(): void {},
+  startSuspendingCommit(): object {
+    return {}
+  },
   suspendInstance(): void {},
+  suspendOnActiveViewTransition(): void {},
+  getSuspendedCommitReason(): null {
+    return null
+  },
   waitForCommitToBeReady(): null {
     return null
   },
