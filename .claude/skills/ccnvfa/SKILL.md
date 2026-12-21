@@ -28,6 +28,13 @@ This skill produces an **analysis document and a go/no-go recommendation**. It d
   model capabilities must be flagged as "adapt" or "skip", not ported blindly.
 - **Keep it reversible.** Analysis and experiments stay in `tmp/ccnvfa/` until approved.
 
+## Fork baseline
+
+Vapecode forks leaked Claude Code **2.1.88** (see `reference/fork-baseline.md`).
+Always read that file first. Only changes documented for versions **after 2.1.88**
+(2.1.89+) count as new official behavior; behavior at or before 2.1.88 is already part of
+the fork (a missing piece is a gap/fix, not a new feature).
+
 ## Inputs to confirm first
 
 If any of these are missing, ask before researching:
@@ -46,11 +53,16 @@ official behavior and produce a full analysis doc.
 ### 0. Set up the working doc
 
 Create `tmp/ccnvfa/<yyyy-mm-dd>-<feature-slug>.md` from
-`reference/analysis-template.md`. Record today's date and the Claude Code version under
-analysis. Do not commit this file unless the user explicitly asks to keep it in `docs/`.
+`reference/analysis-template.md`. Read `reference/fork-baseline.md` and record the fork
+baseline (`2.1.88`) plus the target Claude Code version under analysis. Do not commit this
+file unless the user explicitly asks to keep it in `docs/`.
 
 ### 1. Pin the official feature
 
+- Fetch the official changelog (`https://raw.githubusercontent.com/anthropics/claude-code/main/CHANGELOG.md`)
+  and locate the feature's `## <version>` sections. Filter to versions strictly after the
+  fork baseline (`2.1.88`); note the delta range (e.g. `2.1.90–2.1.353`) and whether the
+  behavior is new post-2.1.88 or a later change to a baseline behavior.
 - Identify the exact Claude Code version and the canonical source(s): changelog entry,
   docs page, blog post, Agent SDK reference, release notes.
 - Primary sources to check (verify each is current; do not invent URLs):
@@ -141,4 +153,5 @@ instead of paraphrasing large passages.
 ## Reference files
 
 - `reference/analysis-template.md` — copy this to start a new analysis.
+- `reference/fork-baseline.md` — the Claude Code 2.1.88 fork baseline and delta sources.
 - `reference/vapecode-map.md` — where features live in this repo.

@@ -6,7 +6,9 @@
 ## 1. Metadata
 
 - Feature:
+- Fork baseline: Claude Code 2.1.88 (`reference/fork-baseline.md`)
 - Claude Code version / date:
+- Version delta (post-baseline):
 - Analysis date:
 - Analyst:
 - Scope: analysis only | analysis + port plan

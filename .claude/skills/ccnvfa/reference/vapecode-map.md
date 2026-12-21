@@ -84,4 +84,4 @@ on them; the tree is a reconstructed source-map codebase with stubs.
 - Never wire `vapecode install`/`update` back to the legacy Claude Code installer
   (`src/commands/install.tsx`, `src/utils/nativeInstaller/*`).
 - Keep edits narrowly scoped; prefer `.js` extensions in relative imports of TS modules.
-- `references/` is local research material, not runtime.
+- `references/` is local research material, not runtime. Vapecode forks leaked Claude Code **2.1.88**; see `reference/fork-baseline.md` for delta scope.
