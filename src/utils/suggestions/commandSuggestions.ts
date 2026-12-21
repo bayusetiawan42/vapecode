@@ -6,6 +6,7 @@ import {
   getCommandName,
 } from '../../commands.js'
 import type { SuggestionItem } from '../../components/PromptInput/PromptInputFooterSuggestions.js'
+import { isCommandHidden } from '../../types/command.js'
 import { getSkillUsageScore } from './skillUsageTracking.js'
 
 // Treat these characters as word separators for command search
@@ -33,7 +34,7 @@ function getCommandFuse(commands: Command[]): Fuse<CommandSearchItem> {
   }
 
   const commandData: CommandSearchItem[] = commands
-    .filter(cmd => !cmd.isHidden)
+    .filter(cmd => !isCommandHidden(cmd))
     .map(cmd => {
       const commandName = getCommandName(cmd)
       const parts = commandName.split(SEPARATORS).filter(Boolean)
@@ -307,7 +308,7 @@ export function generateCommandSuggestions(
 
   // When just typing '/' without additional text
   if (query === '') {
-    const visibleCommands = commands.filter(cmd => !cmd.isHidden)
+    const visibleCommands = commands.filter(cmd => !isCommandHidden(cmd))
 
     // Find recently used skills (only prompt commands have usage tracking)
     const recentlyUsed: Command[] = []
@@ -389,12 +390,12 @@ export function generateCommandSuggestions(
   // early-return so visible prefix siblings (e.g. /voice-memo) still appear
   // below, and getBestCommandMatch can still find a non-empty suffix.
   let hiddenExact = commands.find(
-    cmd => cmd.isHidden && getCommandName(cmd).toLowerCase() === query,
+    cmd => isCommandHidden(cmd) && getCommandName(cmd).toLowerCase() === query,
   )
   if (
     hiddenExact &&
     commands.some(
-      cmd => !cmd.isHidden && getCommandName(cmd).toLowerCase() === query,
+      cmd => !isCommandHidden(cmd) && getCommandName(cmd).toLowerCase() === query,
     )
   ) {
     hiddenExact = undefined

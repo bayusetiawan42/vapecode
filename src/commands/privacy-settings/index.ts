@@ -4,6 +4,7 @@ import { isConsumerSubscriber } from '../../utils/auth.js'
 const privacySettings = {
   type: 'local-jsx',
   name: 'privacy-settings',
+  incompatible: 'Anthropic privacy settings are not available in Vapecode',
   description: 'View and update your privacy settings',
   isEnabled: () => {
     return isConsumerSubscriber()

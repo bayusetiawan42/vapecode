@@ -96,6 +96,8 @@ const call: LocalCommandCall = async (args, context) => {
 const advisor = {
   type: 'local',
   name: 'advisor',
+  incompatible:
+    'Anthropic advisor tool is not available with the OpenCode backend',
   description: 'Configure the advisor model',
   argumentHint: '[<model>|off]',
   isEnabled: () => canUserConfigureAdvisor(),

@@ -5,6 +5,7 @@ import { Text } from 'src/ink.js';
 import { logEvent } from 'src/services/analytics/index.js';
 import { useDebounceCallback } from 'usehooks-ts';
 import { type Command, getCommandName } from '../commands.js';
+import { isCommandHidden } from '../types/command.js';
 import { getModeFromInput, getValueFromInput } from '../components/PromptInput/inputModes.js';
 import type { SuggestionItem, SuggestionType } from '../components/PromptInput/PromptInputFooterSuggestions.js';
 import { useIsModalOverlayActive, useRegisterOverlay } from '../context/overlayContext.js';
@@ -378,7 +379,7 @@ export function useTypeahead({
   // Compute max column width from ALL commands once (not filtered results)
   // This prevents layout shift when filtering
   const allCommandsMaxWidth = useMemo(() => {
-    const visibleCommands = commands.filter(cmd => !cmd.isHidden);
+    const visibleCommands = commands.filter(cmd => !isCommandHidden(cmd));
     if (visibleCommands.length === 0) return undefined;
     const maxLen = Math.max(...visibleCommands.map(cmd => getCommandName(cmd).length));
     return maxLen + 6; // +1 for "/" prefix, +5 for padding

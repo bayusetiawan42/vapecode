@@ -5,6 +5,7 @@ import { isClaudeAISubscriber } from '../../utils/auth.js'
 export default {
   type: 'local-jsx',
   name: 'remote-env',
+  incompatible: 'Teleport sessions require an Anthropic account',
   description: 'Configure the default remote environment for teleport sessions',
   isEnabled: () =>
     isClaudeAISubscriber() && isPolicyAllowed('allow_remote_sessions'),

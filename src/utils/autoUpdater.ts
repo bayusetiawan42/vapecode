@@ -349,8 +349,37 @@ export type NpmDistTags = {
 }
 
 /**
+ * Get the latest Vapecode release version from GitHub.
+ * This is used by the doctor command to show users what version is available.
+ */
+export async function getVapecodeReleaseTags(): Promise<NpmDistTags> {
+  try {
+    const base = (
+      process.env.VAPECODE_RELEASE_URL ||
+      'https://github.com/bayusetiawan42/vapecode/releases/latest/download'
+    ).replace(/\/+$/, '')
+    const latestUrl = base.replace(/\/download$/, '/tag')
+    const response = await axios.get(latestUrl, {
+      timeout: 5000,
+      maxRedirects: 0,
+      validateStatus: status => status >= 200 && status < 400,
+    })
+    const location = response.headers?.location
+    let version: string | null = null
+    if (typeof location === 'string') {
+      const match = location.match(/\/tag\/v?([^/?#]+)/)
+      if (match) version = match[1]
+    }
+    return { latest: version, stable: null }
+  } catch (error) {
+    logForDebugging(`Failed to fetch Vapecode release version: ${error}`)
+    return { latest: null, stable: null }
+  }
+}
+
+/**
  * Get npm dist-tags (latest and stable versions) from the registry.
- * This is used by the doctor command to show users what versions are available.
+ * Kept for legacy Claude Code package installations.
  */
 export async function getNpmDistTags(): Promise<NpmDistTags> {
   // Run from home directory to avoid reading project-level .npmrc

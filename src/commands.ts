@@ -187,6 +187,7 @@ import {
   type Command,
   getCommandName,
   isCommandEnabled,
+  shouldShowDeprecatedCommands,
 } from './types/command.js'
 
 // Re-export types from the centralized location
@@ -392,6 +393,9 @@ const getWorkflowCommands = feature('WORKFLOW_SCRIPTS')
  * so this must be re-evaluated on every getCommands() call.
  */
 export function meetsAvailabilityRequirement(cmd: Command): boolean {
+  // `--show-deprecated-commands` reveals commands marked incompatible with
+  // Vapecode even when they also declare an Anthropic-only availability.
+  if (cmd.incompatible && shouldShowDeprecatedCommands()) return true
   if (!cmd.availability) return true
   for (const a of cmd.availability) {
     switch (a) {

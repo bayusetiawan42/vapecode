@@ -8,6 +8,8 @@ import { shouldInferenceConfigCommandBeImmediate } from '../../utils/immediateCo
 const fast = {
   type: 'local-jsx',
   name: 'fast',
+  incompatible:
+    'Anthropic fast mode is not available with the OpenCode backend',
   get description() {
     return `Toggle fast mode (${FAST_MODE_MODEL_DISPLAY} only)`
   },

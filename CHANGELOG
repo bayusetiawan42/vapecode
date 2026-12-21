@@ -16,6 +16,9 @@ version 0.5.3 2026-12-21
 - Interactive startup and onboarding no longer block on OpenCode sign-in; the connect step is optional and the model picker shows free models without sign-in
 - `FreeLimitGoActiveError` (workspace has OpenCode Go) is now returned as a non-retryable 429 without rotating egress or burning the block; anonymous `FreeUsageLimitError` still rotates
 - Added `scripts/test-free-quota.mts` (`bun run test:quota`) covering the quota source and rotation behavior
+- Commands incompatible with the OpenCode backend (`/fast`, `/advisor`, `/install-github-app`, `/mobile`, `/chrome`, `/desktop`, `/remote-env`, `/stickers`, `/install-slack-app`, `/privacy-settings`) are now hidden from the interactive command list; pass `--show-deprecated-commands` to reveal them
+- `/feedback` now points at the Vapecode GitHub repository (`bayusetiawan42/vapecode`) and opens a pre-filled issue instead of posting to the unavailable Anthropic feedback API
+- `/doctor` now checks the Vapecode install root/launcher and updater and fetches the latest version from Vapecode GitHub releases instead of Claude Code npm/GCS checks
 
 version 0.5.2 2026-12-20
 - WARP hops wait 1.5s after `connect` before trusting status so a stale `Connected` cannot cut the rotation short; same-block probes are rechecked after 300ms and retries use bounded exponential backoff (`VAPECODE_OPENHOP_ROTATION_BACKOFF_MS`)

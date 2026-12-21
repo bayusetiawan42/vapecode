@@ -172,6 +172,19 @@ export type CommandAvailability =
   // Console API key user (direct api.anthropic.com, not via claude.ai OAuth)
   | 'console'
 
+// Global toggle for `--show-deprecated-commands`: reveals commands that are
+// hidden because they are incompatible with Vapecode (Anthropic-only backend
+// features, Claude apps/services, etc).
+let showDeprecatedCommands = false
+
+export function setShowDeprecatedCommands(value: boolean): void {
+  showDeprecatedCommands = value
+}
+
+export function shouldShowDeprecatedCommands(): boolean {
+  return showDeprecatedCommands
+}
+
 export type CommandBase = {
   availability?: CommandAvailability[]
   description: string
@@ -180,6 +193,12 @@ export type CommandBase = {
   isEnabled?: () => boolean
   /** Defaults to false. Only set when the command should be hidden from typeahead/help. */
   isHidden?: boolean
+  /**
+   * Set when the command relies on Anthropic/Claude-only backend features that
+   * are incompatible with Vapecode's OpenCode backend. Such commands are
+   * hidden and disabled unless `--show-deprecated-commands` is passed.
+   */
+  incompatible?: string
   name: string
   aliases?: string[]
   isMcp?: boolean
@@ -212,5 +231,20 @@ export function getCommandName(cmd: CommandBase): string {
 
 /** Resolves whether the command is enabled, defaulting to true. */
 export function isCommandEnabled(cmd: CommandBase): boolean {
+  if (cmd.incompatible) {
+    return showDeprecatedCommands
+  }
   return cmd.isEnabled?.() ?? true
+}
+
+/**
+ * Whether the command should be hidden from the interactive command list.
+ * Commands marked incompatible stay hidden unless `--show-deprecated-commands`
+ * is active.
+ */
+export function isCommandHidden(cmd: CommandBase): boolean {
+  if (cmd.incompatible) {
+    return !showDeprecatedCommands
+  }
+  return Boolean(cmd.isHidden)
 }

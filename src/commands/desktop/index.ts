@@ -13,6 +13,7 @@ function isSupportedPlatform(): boolean {
 const desktop = {
   type: 'local-jsx',
   name: 'desktop',
+  incompatible: 'Claude Desktop integration is not available in Vapecode',
   aliases: ['app'],
   description: 'Continue the current session in Claude Desktop',
   availability: ['claude-ai'],
