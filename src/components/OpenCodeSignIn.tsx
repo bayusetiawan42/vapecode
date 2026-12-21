@@ -104,9 +104,10 @@ type OpenCodeSignInProps = {
 };
 
 /**
- * Mandatory OpenCode sign-in step. Shows the device verification URL and
- * code, handles browser copy with `c`, retries on failure, and reports
- * success only after the credential and plan status have been refreshed.
+ * Optional OpenCode sign-in step. Shows the device verification URL and code,
+ * handles browser copy with `c`, retries on failure, and reports success only
+ * after the credential and plan status have been refreshed. Esc/Ctrl-C cancels
+ * sign-in so callers can continue without an account.
  */
 export function OpenCodeSignIn({
   onDone,
@@ -199,7 +200,7 @@ export function OpenCodeSignIn({
         <Box flexDirection="column">
           <Text bold>Sign in to OpenCode</Text>
           <Text dimColor>
-            Sign in once to unlock unlimited free models. Paid and $0 models unlock when your OpenCode account has a paid plan.
+            Sign in to unlock paid and $0 models. Free models work without signing in through the OpenHop gateway.
           </Text>
         </Box>
         <Box flexDirection="row" gap={1}>
@@ -214,7 +215,7 @@ export function OpenCodeSignIn({
     return (
       <Box flexDirection="column" gap={1} paddingLeft={1}>
         <Text bold>Sign in to OpenCode</Text>
-        <Text color="success">Signed in. Unlimited free models unlocked.</Text>
+        <Text color="success">Signed in. Paid and $0 models unlocked.</Text>
         {state.identity ? <Text dimColor>Signed in as {state.identity}</Text> : null}
       </Box>
     );
@@ -226,7 +227,7 @@ export function OpenCodeSignIn({
       <Box flexDirection="column">
         <Text bold>Sign in to OpenCode</Text>
         <Text dimColor>
-          Sign in once to unlock unlimited free models. Paid and $0 models unlock when your OpenCode account has a paid plan.
+          Sign in to unlock paid and $0 models. Free models work without signing in through the OpenHop gateway.
         </Text>
       </Box>
       <Box flexDirection="column">
@@ -249,6 +250,7 @@ export function OpenCodeSignIn({
           </Text>
         )}
       </Box>
+      <Text dimColor>Esc or Ctrl-C to skip sign-in</Text>
     </Box>
   );
 }

@@ -3,7 +3,6 @@ import {
   OPENCODE_DEFAULT_PROVIDER,
   formatOpenCodeSelection,
   getDefaultOpenCodeSelection,
-  hasOpenCodeConnectAccessSync,
   hasOpenCodeModelAccessSync,
   hasOpenCodePaidPlanAccess,
   isLocalOpenCodeUrl,
@@ -40,7 +39,7 @@ export function getDefaultOptionForUser(): ModelOption {
     label: paidAccess ? 'Default (recommended)' : 'Default (free models)',
     description: paidAccess
       ? `Use the selected OpenCode model (currently ${current})`
-      : `Free models stay unlimited through OpenHop after signing in with /connect (currently ${current}). Paid and $0 models unlock when your OpenCode account has a paid plan.`,
+      : `Free models work without signing in through the OpenHop gateway (currently ${current}). Run /connect to unlock paid and $0 models when your OpenCode account has a paid plan.`,
     descriptionForModel: `Default model (currently ${current})`,
   }
 }
@@ -80,9 +79,7 @@ function isResolvedModelAvailable(model: string): boolean {
     const catalogStatus = (resolved.catalog as { status?: string } | undefined)?.status
     if (catalogStatus === 'deprecated') return false
     if (resolved.providerID === OPENCODE_DEFAULT_PROVIDER) {
-      return resolved.free
-        ? hasOpenCodeConnectAccessSync()
-        : hasOpenCodePaidPlanAccess()
+      return resolved.free || hasOpenCodePaidPlanAccess()
     }
     return (
       resolved.free ||

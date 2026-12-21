@@ -22,6 +22,11 @@ import { handleGeminiRequest } from '../protocols/gemini.js'
 import { handleInteractionsRequest } from '../protocols/google-interactions.js'
 import { handleMistralRequest } from '../protocols/mistral-chat.js'
 
+function freeModelAuthMode(): 'public' | 'oauth' {
+  const raw = process.env.VAPECODE_OPENCODE_FREE_AUTH?.trim().toLowerCase()
+  return raw === 'oauth' ? 'oauth' : 'public'
+}
+
 async function resolveResolvedAndToken(
   requestedModel: string,
 ): Promise<{
@@ -35,6 +40,20 @@ async function resolveResolvedAndToken(
     provider: resolved.provider,
     baseURL: resolved.baseURL,
   })
+  // Free OpenCode models use the anonymous `public` key by default: the
+  // anonymous free quota follows the egress /64 (so OpenHop rotation resets
+  // it), while an OAuth token binds the quota to the account/workspace and can
+  // hit the non-rotatable FreeLimitGoActiveError refusal. Explicit env/config
+  // credentials are still honored; stored/connected account tokens are not.
+  if (
+    resolved.providerID === 'opencode' &&
+    resolved.free &&
+    freeModelAuthMode() === 'public' &&
+    !credential.source.startsWith('env:') &&
+    credential.source !== 'config'
+  ) {
+    return { resolved, token: 'public', credentialSource: 'opencode:public' }
+  }
   return { resolved, token: credential.token, credentialSource: credential.source }
 }
 
@@ -63,7 +82,9 @@ export async function handleMessagesRequest(
   const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined)
 
   if (resolved.providerID === 'opencode') {
-    if (!hasOpenCodeResolvedCredentialAccess(credentialSource)) {
+    // Free models are anonymous on the OpenHop path (`opencode:public`);
+    // `/connect` is only needed for the non-free / paid catalog.
+    if (!resolved.free && !hasOpenCodeResolvedCredentialAccess(credentialSource)) {
       return anthropicErrorResponse(
         401,
         `Model ${resolved.displayModel} requires an OpenCode sign-in. Run /connect to sign in to OpenCode.`,

@@ -69,6 +69,19 @@ function isUpstreamFreeUsageLimit(
   return /free[\s_-]*(usage[\s_-]*)?limit/i.test(haystack)
 }
 
+function isGoActiveRefusalError(text: string, parsed: any, error: any): boolean {
+  return (
+    /freelimitgoactiveerror|go_active/i.test(
+      [
+        text,
+        typeof error?.type === 'string' ? error.type : '',
+        typeof parsed?.error?.type === 'string' ? parsed.error.type : '',
+        typeof parsed?.metadata?.reason === 'string' ? parsed.metadata.reason : '',
+      ].join(' '),
+    )
+  )
+}
+
 export async function translateUpstreamError(response: Response): Promise<Response> {
   const text = await response.text().catch(() => '')
   let parsed: any
@@ -86,7 +99,13 @@ export async function translateUpstreamError(response: Response): Promise<Respon
   if (isUpstreamModelNotFound(response.status, parsed, error, message)) {
     message += ' Run `vapecode models refresh` if this model was recently removed or renamed.'
   }
-  if (
+  const goActive = isGoActiveRefusalError(text, parsed, error)
+  if (goActive) {
+    if (!message.includes('OpenCode Go model')) {
+      message +=
+        ' This workspace has OpenCode Go; switch to an OpenCode Go model (or run /connect with a paid plan).'
+    }
+  } else if (
     isUpstreamFreeUsageLimit(response.status, text, parsed, error, message) &&
     !message.includes('/connect')
   ) {
@@ -97,6 +116,9 @@ export async function translateUpstreamError(response: Response): Promise<Respon
   for (const name of ['x-should-retry', 'retry-after']) {
     const value = response.headers.get(name)
     if (value) preserved.set(name, value)
+  }
+  if (goActive && !preserved.has('x-should-retry')) {
+    preserved.set('x-should-retry', 'false')
   }
   return anthropicErrorResponse(response.status, message, type, preserved)
 }

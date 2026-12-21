@@ -26,7 +26,7 @@ function ConnectFlow({ onDone, target, skipBrowser }: Props): React.ReactNode {
 
     if (state.status === 'success') {
       finish(
-        `Connected to OpenCode as ${state.identity}. Free models stay unlimited through the OpenHop gateway; paid and $0 models unlock when your OpenCode account has a paid plan.`,
+        `Connected to OpenCode as ${state.identity}. Free models already work without signing in via the OpenHop gateway; paid and $0 models unlock when your OpenCode account has a paid plan.`,
       )
     } else if (state.status === 'error') {
       finish(`OpenCode connect failed: ${state.error}`)

@@ -92,6 +92,8 @@ const upstreamRequests: Array<{
   authorization?: string
   sessionId?: string
   projectId?: string
+  client?: string
+  userAgent?: string
   body: any
 }> = []
 
@@ -108,6 +110,8 @@ const upstreamServer = createHttpServer(async (req, res) => {
     authorization: req.headers.authorization as string | undefined,
     sessionId: req.headers['x-opencode-session-id'] as string | undefined,
     projectId: req.headers['x-opencode-project'] as string | undefined,
+    client: req.headers['x-opencode-client'] as string | undefined,
+    userAgent: req.headers['user-agent'] as string | undefined,
     body,
   })
   const bodyText = JSON.stringify(body)
@@ -477,8 +481,8 @@ try {
   delete process.env.VAPECODE_OPENHOP_PORT
   console.log('PASS concurrent gateway startup shares one listener')
 
-  // 1. Free model before /connect: rejected with /connect guidance before any
-  //    upstream request or SOCKS connection is made.
+  // 1. Free model before /connect: anonymous `opencode:public` through the
+  //    embedded OpenHop SOCKS5 gateway; no /connect required.
   const upstreamBeforeSignIn = upstreamRequests.length
   const socksBeforeSignIn = socksConnections.length
   let response = await callBridge({
@@ -487,14 +491,20 @@ try {
     messages: [{ role: 'user', content: 'free before connect' }],
     stream: false,
   })
-  assert.equal(response.status, 401)
-  const freeBlocked = await response.json()
-  assert.equal(freeBlocked.error.type, 'authentication_error')
-  assert.match(freeBlocked.error.message, /requires an OpenCode sign-in/)
-  assert.match(freeBlocked.error.message, /\/connect/)
-  assert.equal(upstreamRequests.length, upstreamBeforeSignIn)
-  assert.equal(socksConnections.length, socksBeforeSignIn)
-  console.log('PASS free model blocked before /connect with no upstream or SOCKS traffic')
+  assert.equal(response.status, 200)
+  const freeAnonymous = await response.json()
+  assert.equal(freeAnonymous.content[0].text, 'ok')
+  assert.equal(upstreamRequests.length, upstreamBeforeSignIn + 1)
+  assert.equal(upstreamRequests[upstreamBeforeSignIn].authorization, 'Bearer public')
+  assert.equal(socksConnections.length, socksBeforeSignIn + 1)
+  assert.equal(socksConnections[socksBeforeSignIn].port, upstreamPort)
+  // Header shape matches OpenCode's client request: session/project/client/UA.
+  const anonHeaders = upstreamRequests[upstreamBeforeSignIn]
+  assert.match(String(anonHeaders.sessionId), /^ses_[0-9a-f]{12}[0-9A-Za-z]{14}$/)
+  assert.match(String(anonHeaders.projectId), /^[0-9a-f]{40}$/)
+  assert.equal(anonHeaders.client, 'cli')
+  assert.match(String(anonHeaders.userAgent), /^opencode\/latest\/[\d.]+\/cli$/)
+  console.log('PASS free model works anonymously via OpenHop gateway before /connect')
 
   // 2. Paid model before /connect: rejected with clear /connect guidance, no upstream request.
   const upstreamBeforePaidSignIn = upstreamRequests.length
@@ -537,7 +547,7 @@ try {
   })
   assert.equal(response.status, 200)
   assert.equal(upstreamRequests.length, upstreamBeforeFreeConnect + 1)
-  assert.equal(upstreamRequests[upstreamBeforeFreeConnect].authorization, 'Bearer connected-access-token')
+  assert.equal(upstreamRequests[upstreamBeforeFreeConnect].authorization, 'Bearer public')
   const { openCodeProjectId } = await import('../src/services/provider/route/headers.ts')
   assert.equal(
     openCodeProjectId(String.raw`C:\Users\bayus\AppData\Local\openhop\guard\ip-test`),
@@ -547,6 +557,24 @@ try {
   assert.equal(socksConnections.length, socksBeforeFreeConnect + 1)
   assert.equal(socksConnections[socksBeforeFreeConnect].port, upstreamPort)
   console.log('PASS free model routes through embedded OpenHop SOCKS5 gateway after /connect')
+
+  // 3b. Free model stays anonymous even when /connect credentials exist, unless
+  //     VAPECODE_OPENCODE_FREE_AUTH=oauth opts into account-bound quota.
+  process.env.VAPECODE_OPENCODE_FREE_AUTH = 'oauth'
+  const upstreamBeforeFreeOauth = upstreamRequests.length
+  response = await callBridge({
+    model: 'opencode/deepseek-v4.1-flash-free',
+    max_tokens: 16,
+    messages: [{ role: 'user', content: 'free oauth override' }],
+    stream: false,
+  })
+  delete process.env.VAPECODE_OPENCODE_FREE_AUTH
+  assert.equal(response.status, 200)
+  assert.equal(
+    upstreamRequests[upstreamBeforeFreeOauth].authorization,
+    'Bearer connected-access-token',
+  )
+  console.log('PASS free model auth override selects OAuth token when requested')
 
   const upstreamAfterFreeConnect = upstreamRequests.length
   const socksAfterFreeConnect = socksConnections.length
@@ -631,7 +659,7 @@ try {
     request.end()
   })
   assert.equal(tunnelStatus, 200)
-  assert.equal(socksConnections.length, 3)
+  assert.equal(socksConnections.length, 5)
   console.log('PASS gateway CONNECT tunnel routes through egress')
 
   assert.equal(egress.getOpenHopStatus().warpConfigured, true)

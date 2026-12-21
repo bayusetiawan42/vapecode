@@ -42,13 +42,11 @@ export function Onboarding({
     setTheme(newTheme);
     goToNextStep();
   }
-  // The connect step owns Esc/Ctrl-C itself so it can report cancellation
-  // instead of exiting silently; the global double-press exit stays disabled
-  // there so the sign-in gate cannot be bypassed.
+  // Esc during the connect step skips sign-in: free models work without an
+  // account, and /connect remains available later for paid/$0 models.
   const exitState = useExitOnCtrlCDWithKeybindings(
     undefined,
-    undefined,
-    !(showConnectStep && currentStepIndex === 0)
+    undefined
   );
 
   // Define all onboarding steps
@@ -91,11 +89,13 @@ export function Onboarding({
     if (result.ok) {
       goToNextStep();
     } else {
-      onDone(true);
+      // Sign-in is optional (free models work via opencode:public); skip to
+      // the next onboarding step instead of cancelling onboarding.
+      goToNextStep();
     }
   }} />;
-  // Signing in to OpenCode unlocks unlimited free models; onboarding then
-  // covers appearance, security notes, and optional terminal setup.
+  // Onboarding covers optional OpenCode sign-in, appearance, security notes,
+  // and optional terminal setup.
   const steps: OnboardingStep[] = [];
   if (showConnectStep) {
     steps.push({

@@ -16,6 +16,7 @@
     "test:bridge": "bun scripts/test-bridge.mts",
     "test:connect": "bun scripts/test-connect.mts",
     "test:openhop": "bun scripts/test-openhop.mts",
+    "test:quota": "bun scripts/test-free-quota.mts",
     "test:e2e": "bun scripts/test-cli-mock.mjs",
     "test:catalog": "bun scripts/test-catalog.mts",
     "test:providers": "bun scripts/test-providers.mts",

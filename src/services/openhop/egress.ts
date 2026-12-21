@@ -1690,8 +1690,16 @@ async function rotateForFreeLimit(confirmedBurn = false): Promise<boolean> {
   return await rotationPromise
 }
 
+function isGoActiveRefusal(text: string): boolean {
+  // Upstream's FreeLimitGoActiveError means the workspace has OpenCode Go and
+  // the free model is not eligible there; hopping egress cannot fix it and it
+  // is non-retryable (switch to an OpenCode Go model instead).
+  return /freelimitgoactiveerror|go_active/i.test(text)
+}
+
 function isQuotaExhaustionResponse(status: number, text: string): boolean {
   if (status !== 429 && status !== 402 && status !== 403) return false
+  if (isGoActiveRefusal(text)) return false
   const lower = text.toLowerCase()
   return (
     lower.includes('free-limit') ||
@@ -1713,6 +1721,7 @@ function isFreeLimitResponse(
   text: string,
   headers?: Headers,
 ): boolean {
+  if (isGoActiveRefusal(text)) return false
   if (isQuotaExhaustionResponse(status, text)) return true
   // A plain 429 with no Retry-After is treated as the free-tier limit rather
   // than a transient per-minute throttle (which carries Retry-After), but it
@@ -1964,6 +1973,16 @@ export async function openHopFetch(
     }
     const text = await raceWithAbort(response.text(), signal)
     const headers = new Headers(response.headers)
+    if (isGoActiveRefusal(text)) {
+      headers.set('x-should-retry', 'false')
+      return trackActiveResponse(
+        new Response(text, {
+          status: response.status,
+          statusText: response.statusText,
+          headers,
+        }),
+      )
+    }
     if (!isFreeLimitResponse(response.status, text, headers)) {
       return trackActiveResponse(
         new Response(text, {

@@ -106,11 +106,6 @@ export async function showSetupScreens(root: Root, permissionMode: PermissionMod
     return false;
   }
   const config = getGlobalConfig();
-  const {
-    isOpenCodeAuthBypassed,
-    needsOpenCodeSignIn
-  } = await import('./services/provider/plan.js');
-  const signInRequiredMessage = 'OpenCode sign-in is required. Run /connect to sign in, then start Vapecode again.';
   let onboardingShown = false;
   if (!config.theme || !config.hasCompletedOnboarding // always show onboarding at least once
   ) {
@@ -126,25 +121,13 @@ export async function showSetupScreens(root: Root, permissionMode: PermissionMod
     }} />, {
       onChangeAppState
     });
-    if (cancelled) {
-      await exitWithError(root, signInRequiredMessage);
-    }
+    void cancelled;
   }
 
-  // Interactive sessions require a valid OpenCode credential, even for users
-  // who already finished onboarding. Headless (-p) and bridge paths never
-  // reach showSetupScreens, so they keep their own request-time guidance.
-  if (!isOpenCodeAuthBypassed() && (await needsOpenCodeSignIn())) {
-    const {
-      OpenCodeSignIn
-    } = await import('./components/OpenCodeSignIn.js');
-    const result = await showSetupDialog<{ ok: boolean }>(root, done => <OpenCodeSignIn onDone={done} />, {
-      onChangeAppState
-    });
-    if (!result.ok) {
-      await exitWithError(root, signInRequiredMessage);
-    }
-  }
+  // Sign-in is optional: free models work anonymously through the OpenHop
+  // gateway (`opencode:public`), while non-free models get a request-time
+  // 401/403 that points to /connect. Headless (-p), bridge, and interactive
+  // paths all rely on that request-time guidance instead of a startup gate.
 
   // Always show the trust dialog in interactive sessions, regardless of permission mode.
   // The trust dialog is the workspace trust boundary — it warns about untrusted repos
