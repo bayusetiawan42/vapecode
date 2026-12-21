@@ -5,7 +5,7 @@
 # Vapecode
 
 **Unlimited Claude Code** — the Claude Code agent experience, re-plugged onto OpenCode.  
-Sign in once with `/connect` and unlock unlimited free models. No Anthropic account required.
+Free models work out of the box — no sign-in, no API key, no Anthropic account required. `/connect` is optional and only needed for paid/`$0` models.
 
 [![Release](https://img.shields.io/github/v/release/bayusetiawan42/vapecode?color=6E56CF&label=release)](https://github.com/bayusetiawan42/vapecode/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/bayusetiawan42/vapecode/total?color=6E56CF&label=downloads)](https://github.com/bayusetiawan42/vapecode/releases)
@@ -15,12 +15,12 @@ Sign in once with `/connect` and unlock unlimited free models. No Anthropic acco
 
 [**Quickstart**](#quickstart) · [Features](#features) · [How it works](#how-it-works) · [Commands](#commands) · [Models](#models) · [Development](#development) · [FAQ](#faq)
 
-<img src="assets/preview.png" alt="Vapecode in action: parallel subagents and YOLO mode" width="100%" />
+<img src="assets/preview.png" alt="Vapecode in action: parallel subagents and accept-everything mode" width="100%" />
 
 </div>
 
 > [!NOTE]
-> Interactive startup requires an OpenCode account. Sign in once with `/connect` (device OAuth in your browser) — free models are unlimited after that, with no API key to manage.
+> No account is required: OpenCode free models (`opencode/*-free`) run anonymously through the embedded OpenHop gateway. `/connect` is optional and unlocks paid-plan and `$0` non-free models.
 
 > [!WARNING]
 > Legacy installs (`0.1.x`–`0.3.x` and `0.4.0`) cannot self-update with `vapecode update`, because those versions only request uncompressed release assets and current releases publish `.gz` assets only. Re-run the one-liner installer from [Quickstart](#quickstart) to upgrade in place; `0.4.1` and newer can keep using `vapecode update`.
@@ -58,14 +58,14 @@ irm https://github.com/bayusetiawan42/vapecode/releases/latest/download/install.
 vapecode
 ```
 
-**3. Sign in with `/connect`** — the first launch walks you through OpenCode device OAuth in your browser before starting the TUI.
+**3. Start using free models** — interactive startup no longer blocks on sign-in; free models are available immediately. Optionally run `/connect` (OpenCode device OAuth in your browser) to unlock paid-plan and `$0` non-free models.
 
 <details>
 <summary>Upgrading, WARP setup, and Windows notes</summary>
 
 - **Upgrade:** run `vapecode update`. Works from `0.4.1` and newer; if you are on `0.4.0` or older (including `0.1.x`–`0.3.x`, too old to self-update), re-run the one-liner installer above — it replaces the binary in place.
 - **Upgrading from 0.4.x portable bundle:** earlier portable installs run under Node.js. Install Bun 1.5+ and re-run the one-liner installer — native binaries need no runtime, and the installer migrates stale Node launchers to Bun.
-- **WARP:** the installer best-effort installs and configures Cloudflare WARP in proxy mode so free-model egress rotation works after `/connect`. Skip it with `VAPECODE_SKIP_WARP=1`.
+- **WARP:** the installer best-effort installs and configures Cloudflare WARP in proxy mode so free-model egress rotation works without sign-in. Skip it with `VAPECODE_SKIP_WARP=1`.
 - **Windows:** close and reopen your terminal after installing so the new `vapecode` command is picked up.
 
 </details>
@@ -77,7 +77,7 @@ vapecode
 <td width="50%" valign="top">
 
 ### Unlimited free models
-Sign in once with `/connect` for unlimited free models. No Anthropic account or API key to manage.
+Free OpenCode models work right away without `/connect`. No Anthropic account or API key to manage.
 
 </td>
 <td width="50%" valign="top">
@@ -96,8 +96,8 @@ Local web search on every model — no extra tooling required.
 </td>
 <td width="50%" valign="top">
 
-### YOLO mode
-Auto-approve tools, edits, and commands with `/yolo` or `Shift+Tab`.
+### Accept-everything mode
+Auto-approve tools, edits, and commands with `/dangerously-bypass-permission` or `Shift+Tab`.
 
 </td>
 </tr>
@@ -154,7 +154,7 @@ vapecode -p "list files in this directory"   # one-shot prompt
 vapecode -p "fix the tests" --model openrouter/anthropic/claude-sonnet-4
 vapecode install                             # install or repair the runtime
 vapecode update                              # upgrade to the latest release
-vapecode models refresh                      # sync models/providers from models.dev
+vapecode models refresh                      # sync the models/providers catalog
 vapecode models list [provider]              # list synced providers and models
 vapecode --help
 ```
@@ -163,20 +163,22 @@ vapecode --help
 
 | Command | What it does |
 |---|---|
-| `/connect` | Sign in to OpenCode with device OAuth; unlocks unlimited free models and paid-plan models |
-| `/disconnect` | Sign out of OpenCode; run `/connect` again before continuing |
-| `/yolo` | Toggle YOLO mode (auto-approve tools, edits, commands) |
+| `/connect` | Optional OpenCode device OAuth sign-in; unlocks paid-plan and `$0` non-free models |
+| `/disconnect` | Sign out of OpenCode; run `/connect` again to restore paid-plan access |
+| `/dangerously-bypass-permission` | Toggle accept-everything mode (auto-approve tools, edits, commands) |
 | `/openhop-stats` | Live gateway stats — requests, rotations, traffic |
 | `Shift+Tab` | Cycle permission modes |
 
 ## Models
 
-Interactive startup requires signing in to OpenCode with `/connect` (the
-first-launch prompt handles this). Credentials are stored locally and refreshed
-automatically; `/disconnect` signs out and requires `/connect` again.
+Free OpenCode models (`opencode/*-free`) work without signing in: requests use
+the anonymous `public` key through the embedded OpenHop gateway. `/connect` is
+optional — signing in is only needed for paid-plan and `$0` non-free models.
+Credentials are stored locally and refreshed automatically; `/disconnect`
+signs out and removes paid-plan access.
 
-After signing in, free models are unlimited. Paid and `$0` OpenCode models
-appear only when your signed-in OpenCode account has an active paid plan.
+Paid and `$0` OpenCode models appear only when your signed-in OpenCode account
+has an active paid plan.
 
 **Model resolution order**
 
@@ -193,7 +195,8 @@ Any `provider/model` works — including custom providers in `opencode.json`.
 All six OpenCode language APIs are supported: `chat-completions`, `messages`,
 `responses`, `generate-content`, `interactions`, and `mistral-chat`.
 
-The model/provider catalog syncs online from models.dev (with a disk cache);
+The model/provider catalog syncs online from OpenCode's bundled provider
+catalogs (with models.dev feeds layered in and a disk cache);
 run `vapecode models refresh [--force]` to update it manually or
 `vapecode models list [provider]` to inspect it.
 
@@ -222,6 +225,8 @@ bun run build:native       # dist/vapecode(.exe) — native binary via bun build
 | `bun run test:catalog` | Models/providers catalog sync and cache |
 | `bun run test:connect` | Device OAuth, refresh, revoke |
 | `bun run test:openhop` | Gateway routing and SOCKS5 |
+| `bun run test:quota` | Free quota source and rotation behavior |
+| `bun run test:providers` | Multi-provider registry and bridge routing |
 | `bun run test:e2e` | Full CLI loop against a mock upstream |
 
 ## FAQ
@@ -229,8 +234,9 @@ bun run build:native       # dist/vapecode(.exe) — native binary via bun build
 <details>
 <summary>Do I need an Anthropic account or API key?</summary>
 
-No. Vapecode uses OpenCode's backend and model catalog. Sign in with
-`/connect` once to use unlimited free models, or bring your own provider.
+No. Vapecode uses OpenCode's backend and model catalog. Free models work
+without any account; optionally sign in with `/connect` for paid-plan models,
+or bring your own provider.
 </details>
 
 <details>
@@ -241,10 +247,12 @@ via Cloudflare WARP or Tor SOCKS5 when available.
 </details>
 
 <details>
-<summary>Why does interactive startup ask me to sign in?</summary>
+<summary>Do I have to sign in to use Vapecode?</summary>
 
-An OpenCode credential is required for interactive use. Sign-in happens at
-first launch, never during installation. Use `VAPECODE_SKIP_AUTH=1` for
+No. Interactive startup no longer requires an OpenCode credential — free
+models run anonymously through OpenHop. `/connect` is optional, offered from
+onboarding, and only needed for paid-plan and `$0` non-free models. Sign-in
+never happens during installation. Use `VAPECODE_SKIP_AUTH=1` for
 tests/automation, or headless `-p` for one-shot prompts.
 </details>
 
