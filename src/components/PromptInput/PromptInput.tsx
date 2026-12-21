@@ -2259,13 +2259,17 @@ function PromptInput({
       {swarmBanner ? <>
           <Text color={swarmBanner.bgColor}>
             {swarmBanner.text ? <>
-                {'─'.repeat(Math.max(0, columns - stringWidth(swarmBanner.text) - 4))}
+                {'─'.repeat(Math.max(0, columns - stringWidth(swarmBanner.text) - (vodkaModeOn ? 11 : 4)))}
+                {vodkaModeOn && <Text backgroundColor="red_FOR_SUBAGENTS_ONLY" color="inverseText">{' Vodka '}</Text>}
                 <Text backgroundColor={swarmBanner.bgColor} color="inverseText">
                   {' '}
                   {swarmBanner.text}{' '}
                 </Text>
                 {'──'}
-              </> : '─'.repeat(columns)}
+              </> : <>
+                {'─'.repeat(Math.max(0, columns - (vodkaModeOn ? 7 : 0)))}
+                {vodkaModeOn && <Text backgroundColor="red_FOR_SUBAGENTS_ONLY" color="inverseText">{' Vodka '}</Text>}
+              </>}
           </Text>
           <Box flexDirection="row" width="100%">
             <PromptInputModeIndicator mode={mode} isLoading={isLoading} viewingAgentName={viewingAgentName} viewingAgentColor={viewingAgentColor} />
