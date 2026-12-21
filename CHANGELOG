@@ -19,6 +19,7 @@ version 0.5.3 2026-12-21
 - Commands incompatible with the OpenCode backend (`/fast`, `/advisor`, `/install-github-app`, `/mobile`, `/chrome`, `/desktop`, `/remote-env`, `/stickers`, `/install-slack-app`, `/privacy-settings`) are now hidden from the interactive command list; pass `--show-deprecated-commands` to reveal them
 - `/feedback` now points at the Vapecode GitHub repository (`bayusetiawan42/vapecode`) and opens a pre-filled issue instead of posting to the unavailable Anthropic feedback API
 - `/doctor` now checks the Vapecode install root/launcher and updater and fetches the latest version from Vapecode GitHub releases instead of Claude Code npm/GCS checks
+- Hardened auto-compact: the failure circuit breaker now persists per session, user aborts no longer count as failures, the error threshold is distinct from the warning threshold (10k vs 20k), runtime/fallback models are used for thresholds, microcompact token savings are accounted for in auto-compact and blocking-limit checks, tiny context windows are clamped to positive thresholds, and session-memory compaction hooks use the caller's model
 
 version 0.5.2 2026-12-20
 - WARP hops wait 1.5s after `connect` before trusting status so a stale `Connected` cannot cut the rotation short; same-block probes are rechecked after 300ms and retries use bounded exponential backoff (`VAPECODE_OPENHOP_ROTATION_BACKOFF_MS`)

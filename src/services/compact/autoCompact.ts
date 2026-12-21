@@ -1,6 +1,6 @@
 import { feature } from 'bun:bundle'
 import { markPostCompaction } from 'src/bootstrap/state.js'
-import { getSdkBetas } from '../../bootstrap/state.js'
+import { getSdkBetas, getSessionId } from '../../bootstrap/state.js'
 import type { QuerySource } from '../../constants/querySource.js'
 import type { ToolUseContext } from '../../Tool.js'
 import type { Message } from '../../types/message.js'
@@ -11,7 +11,11 @@ import { isEnvTruthy } from '../../utils/envUtils.js'
 import { hasExactErrorMessage } from '../../utils/errors.js'
 import type { CacheSafeParams } from '../../utils/forkedAgent.js'
 import { logError } from '../../utils/log.js'
-import { tokenCountWithEstimation } from '../../utils/tokens.js'
+import { getRuntimeMainLoopModel } from '../../utils/model/model.js'
+import {
+  doesMostRecentAssistantMessageExceed200k,
+  tokenCountWithEstimation,
+} from '../../utils/tokens.js'
 import { getFeatureValue_CACHED_MAY_BE_STALE } from '../analytics/growthbook.js'
 import { getMaxOutputTokensForModel } from '../api/claude.js'
 import { notifyCompaction } from '../api/promptCacheBreakDetection.js'
@@ -45,7 +49,7 @@ export function getEffectiveContextWindowSize(model: string): number {
     }
   }
 
-  return contextWindow - reservedTokensForSummary
+  return Math.max(1, contextWindow - reservedTokensForSummary)
 }
 
 export type AutoCompactTrackingState = {
@@ -61,7 +65,7 @@ export type AutoCompactTrackingState = {
 
 export const AUTOCOMPACT_BUFFER_TOKENS = 13_000
 export const WARNING_THRESHOLD_BUFFER_TOKENS = 20_000
-export const ERROR_THRESHOLD_BUFFER_TOKENS = 20_000
+export const ERROR_THRESHOLD_BUFFER_TOKENS = 10_000
 export const MANUAL_COMPACT_BUFFER_TOKENS = 3_000
 
 // Stop trying autocompact after this many consecutive failures.
@@ -69,11 +73,33 @@ export const MANUAL_COMPACT_BUFFER_TOKENS = 3_000
 // in a single session, wasting ~250K API calls/day globally.
 const MAX_CONSECUTIVE_AUTOCOMPACT_FAILURES = 3
 
+// Consecutive autocompact failures are tracked per session so the circuit
+// breaker survives across query() calls (each user turn starts a fresh loop
+// with autoCompactTracking undefined).
+let failureState: { sessionId: string | null; consecutiveFailures: number } = {
+  sessionId: null,
+  consecutiveFailures: 0,
+}
+
+function getSessionConsecutiveFailures(): number {
+  const sessionId = getSessionId()
+  if (failureState.sessionId !== sessionId) {
+    failureState = { sessionId, consecutiveFailures: 0 }
+  }
+  return failureState.consecutiveFailures
+}
+
+function setSessionConsecutiveFailures(consecutiveFailures: number): void {
+  failureState = { sessionId: getSessionId(), consecutiveFailures }
+}
+
 export function getAutoCompactThreshold(model: string): number {
   const effectiveContextWindow = getEffectiveContextWindowSize(model)
 
-  const autocompactThreshold =
-    effectiveContextWindow - AUTOCOMPACT_BUFFER_TOKENS
+  const autocompactThreshold = Math.max(
+    1,
+    effectiveContextWindow - AUTOCOMPACT_BUFFER_TOKENS,
+  )
 
   // Override for easier testing of autocompact
   const envPercent = process.env.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE
@@ -157,7 +183,7 @@ export function isAutoCompactEnabled(): boolean {
   return userConfig.autoCompactEnabled
 }
 
-export async function shouldAutoCompact(
+export function shouldAutoCompact(
   messages: Message[],
   model: string,
   querySource?: QuerySource,
@@ -165,7 +191,11 @@ export async function shouldAutoCompact(
   // pre-snip context, so tokenCountWithEstimation can't see the savings.
   // Subtract the rough-delta that snip already computed.
   snipTokensFreed = 0,
-): Promise<boolean> {
+  // Same staleness applies to microcompact (time-based content clearing and
+  // cached cache-edits): usage is anchored on the last API response, so
+  // subtract the estimated savings from the current pass too.
+  microcompactTokensFreed = 0,
+): boolean {
   // Recursion guards. session_memory and compact are forked agents that
   // would deadlock.
   if (querySource === 'session_memory' || querySource === 'compact') {
@@ -222,12 +252,13 @@ export async function shouldAutoCompact(
     }
   }
 
-  const tokenCount = tokenCountWithEstimation(messages) - snipTokensFreed
+  const tokensFreed = snipTokensFreed + microcompactTokensFreed
+  const tokenCount = tokenCountWithEstimation(messages) - tokensFreed
   const threshold = getAutoCompactThreshold(model)
   const effectiveWindow = getEffectiveContextWindowSize(model)
 
   logForDebugging(
-    `autocompact: tokens=${tokenCount} threshold=${threshold} effectiveWindow=${effectiveWindow}${snipTokensFreed > 0 ? ` snipFreed=${snipTokensFreed}` : ''}`,
+    `autocompact: tokens=${tokenCount} threshold=${threshold} effectiveWindow=${effectiveWindow}${snipTokensFreed > 0 ? ` snipFreed=${snipTokensFreed}` : ''}${microcompactTokensFreed > 0 ? ` microFreed=${microcompactTokensFreed}` : ''}`,
   )
 
   const { isAboveAutoCompactThreshold } = calculateTokenWarningState(
@@ -245,6 +276,7 @@ export async function autoCompactIfNeeded(
   querySource?: QuerySource,
   tracking?: AutoCompactTrackingState,
   snipTokensFreed?: number,
+  microcompactTokensFreed?: number,
 ): Promise<{
   wasCompacted: boolean
   compactionResult?: CompactionResult
@@ -257,19 +289,27 @@ export async function autoCompactIfNeeded(
   // Circuit breaker: stop retrying after N consecutive failures.
   // Without this, sessions where context is irrecoverably over the limit
   // hammer the API with doomed compaction attempts on every turn.
-  if (
-    tracking?.consecutiveFailures !== undefined &&
-    tracking.consecutiveFailures >= MAX_CONSECUTIVE_AUTOCOMPACT_FAILURES
-  ) {
+  const consecutiveFailures =
+    tracking?.consecutiveFailures ?? getSessionConsecutiveFailures()
+  if (consecutiveFailures >= MAX_CONSECUTIVE_AUTOCOMPACT_FAILURES) {
     return { wasCompacted: false }
   }
 
-  const model = toolUseContext.options.mainLoopModel
-  const shouldCompact = await shouldAutoCompact(
+  const appState = toolUseContext.getAppState()
+  const permissionMode = appState.toolPermissionContext.mode
+  const model = getRuntimeMainLoopModel({
+    permissionMode,
+    mainLoopModel: toolUseContext.options.mainLoopModel,
+    exceeds200kTokens:
+      permissionMode === 'plan' &&
+      doesMostRecentAssistantMessageExceed200k(messages),
+  })
+  const shouldCompact = shouldAutoCompact(
     messages,
     model,
     querySource,
     snipTokensFreed,
+    microcompactTokensFreed,
   )
 
   if (!shouldCompact) {
@@ -289,6 +329,7 @@ export async function autoCompactIfNeeded(
     messages,
     toolUseContext.agentId,
     recompactionInfo.autoCompactThreshold,
+    model,
   )
   if (sessionMemoryResult) {
     // Reset lastSummarizedMessageId since session memory compaction prunes messages
@@ -303,9 +344,11 @@ export async function autoCompactIfNeeded(
       notifyCompaction(querySource ?? 'compact', toolUseContext.agentId)
     }
     markPostCompaction()
+    setSessionConsecutiveFailures(0)
     return {
       wasCompacted: true,
       compactionResult: sessionMemoryResult,
+      consecutiveFailures: 0,
     }
   }
 
@@ -324,6 +367,7 @@ export async function autoCompactIfNeeded(
     // and the old message UUID will no longer exist in the new messages array
     setLastSummarizedMessageId(undefined)
     runPostCompactCleanup(querySource)
+    setSessionConsecutiveFailures(0)
 
     return {
       wasCompacted: true,
@@ -332,14 +376,18 @@ export async function autoCompactIfNeeded(
       consecutiveFailures: 0,
     }
   } catch (error) {
-    if (!hasExactErrorMessage(error, ERROR_MESSAGE_USER_ABORT)) {
-      logError(error)
+    if (hasExactErrorMessage(error, ERROR_MESSAGE_USER_ABORT)) {
+      // User abort is not a compaction failure — don't trip the circuit breaker.
+      return { wasCompacted: false }
     }
+    logError(error)
     // Increment consecutive failure count for circuit breaker.
     // The caller threads this through autoCompactTracking so the
     // next query loop iteration can skip futile retry attempts.
-    const prevFailures = tracking?.consecutiveFailures ?? 0
+    const prevFailures =
+      tracking?.consecutiveFailures ?? getSessionConsecutiveFailures()
     const nextFailures = prevFailures + 1
+    setSessionConsecutiveFailures(nextFailures)
     if (nextFailures >= MAX_CONSECUTIVE_AUTOCOMPACT_FAILURES) {
       logForDebugging(
         `autocompact: circuit breaker tripped after ${nextFailures} consecutive failures — skipping future attempts this session`,

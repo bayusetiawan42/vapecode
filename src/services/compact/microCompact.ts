@@ -156,6 +156,27 @@ function calculateToolResultTokens(block: ToolResultBlockParam): number {
   }, 0)
 }
 
+function sumToolResultTokensForIds(
+  messages: Message[],
+  toolUseIds: Set<string>,
+): number {
+  let total = 0
+  for (const message of messages) {
+    if (message.type !== 'user' || !Array.isArray(message.message.content)) {
+      continue
+    }
+    for (const block of message.message.content) {
+      if (
+        block.type === 'tool_result' &&
+        toolUseIds.has(block.tool_use_id)
+      ) {
+        total += calculateToolResultTokens(block)
+      }
+    }
+  }
+  return total
+}
+
 /**
  * Estimate token count for messages by extracting text content
  * Used for rough token estimation when we don't have accurate API counts
@@ -214,6 +235,8 @@ export type PendingCacheEdits = {
 
 export type MicrocompactResult = {
   messages: Message[]
+  // Estimated tokens removed from the context by this microcompact pass.
+  tokensFreed?: number
   compactionInfo?: {
     pendingCacheEdits?: PendingCacheEdits
   }
@@ -382,8 +405,14 @@ async function cachedMicrocompactPath(
           )?.cache_deleted_input_tokens ?? 0)
         : 0
 
+    const tokensFreed = sumToolResultTokensForIds(
+      messages,
+      new Set(toolsToDelete),
+    )
+
     return {
       messages,
+      tokensFreed,
       compactionInfo: {
         pendingCacheEdits: {
           trigger: 'auto',
@@ -526,5 +555,5 @@ function maybeTimeBasedMicrocompact(
     notifyCacheDeletion(querySource)
   }
 
-  return { messages: result }
+  return { messages: result, tokensFreed: tokensSaved }
 }

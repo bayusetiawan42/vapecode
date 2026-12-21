@@ -417,6 +417,10 @@ async function* queryLoop(
       querySource,
     )
     messagesForQuery = microcompactResult.messages
+    // Like snipTokensFreed, microcompact savings aren't visible to
+    // tokenCountWithEstimation (anchored on the pre-microcompact usage), so
+    // plumb the estimate into the autocompact and blocking-limit checks.
+    const microcompactTokensFreed = microcompactResult.tokensFreed ?? 0
     // For cached microcompact (cache editing), defer boundary message until after
     // the API response so we can use actual cache_deleted_input_tokens.
     // Gated behind feature() so the string is eliminated from external builds.
@@ -464,6 +468,7 @@ async function* queryLoop(
       querySource,
       tracking,
       snipTokensFreed,
+      microcompactTokensFreed,
     )
     queryCheckpoint('query_autocompact_end')
 
@@ -635,8 +640,10 @@ async function* queryLoop(
       !collapseOwnsIt
     ) {
       const { isAtBlockingLimit } = calculateTokenWarningState(
-        tokenCountWithEstimation(messagesForQuery) - snipTokensFreed,
-        toolUseContext.options.mainLoopModel,
+        tokenCountWithEstimation(messagesForQuery) -
+          snipTokensFreed -
+          microcompactTokensFreed,
+        currentModel,
       )
       if (isAtBlockingLimit) {
         yield createAssistantAPIErrorMessage({
