@@ -4,7 +4,7 @@ import { buildTool, type ToolDef, toolMatchesName } from 'src/Tool.js';
 import type { Message as MessageType, NormalizedUserMessage } from 'src/types/message.js';
 import { getQuerySourceForAgent } from 'src/utils/promptCategory.js';
 import { z } from 'zod/v4';
-import { clearInvokedSkillsForAgent, getSdkAgentProgressSummariesEnabled } from '../../bootstrap/state.js';
+import { clearInvokedSkillsForAgent, getSdkAgentProgressSummariesEnabled, isAgentProgressSummariesEnabled } from '../../bootstrap/state.js';
 import { enhanceSystemPromptWithEnvDetails, getSystemPrompt } from '../../constants/prompts.js';
 import { isCoordinatorMode } from '../../coordinator/coordinatorMode.js';
 import { startAgentSummarization } from '../../services/AgentSummary/agentSummary.js';
@@ -24,6 +24,7 @@ import { AbortError, errorMessage, toError } from '../../utils/errors.js';
 import type { CacheSafeParams } from '../../utils/forkedAgent.js';
 import { lazySchema } from '../../utils/lazySchema.js';
 import { createUserMessage, extractTextContent, isSyntheticMessage, normalizeMessages } from '../../utils/messages.js';
+import { EFFORT_LEVELS } from '../../utils/effort.js';
 import { getAgentModel } from '../../utils/model/agent.js';
 import { permissionModeSchema } from '../../utils/permissions/PermissionMode.js';
 import type { PermissionResult } from '../../utils/permissions/PermissionResult.js';
@@ -53,6 +54,7 @@ import type { AgentDefinition } from './loadAgentsDir.js';
 import { filterAgentsByMcpRequirements, hasRequiredMcpServers, isBuiltInAgent } from './loadAgentsDir.js';
 import { getPrompt } from './prompt.js';
 import { runAgent } from './runAgent.js';
+import { acquireSubagentSlot, canSpawnAtDepth, getSpawnDepthForCaller } from './spawnLimits.js';
 import { renderGroupedAgentToolUse, renderToolResultMessage, renderToolUseErrorMessage, renderToolUseMessage, renderToolUseProgressMessage, renderToolUseRejectedMessage, renderToolUseTag, userFacingName, userFacingNameBackgroundColor } from './UI.js';
 
 /* eslint-disable @typescript-eslint/no-require-imports */
@@ -84,6 +86,7 @@ const baseInputSchema = lazySchema(() => z.object({
   prompt: z.string().describe('The task for the agent to perform'),
   subagent_type: z.string().optional().describe('The type of specialized agent to use for this task'),
   model: z.enum(['sonnet', 'opus', 'haiku']).optional().describe("Optional model override for this agent. Takes precedence over the agent definition's model frontmatter. If omitted, uses the agent definition's model, or inherits from the parent."),
+  effort: z.enum(EFFORT_LEVELS).optional().describe('Optional reasoning effort level for this agent (none, minimal, low, medium, high, xhigh, max). Takes precedence over the agent definition\'s effort frontmatter. If omitted, uses the definition\'s effort, then CLAUDE_CODE_SUBAGENT_EFFORT, then the session level. Availability depends on the model.'),
   run_in_background: z.boolean().optional().describe('Set to true to run this agent in the background. You will be notified when it completes.')
 }));
 
@@ -241,6 +244,7 @@ export const AgentTool = buildTool({
     subagent_type,
     description,
     model: modelParam,
+    effort: effortParam,
     run_in_background,
     name,
     team_name,
@@ -574,7 +578,28 @@ export const AgentTool = buildTool({
       ...appState.toolPermissionContext,
       mode: selectedAgent.permissionMode ?? 'acceptEdits'
     };
-    const workerTools = assembleToolPool(workerPermissionContext, appState.mcp.tools);
+    let workerTools = assembleToolPool(workerPermissionContext, appState.mcp.tools);
+
+    // Spawn-depth cap (official 2.1.219, default 3 layers): a subagent at
+    // the depth limit does its delegated work itself — withhold the Agent
+    // tool from its pool. Forks are exempt (they keep Agent for cache
+    // parity and the recursive-fork guard errors instead).
+    const callerDepth = toolUseContext.queryTracking?.depth;
+    if (!isForkPath && !canSpawnAtDepth(callerDepth)) {
+      workerTools = workerTools.filter(t => !toolMatchesName(t, AGENT_TOOL_NAME));
+    }
+    // Concurrency cap (official 2.1.217/2.1.349): slots are acquired around
+    // actual execution below (sync loop / async lifecycle) and released on
+    // completion — excess spawns wait rather than being refused. Forks and
+    // resumes count toward the limit upstream but are not blocked by it, so
+    // only fresh Agent-tool spawns acquire a slot.
+    const releaseSlot = isForkPath ? null : await acquireSubagentSlot(toolUseContext.abortController.signal);
+    let slotReleased = false;
+    const releaseSlotOnce = () => {
+      if (slotReleased) return;
+      slotReleased = true;
+      releaseSlot?.();
+    };
 
     // Create a stable agent ID early so it can be used for worktree slug
     const earlyAgentId = createAgentId();
@@ -608,6 +633,9 @@ export const AgentTool = buildTool({
       isAsync: shouldRunAsync,
       querySource: toolUseContext.options.querySource ?? getQuerySourceForAgent(selectedAgent.agentType, isBuiltInAgent(selectedAgent)),
       model: isForkPath ? undefined : model,
+      // Per-invocation effort (official 2.1.292). Forks inherit the parent
+      // turn's effort via state, so the param is not applied on that path.
+      effort: isForkPath ? undefined : effortParam,
       // Fork path: pass parent's system prompt AND parent's exact tool
       // array (cache-identical prefix). workerTools is rebuilt under
       // permissionMode 'bubble' which differs from the parent's mode, so
@@ -730,7 +758,9 @@ export const AgentTool = buildTool({
       // invocation time — when this `void` fires — and survives every await
       // inside. No capture/restore needed; the detached closure sees the
       // parent turn's workload automatically, isolated from its finally.
-      void runWithAgentContext(asyncAgentContext, () => wrapWithCwd(() => runAsyncAgentLifecycle({
+      void runWithAgentContext(asyncAgentContext, () => wrapWithCwd(async () => {
+        try {
+          return await runAsyncAgentLifecycle({
         taskId: agentBackgroundTask.agentId,
         abortController: agentBackgroundTask.abortController!,
         makeStream: onCacheSafeParams => runAgent({
@@ -747,9 +777,13 @@ export const AgentTool = buildTool({
         toolUseContext,
         rootSetAppState,
         agentIdForCleanup: asyncAgentId,
-        enableSummarization: isCoordinator || isForkSubagentEnabled() || getSdkAgentProgressSummariesEnabled(),
+        enableSummarization: isAgentProgressSummariesEnabled() && (isCoordinator || isForkSubagentEnabled() || getSdkAgentProgressSummariesEnabled()),
         getWorktreeResult: cleanupWorktreeIfNeeded
-      })));
+          });
+        } finally {
+          releaseSlotOnce();
+        }
+      }));
       const canReadOutputFile = toolUseContext.options.tools.some(t => toolMatchesName(t, FILE_READ_TOOL_NAME) || toolMatchesName(t, BASH_TOOL_NAME));
       return {
         data: {
@@ -781,8 +815,11 @@ export const AgentTool = buildTool({
       };
 
       // Wrap entire sync agent execution in context for analytics attribution
-      // and optionally in a worktree cwd override for filesystem isolation
+      // and optionally in a worktree cwd override for filesystem isolation.
+      // The concurrency slot (acquired above) is released when the sync run
+      // ends, including backgrounding/error paths via the outer finally.
       return runWithAgentContext(syncAgentContext, () => wrapWithCwd(async () => {
+        try {
         const agentMessages: MessageType[] = [];
         const agentStartTime = Date.now();
         const syncTracker = createProgressTracker();
@@ -849,7 +886,7 @@ export const AgentTool = buildTool({
             ...runAgentParams.override,
             agentId: syncAgentId
           },
-          onCacheSafeParams: summaryTaskId && getSdkAgentProgressSummariesEnabled() ? (params: CacheSafeParams) => {
+          onCacheSafeParams: summaryTaskId && isAgentProgressSummariesEnabled() && getSdkAgentProgressSummariesEnabled() ? (params: CacheSafeParams) => {
             const {
               stop
             } = startAgentSummarization(summaryTaskId, syncAgentId, params, rootSetAppState);
@@ -931,7 +968,7 @@ export const AgentTool = buildTool({
                         agentId: asAgentId(backgroundedTaskId),
                         abortController: task.abortController
                       },
-                      onCacheSafeParams: getSdkAgentProgressSummariesEnabled() ? (params: CacheSafeParams) => {
+                      onCacheSafeParams: isAgentProgressSummariesEnabled() && getSdkAgentProgressSummariesEnabled() ? (params: CacheSafeParams) => {
                         const {
                           stop
                         } = startAgentSummarization(backgroundedTaskId, asAgentId(backgroundedTaskId), params, rootSetAppState);
@@ -1030,6 +1067,10 @@ export const AgentTool = buildTool({
                     });
                   } finally {
                     stopBackgroundedSummarization?.();
+                    // Ownership of the concurrency slot transfers to this
+                    // backgrounded continuation; release it here (the sync
+                    // wrapper's finally becomes a no-op via releaseSlotOnce).
+                    releaseSlotOnce();
                     clearInvokedSkillsForAgent(syncAgentId);
                     clearDumpState(syncAgentId);
                     // Note: worktree cleanup is done before enqueueAgentNotification
@@ -1260,6 +1301,9 @@ export const AgentTool = buildTool({
             ...worktreeResult
           }
         };
+        } finally {
+          releaseSlotOnce();
+        }
       }));
     }
   },

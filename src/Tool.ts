@@ -172,6 +172,9 @@ export type ToolUseContext = {
     customSystemPrompt?: string
     /** Additional system prompt appended after the main system prompt */
     appendSystemPrompt?: string
+    /** Additional system prompt appended to subagent system prompts only
+     * (official --append-subagent-system-prompt-file, 2.1.261). */
+    appendSubagentSystemPrompt?: string
     /** Override querySource for analytics tracking */
     querySource?: QuerySource
     /** Optional callback to get the latest tools (e.g., after MCP servers connect mid-query) */

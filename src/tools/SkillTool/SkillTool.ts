@@ -52,6 +52,7 @@ import {
   extractResultText,
   prepareForkedCommandContext,
 } from '../../utils/forkedAgent.js'
+import { wrapSubagentOutput } from '../AgentTool/outputScanning.js'
 import { parseFrontmatter } from '../../utils/frontmatterParser.js'
 import { lazySchema } from '../../utils/lazySchema.js'
 import { createUserMessage, normalizeMessages } from '../../utils/messages.js'
@@ -261,9 +262,8 @@ async function executeForkedSkill(
       }
     }
 
-    const resultText = extractResultText(
-      agentMessages,
-      'Skill execution completed',
+    const resultText = wrapSubagentOutput(
+      extractResultText(agentMessages, 'Skill execution completed'),
     )
     // Release message memory after extracting result
     agentMessages.length = 0

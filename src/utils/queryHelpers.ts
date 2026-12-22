@@ -99,6 +99,22 @@ const MAX_TOOL_PROGRESS_TRACKING_ENTRIES = 100
 const TOOL_PROGRESS_THROTTLE_MS = 30000
 const toolProgressLastSentTime = new Map<string, number>()
 
+/**
+ * Whether subagent text/thinking should be forwarded into stream-json
+ * output (official --forward-subagent-text / CLAUDE_CODE_FORWARD_SUBAGENT_TEXT,
+ * 2.1.211; nested depth-2+ forwarding keyed by the spawning Agent tool_use
+ * id, 2.1.219). Progress messages already carry parentToolUseID, so gating
+ * here is sufficient for both top-level and nested subagents.
+ */
+export function isForwardSubagentTextEnabled(): boolean {
+  const v = process.env.CLAUDE_CODE_FORWARD_SUBAGENT_TEXT
+  if (v !== undefined) {
+    const lower = v.toLowerCase()
+    return lower !== '0' && lower !== 'false' && lower !== ''
+  }
+  return false
+}
+
 export function* normalizeMessage(message: Message): Generator<SDKMessage> {
   switch (message.type) {
     case 'assistant':
@@ -122,35 +138,41 @@ export function* normalizeMessage(message: Message): Generator<SDKMessage> {
         message.data.type === 'agent_progress' ||
         message.data.type === 'skill_progress'
       ) {
+        // Subagent forwarding is opt-in (official 2.1.211): without
+        // --forward-subagent-text / CLAUDE_CODE_FORWARD_SUBAGENT_TEXT,
+        // subagent messages stay out of stream-json output. With it,
+        // assistant text/thinking blocks are forwarded keyed by the
+        // spawning Agent tool_use id (parentToolUseID); nested subagents
+        // (depth-2+) carry the id of the Agent call that spawned them the
+        // same way (2.1.219). User/tool-result progress is never forwarded.
+        if (!isForwardSubagentTextEnabled()) {
+          break
+        }
         for (const _ of normalizeMessages([message.data.message])) {
           switch (_.type) {
-            case 'assistant':
+            case 'assistant': {
               // Skip empty messages (e.g., "(no content)") that shouldn't be output to SDK
               if (!isNotEmptyMessage(_)) {
                 break
               }
+              const forwardBlocks = _.message.content.filter(
+                (b: { type: string }) =>
+                  b.type === 'text' || b.type === 'thinking',
+              )
+              if (forwardBlocks.length === 0) {
+                break
+              }
               yield {
                 type: 'assistant',
-                message: _.message,
+                message: { ..._.message, content: forwardBlocks },
                 parent_tool_use_id: message.parentToolUseID,
                 session_id: getSessionId(),
                 uuid: _.uuid,
                 error: _.error,
               }
               break
+            }
             case 'user':
-              yield {
-                type: 'user',
-                message: _.message,
-                parent_tool_use_id: message.parentToolUseID,
-                session_id: getSessionId(),
-                uuid: _.uuid,
-                timestamp: _.timestamp,
-                isSynthetic: _.isMeta || _.isVisibleInTranscriptOnly,
-                tool_use_result: _.mcpMeta
-                  ? { content: _.toolUseResult, ..._.mcpMeta }
-                  : _.toolUseResult,
-              }
               break
           }
         }

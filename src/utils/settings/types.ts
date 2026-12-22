@@ -722,6 +722,20 @@ export const SettingsSchema = lazySchema(() =>
         .optional()
         .catch(undefined)
         .describe('Persisted effort level for supported models.'),
+      promptCacheTtl: z
+        .enum(['5m', '1h'])
+        .optional()
+        .catch(undefined)
+        .describe(
+          'Prompt cache TTL for the main conversation (official 2.1.243). Anthropic cache_control only.',
+        ),
+      subagentPromptCacheTtl: z
+        .enum(['5m', '1h'])
+        .optional()
+        .catch(undefined)
+        .describe(
+          'Prompt cache TTL for subagents, overriding promptCacheTtl (official 2.1.243). Anthropic cache_control only.',
+        ),
       advisorModel: z
         .string()
         .optional()

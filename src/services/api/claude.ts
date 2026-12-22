@@ -101,6 +101,7 @@ import {
   extractQuotaStatusFromHeaders,
 } from '../claudeAiLimits.js'
 import { getAPIContextManagement } from '../compact/apiMicrocompact.js'
+import { getAgentCacheTtl } from '../../tools/AgentTool/agentCacheTtl.js'
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const autoModeStateModule = feature('TRANSCRIPT_CLASSIFIER')
@@ -359,17 +360,29 @@ export function getPromptCachingEnabled(model: string): boolean {
 export function getCacheControl({
   scope,
   querySource,
+  agentId,
 }: {
   scope?: CacheScope
   querySource?: QuerySource
+  agentId?: string
 } = {}): {
   type: 'ephemeral'
-  ttl?: '1h'
+  ttl?: '5m' | '1h'
   scope?: CacheScope
 } {
+  // Per-agent TTL (official experimental.cacheTtl, 2.1.248; settings
+  // promptCacheTtl/subagentPromptCacheTtl, 2.1.243): when a subagent (or
+  // the session setting) names one, it wins over the eligibility-gated 1h
+  // default below. Anthropic cache_control only — other protocols have no
+  // TTL concept and ignore this.
+  const agentTtl = agentId !== undefined ? getAgentCacheTtl(agentId) : undefined
   return {
     type: 'ephemeral',
-    ...(should1hCacheTTL(querySource) && { ttl: '1h' }),
+    ...(agentTtl
+      ? { ttl: agentTtl }
+      : should1hCacheTTL(querySource)
+        ? { ttl: '1h' as const }
+        : {}),
     ...(scope === 'global' && { scope }),
   }
 }
@@ -591,6 +604,7 @@ export function userMessageToMessageParam(
   addCache = false,
   enablePromptCaching: boolean,
   querySource?: QuerySource,
+  agentId?: string,
 ): MessageParam {
   if (addCache) {
     if (typeof message.message.content === 'string') {
@@ -601,7 +615,7 @@ export function userMessageToMessageParam(
             type: 'text',
             text: message.message.content,
             ...(enablePromptCaching && {
-              cache_control: getCacheControl({ querySource }),
+              cache_control: getCacheControl({ querySource, agentId }),
             }),
           },
         ],
@@ -613,7 +627,7 @@ export function userMessageToMessageParam(
           ..._,
           ...(i === message.message.content.length - 1
             ? enablePromptCaching
-              ? { cache_control: getCacheControl({ querySource }) }
+              ? { cache_control: getCacheControl({ querySource, agentId }) }
               : {}
             : {}),
         })),
@@ -636,6 +650,7 @@ export function assistantMessageToMessageParam(
   addCache = false,
   enablePromptCaching: boolean,
   querySource?: QuerySource,
+  agentId?: string,
 ): MessageParam {
   if (addCache) {
     if (typeof message.message.content === 'string') {
@@ -646,7 +661,7 @@ export function assistantMessageToMessageParam(
             type: 'text',
             text: message.message.content,
             ...(enablePromptCaching && {
-              cache_control: getCacheControl({ querySource }),
+              cache_control: getCacheControl({ querySource, agentId }),
             }),
           },
         ],
@@ -661,7 +676,7 @@ export function assistantMessageToMessageParam(
           _.type !== 'redacted_thinking' &&
           (feature('CONNECTOR_TEXT') ? !isConnectorTextBlock(_) : true)
             ? enablePromptCaching
-              ? { cache_control: getCacheControl({ querySource }) }
+              ? { cache_control: getCacheControl({ querySource, agentId }) }
               : {}
             : {}),
         })),
@@ -1381,6 +1396,7 @@ async function* queryModel(
   const system = buildSystemPromptBlocks(systemPrompt, enablePromptCaching, {
     skipGlobalCacheForSystemPrompt: needsToolBasedCacheMarker,
     querySource: options.querySource,
+    agentId: options.agentId,
   })
   const useBetas = betas.length > 0
 
@@ -1711,6 +1727,7 @@ async function* queryModel(
         consumedCacheEdits,
         consumedPinnedEdits,
         options.skipCacheWrite,
+        options.agentId,
       ),
       system,
       tools: allTools,
@@ -3082,6 +3099,7 @@ export function addCacheBreakpoints(
   newCacheEdits?: CachedMCEditsBlock | null,
   pinnedEdits?: CachedMCPinnedEdits[],
   skipCacheWrite = false,
+  agentId?: string,
 ): MessageParam[] {
   logEvent('tengu_api_cache_breakpoints', {
     totalMessageCount: messages.length,
@@ -3109,6 +3127,7 @@ export function addCacheBreakpoints(
         addCache,
         enablePromptCaching,
         querySource,
+        agentId,
       )
     }
     return assistantMessageToMessageParam(
@@ -3116,6 +3135,7 @@ export function addCacheBreakpoints(
       addCache,
       enablePromptCaching,
       querySource,
+      agentId,
     )
   })
 
@@ -3230,6 +3250,7 @@ export function buildSystemPromptBlocks(
   options?: {
     skipGlobalCacheForSystemPrompt?: boolean
     querySource?: QuerySource
+    agentId?: string
   },
 ): TextBlockParam[] {
   // IMPORTANT: Do not add any more blocks for caching or you will get a 400
@@ -3244,6 +3265,7 @@ export function buildSystemPromptBlocks(
           cache_control: getCacheControl({
             scope: block.cacheScope,
             querySource: options?.querySource,
+            agentId: options?.agentId,
           }),
         }),
     }

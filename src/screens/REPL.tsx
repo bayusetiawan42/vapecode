@@ -543,6 +543,7 @@ export type Props = {
   strictMcpConfig?: boolean;
   systemPrompt?: string;
   appendSystemPrompt?: string;
+  appendSubagentSystemPrompt?: string;
   // Optional callback invoked before query execution
   // Called after user message is added to conversation but before API call
   // Return false to prevent query execution
@@ -583,6 +584,7 @@ export function REPL({
   strictMcpConfig = false,
   systemPrompt: customSystemPrompt,
   appendSystemPrompt,
+  appendSubagentSystemPrompt,
   onBeforeQuery,
   onTurnComplete,
   disabled = false,
@@ -2422,6 +2424,7 @@ export function REPL({
         } : s.agentDefinitions,
         customSystemPrompt,
         appendSystemPrompt,
+        appendSubagentSystemPrompt,
         refreshTools: computeTools
       },
       getAppState: () => store.getState(),

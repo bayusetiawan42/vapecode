@@ -59,6 +59,7 @@ import { getTokenCountFromUsage } from '../../utils/tokens.js'
 import { EXIT_PLAN_MODE_V2_TOOL_NAME } from '../ExitPlanModeTool/constants.js'
 import { AGENT_TOOL_NAME, LEGACY_AGENT_TOOL_NAME } from './constants.js'
 import type { AgentDefinition } from './loadAgentsDir.js'
+import { wrapSubagentOutput } from './outputScanning.js'
 export type ResolvedAgentTools = {
   hasWildcard: boolean
   validTools: string[]
@@ -314,6 +315,17 @@ export function finalizeAgentTool(
         break
       }
     }
+  }
+
+  // Untrusted-output handling (official 2.1.277 + docs): scan the report
+  // for instruction-shaped imitations and mark it as subagent output so
+  // text inside cannot pass as the session's own instructions. The joined
+  // report is scanned as one text and carried by the first block; later
+  // blocks (rare — normally one final text block) keep their text.
+  if (content.length > 0) {
+    const joined = content.map(b => b.text).join('\n')
+    const wrapped = wrapSubagentOutput(joined)
+    content = [{ ...content[0]!, text: wrapped }, ...content.slice(1)]
   }
 
   const totalTokens = getTokenCountFromUsage(lastAssistantMessage.message.usage)

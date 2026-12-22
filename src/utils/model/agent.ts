@@ -27,7 +27,28 @@ export function getDefaultSubagentModel(): string {
 }
 
 /**
+ * Whether CLAUDE_CODE_SUBAGENT_MODEL_FORCE is on (official 2.1.257): the env
+ * model — or the parent model when only FORCE is set — applies to every
+ * subagent, ignoring definition and per-spawn models. Forks are exempt
+ * (handled by callers, which never pass a tool model on the fork path and
+ * resolve via inherit).
+ */
+export function isSubagentModelForced(): boolean {
+  const v = process.env.CLAUDE_CODE_SUBAGENT_MODEL_FORCE
+  return v !== undefined && v.toLowerCase() !== '0' && v.toLowerCase() !== 'false'
+}
+
+/**
  * Get the effective model string for an agent.
+ *
+ * Precedence (official docs "Choose a model", 2.1.251+):
+ *   1. CLAUDE_CODE_SUBAGENT_MODEL_FORCE (2.1.257) — env model or parent
+ *   2. Per-invocation `model` parameter (toolSpecifiedModel, alias only)
+ *   3. Agent definition `model` field, including 'inherit'
+ *   4. CLAUDE_CODE_SUBAGENT_MODEL (default-only since 2.1.251)
+ *   5. Parent model — for nested subagents this is the *spawning* agent's
+ *      model (callers pass toolUseContext.options.mainLoopModel, which
+ *      runAgent sets to the spawner's resolved model).
  *
  * For Bedrock, if the parent model uses a cross-region inference prefix (e.g., "eu.", "us."),
  * that prefix is inherited by subagents using alias models (e.g., "sonnet", "haiku", "opus").
@@ -40,8 +61,17 @@ export function getAgentModel(
   toolSpecifiedModel?: ModelAlias,
   permissionMode?: PermissionMode,
 ): string {
-  if (process.env.CLAUDE_CODE_SUBAGENT_MODEL) {
-    return parseUserSpecifiedModel(process.env.CLAUDE_CODE_SUBAGENT_MODEL)
+  // FORCE (2.1.257): one model for every subagent. With no env model set,
+  // subagents run on the parent model (built-in Explore keeps its listed
+  // model upstream; here Explore is 'inherit', so parent is equivalent).
+  if (isSubagentModelForced()) {
+    if (agentModel === 'inherit' && !process.env.CLAUDE_CODE_SUBAGENT_MODEL) {
+      // fall through to inherit resolution below
+    } else if (process.env.CLAUDE_CODE_SUBAGENT_MODEL) {
+      return parseUserSpecifiedModel(process.env.CLAUDE_CODE_SUBAGENT_MODEL)
+    } else {
+      return parentModel
+    }
   }
 
   // Extract Bedrock region prefix from parent model to inherit for subagents.
@@ -75,7 +105,13 @@ export function getAgentModel(
     return applyParentRegionPrefix(model, toolSpecifiedModel)
   }
 
-  const agentModelWithExp = agentModel ?? getDefaultSubagentModel()
+  // CLAUDE_CODE_SUBAGENT_MODEL is default-only since 2.1.251: it applies
+  // only when neither the invocation nor the definition names a model.
+  // Setting it alone does not change the built-in Explore/Plan models
+  // (both define 'inherit'), matching official behavior.
+  const agentModelWithExp =
+    agentModel ??
+    (process.env.CLAUDE_CODE_SUBAGENT_MODEL || getDefaultSubagentModel())
 
   if (agentModelWithExp === 'inherit') {
     // Apply runtime model resolution for inherit to get the effective model

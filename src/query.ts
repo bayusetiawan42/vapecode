@@ -644,6 +644,7 @@ async function* queryLoop(
           snipTokensFreed -
           microcompactTokensFreed,
         currentModel,
+        toolUseContext.agentId,
       )
       if (isAtBlockingLimit) {
         yield createAssistantAPIErrorMessage({

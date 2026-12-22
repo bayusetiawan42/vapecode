@@ -25,6 +25,7 @@ import { isEnvTruthy } from '../envUtils.js';
 import { AbortError, MalformedCommandError } from '../errors.js';
 import { getDisplayPath } from '../file.js';
 import { extractResultText, prepareForkedCommandContext } from '../forkedAgent.js';
+import { wrapSubagentOutput } from '../../tools/AgentTool/outputScanning.js';
 import { getFsImplementation } from '../fsOperations.js';
 import { isFullscreenEnvEnabled } from '../fullscreen.js';
 import { toArray } from '../generators.js';
@@ -165,7 +166,7 @@ async function executeForkedSlashCommand(command: CommandBase & PromptCommand, a
       })) {
         agentMessages.push(message);
       }
-      const resultText = extractResultText(agentMessages, 'Command completed');
+      const resultText = wrapSubagentOutput(extractResultText(agentMessages, 'Command completed'));
       logForDebugging(`Background forked command /${commandName} completed (agent ${agentId})`);
       enqueueResult(`<scheduled-task-result command="/${commandName}">\n${resultText}\n</scheduled-task-result>`);
     })().catch(err => {
@@ -269,7 +270,7 @@ async function executeForkedSlashCommand(command: CommandBase & PromptCommand, a
     // Clear the progress display
     setToolJSX(null);
   }
-  let resultText = extractResultText(agentMessages, 'Command completed');
+  let resultText = wrapSubagentOutput(extractResultText(agentMessages, 'Command completed'));
   logForDebugging(`Forked slash command /${command.name} completed with agent ${agentId}`);
 
   // Prepend debug log for ant users so it appears inside the command output

@@ -79,7 +79,11 @@ import {
 } from '../../utils/telemetry/perfettoTracing.js'
 import type { ContentReplacementState } from '../../utils/toolResultStorage.js'
 import { createAgentId } from '../../utils/uuid.js'
+import { setAgentCacheTtl } from './agentCacheTtl.js'
 import { resolveAgentTools } from './agentToolUtils.js'
+import { setAgentAutoCompactWindow } from '../../services/compact/autoCompact.js'
+import { resolveSubagentEffort } from '../../utils/effort.js'
+import type { EffortValue } from '../../utils/effort.js'
 import { type AgentDefinition, isBuiltInAgent } from './loadAgentsDir.js'
 
 /**
@@ -256,6 +260,7 @@ export async function* runAgent({
   querySource,
   override,
   model,
+  effort,
   maxTurns,
   preserveToolUseResults,
   availableTools,
@@ -286,6 +291,10 @@ export async function* runAgent({
     agentId?: AgentId
   }
   model?: ModelAlias
+  /** Per-invocation effort (official Agent `effort` param, 2.1.292).
+   * Overrides the definition's effort; CLAUDE_CODE_EFFORT_LEVEL still wins
+   * downstream in resolveAppliedEffort. */
+  effort?: EffortValue
   maxTurns?: number
   /** Preserve toolUseResult on messages for subagents with viewable transcripts */
   preserveToolUseResults?: boolean
@@ -478,11 +487,16 @@ export async function* runAgent({
       }
     }
 
-    // Override effort level if agent defines one
-    const effortValue =
-      agentDefinition.effort !== undefined
-        ? agentDefinition.effort
-        : state.effortValue
+    // Effort precedence (official 2.1.292/2.1.316/2.1.317): invocation
+    // param > definition frontmatter > CLAUDE_CODE_SUBAGENT_EFFORT >
+    // session level (same-model subagents only).
+    const effortValue = resolveSubagentEffort({
+      invocationEffort: effort,
+      definitionEffort: agentDefinition.effort,
+      sessionEffort: state.effortValue,
+      subagentModel: resolvedAgentModel,
+      sessionModel: toolUseContext.options.mainLoopModel,
+    })
 
     if (
       toolPermissionContext === state.toolPermissionContext &&
@@ -500,6 +514,13 @@ export async function* runAgent({
   const resolvedTools = useExactTools
     ? availableTools
     : resolveAgentTools(agentDefinition, availableTools, isAsync).resolvedTools
+
+  // Register per-agent autocompact window + cache TTL for this agent's
+  // lifetime (official autoCompactWindow 2.1.296 / experimental.cacheTtl
+  // 2.1.248). Cleared in the finally below. agentId is known here because
+  // it was minted above (override.agentId ?? createAgentId()).
+  setAgentAutoCompactWindow(agentId, agentDefinition.autoCompactWindow)
+  setAgentCacheTtl(agentId, agentDefinition.cacheTtl)
 
   const additionalWorkingDirectories = Array.from(
     appState.toolPermissionContext.additionalWorkingDirectories.keys(),
@@ -574,8 +595,13 @@ export async function* runAgent({
     )
   }
 
-  // Preload skills from agent frontmatter
-  const skillsToPreload = agentDefinition.skills ?? []
+  // Preload skills from agent frontmatter. Official cap (2.1.295):
+  // preload at most 32 skills, each once; the Skill tool can still invoke
+  // the rest.
+  const skillsToPreload = [...new Set(agentDefinition.skills ?? [])].slice(
+    0,
+    32,
+  )
   if (skillsToPreload.length > 0) {
     const allSkills = await getSkillToolCommands(getProjectRoot())
 
@@ -671,6 +697,8 @@ export async function* runAgent({
         ? true
         : (toolUseContext.options.isNonInteractiveSession ?? false),
     appendSystemPrompt: toolUseContext.options.appendSystemPrompt,
+    appendSubagentSystemPrompt:
+      toolUseContext.options.appendSubagentSystemPrompt,
     tools: allTools,
     commands: [],
     debug: toolUseContext.options.debug,
@@ -814,6 +842,9 @@ export async function* runAgent({
       agentDefinition.callback()
     }
   } finally {
+    // Release per-agent autocompact window + cache TTL registrations
+    setAgentAutoCompactWindow(agentId, undefined)
+    setAgentCacheTtl(agentId, undefined)
     // Clean up agent-specific MCP servers (runs on normal completion, abort, or error)
     await mcpCleanup()
     // Clean up agent's session hooks
@@ -911,19 +942,24 @@ async function getAgentSystemPrompt(
   resolvedTools: readonly Tool[],
 ): Promise<string[]> {
   const enabledToolNames = new Set(resolvedTools.map(t => t.name))
+  // Official --append-subagent-system-prompt-file (2.1.261): extra text
+  // appended to subagent system prompts only (not the main session's).
+  const appendSubagent = toolUseContext.options.appendSubagentSystemPrompt
+  const withAppend = (prompts: string[]) =>
+    appendSubagent ? [...prompts, appendSubagent] : prompts
   try {
     const agentPrompt = agentDefinition.getSystemPrompt({ toolUseContext })
     const prompts = [agentPrompt]
 
     return await enhanceSystemPromptWithEnvDetails(
-      prompts,
+      withAppend(prompts),
       resolvedAgentModel,
       additionalWorkingDirectories,
       enabledToolNames,
     )
   } catch (_error) {
     return enhanceSystemPromptWithEnvDetails(
-      [DEFAULT_AGENT_PROMPT],
+      withAppend([DEFAULT_AGENT_PROMPT]),
       resolvedAgentModel,
       additionalWorkingDirectories,
       enabledToolNames,

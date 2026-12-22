@@ -224,6 +224,52 @@ export function resolvePickerEffortPersistence(
   return hadExplicit || picked !== modelDefault ? picked : undefined
 }
 
+/**
+ * CLAUDE_CODE_SUBAGENT_EFFORT (official 2.1.316): effort level subagents
+ * run at when nothing else names one, instead of inheriting the session's.
+ * Parsed with the same rules as CLAUDE_CODE_EFFORT_LEVEL ('unset'/'auto'
+ * disable). Returns undefined when unset/unparseable.
+ */
+export function getSubagentEffortEnv(): EffortValue | undefined {
+  const raw = process.env.CLAUDE_CODE_SUBAGENT_EFFORT
+  if (raw === undefined) return undefined
+  const lower = raw.toLowerCase()
+  if (lower === 'unset' || lower === 'auto') return undefined
+  return parseEffortValue(raw)
+}
+
+/**
+ * Resolve a subagent's effortValue for its AppState copy (official docs
+ * "Choose an effort level" + 2.1.317):
+ *
+ *   1. Per-invocation Agent `effort` param (2.1.292)
+ *   2. Definition `effort` frontmatter
+ *   3. CLAUDE_CODE_SUBAGENT_EFFORT (2.1.316)
+ *   4. Session effort — only when the subagent runs on the session model;
+ *      on a different model the subagent uses that model's own default
+ *      (2.1.317), represented here by undefined (resolveAppliedEffort
+ *      falls back to the model default).
+ *
+ * CLAUDE_CODE_EFFORT_LEVEL still wins over all of these downstream in
+ * resolveAppliedEffort.
+ */
+export function resolveSubagentEffort(params: {
+  invocationEffort?: EffortValue
+  definitionEffort?: EffortValue
+  sessionEffort?: EffortValue
+  subagentModel: string
+  sessionModel: string
+}): EffortValue | undefined {
+  if (params.invocationEffort !== undefined) return params.invocationEffort
+  if (params.definitionEffort !== undefined) return params.definitionEffort
+  const env = getSubagentEffortEnv()
+  if (env !== undefined) return env
+  if (params.subagentModel === params.sessionModel) {
+    return params.sessionEffort
+  }
+  return undefined
+}
+
 export function getEffortEnvOverride(): EffortValue | null | undefined {
   const envOverride = process.env.CLAUDE_CODE_EFFORT_LEVEL
   return envOverride?.toLowerCase() === 'unset' ||

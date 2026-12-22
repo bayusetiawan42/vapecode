@@ -1,5 +1,8 @@
 import { promises as fsp } from 'fs'
-import { getSdkAgentProgressSummariesEnabled } from '../../bootstrap/state.js'
+import {
+  getSdkAgentProgressSummariesEnabled,
+  isAgentProgressSummariesEnabled,
+} from '../../bootstrap/state.js'
 import { getSystemPrompt } from '../../constants/prompts.js'
 import { isCoordinatorMode } from '../../coordinator/coordinatorMode.js'
 import type { CanUseToolFn } from '../../hooks/useCanUseTool.js'
@@ -248,9 +251,10 @@ export async function resumeAgentBackground({
         rootSetAppState,
         agentIdForCleanup: agentId,
         enableSummarization:
-          isCoordinatorMode() ||
-          isForkSubagentEnabled() ||
-          getSdkAgentProgressSummariesEnabled(),
+          isAgentProgressSummariesEnabled() &&
+          (isCoordinatorMode() ||
+            isForkSubagentEnabled() ||
+            getSdkAgentProgressSummariesEnabled()),
         getWorktreeResult: async () =>
           resumedWorktreePath ? { worktreePath: resumedWorktreePath } : {},
       }),

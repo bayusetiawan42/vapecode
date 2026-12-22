@@ -33,8 +33,32 @@ import { trySessionMemoryCompaction } from './sessionMemoryCompact.js'
 // Based on p99.99 of compact summary output being 17,387 tokens.
 const MAX_OUTPUT_TOKENS_FOR_SUMMARY = 20_000
 
-// Returns the context window size minus the max output tokens for the model
-export function getEffectiveContextWindowSize(model: string): number {
+/**
+ * Per-agent auto-compact window override (official `autoCompactWindow`
+ * frontmatter, 2.1.296/2.1.312). runAgent registers the running agent's
+ * window here keyed by agentId while the subagent's query loop runs; the
+ * override may only *lower* the window, never raise the env/session one.
+ * Main-session queries have no agentId entry and are unaffected.
+ */
+const agentAutoCompactWindows = new Map<string, number>()
+
+export function setAgentAutoCompactWindow(
+  agentId: string,
+  window: number | undefined,
+): void {
+  if (window === undefined) {
+    agentAutoCompactWindows.delete(agentId)
+  } else {
+    agentAutoCompactWindows.set(agentId, window)
+  }
+}
+
+// Returns the context window size minus the max output tokens for the model.
+// `agentId` selects a per-subagent autoCompactWindow when present.
+export function getEffectiveContextWindowSize(
+  model: string,
+  agentId?: string,
+): number {
   const reservedTokensForSummary = Math.min(
     getMaxOutputTokensForModel(model),
     MAX_OUTPUT_TOKENS_FOR_SUMMARY,
@@ -46,6 +70,15 @@ export function getEffectiveContextWindowSize(model: string): number {
     const parsed = parseInt(autoCompactWindow, 10)
     if (!isNaN(parsed) && parsed > 0) {
       contextWindow = Math.min(contextWindow, parsed)
+    }
+  }
+
+  // Per-subagent window (official 2.1.296/2.1.312): lowers only, never
+  // raises the env/session window computed above.
+  if (agentId !== undefined) {
+    const agentWindow = agentAutoCompactWindows.get(agentId)
+    if (agentWindow !== undefined && agentWindow > 0) {
+      contextWindow = Math.min(contextWindow, agentWindow)
     }
   }
 
@@ -93,8 +126,11 @@ function setSessionConsecutiveFailures(consecutiveFailures: number): void {
   failureState = { sessionId: getSessionId(), consecutiveFailures }
 }
 
-export function getAutoCompactThreshold(model: string): number {
-  const effectiveContextWindow = getEffectiveContextWindowSize(model)
+export function getAutoCompactThreshold(
+  model: string,
+  agentId?: string,
+): number {
+  const effectiveContextWindow = getEffectiveContextWindowSize(model, agentId)
 
   const autocompactThreshold = Math.max(
     1,
@@ -119,6 +155,7 @@ export function getAutoCompactThreshold(model: string): number {
 export function calculateTokenWarningState(
   tokenUsage: number,
   model: string,
+  agentId?: string,
 ): {
   percentLeft: number
   isAboveWarningThreshold: boolean
@@ -126,10 +163,10 @@ export function calculateTokenWarningState(
   isAboveAutoCompactThreshold: boolean
   isAtBlockingLimit: boolean
 } {
-  const autoCompactThreshold = getAutoCompactThreshold(model)
+  const autoCompactThreshold = getAutoCompactThreshold(model, agentId)
   const threshold = isAutoCompactEnabled()
     ? autoCompactThreshold
-    : getEffectiveContextWindowSize(model)
+    : getEffectiveContextWindowSize(model, agentId)
 
   const percentLeft = Math.max(
     0,
@@ -145,7 +182,7 @@ export function calculateTokenWarningState(
   const isAboveAutoCompactThreshold =
     isAutoCompactEnabled() && tokenUsage >= autoCompactThreshold
 
-  const actualContextWindow = getEffectiveContextWindowSize(model)
+  const actualContextWindow = getEffectiveContextWindowSize(model, agentId)
   const defaultBlockingLimit =
     actualContextWindow - MANUAL_COMPACT_BUFFER_TOKENS
 
@@ -195,6 +232,8 @@ export function shouldAutoCompact(
   // cached cache-edits): usage is anchored on the last API response, so
   // subtract the estimated savings from the current pass too.
   microcompactTokensFreed = 0,
+  // Subagent autoCompactWindow override selector (see setAgentAutoCompactWindow).
+  agentId?: string,
 ): boolean {
   // Recursion guards. session_memory and compact are forked agents that
   // would deadlock.
@@ -254,8 +293,8 @@ export function shouldAutoCompact(
 
   const tokensFreed = snipTokensFreed + microcompactTokensFreed
   const tokenCount = tokenCountWithEstimation(messages) - tokensFreed
-  const threshold = getAutoCompactThreshold(model)
-  const effectiveWindow = getEffectiveContextWindowSize(model)
+  const threshold = getAutoCompactThreshold(model, agentId)
+  const effectiveWindow = getEffectiveContextWindowSize(model, agentId)
 
   logForDebugging(
     `autocompact: tokens=${tokenCount} threshold=${threshold} effectiveWindow=${effectiveWindow}${snipTokensFreed > 0 ? ` snipFreed=${snipTokensFreed}` : ''}${microcompactTokensFreed > 0 ? ` microFreed=${microcompactTokensFreed}` : ''}`,
@@ -264,6 +303,7 @@ export function shouldAutoCompact(
   const { isAboveAutoCompactThreshold } = calculateTokenWarningState(
     tokenCount,
     model,
+    agentId,
   )
 
   return isAboveAutoCompactThreshold
@@ -310,6 +350,7 @@ export async function autoCompactIfNeeded(
     querySource,
     snipTokensFreed,
     microcompactTokensFreed,
+    toolUseContext.agentId,
   )
 
   if (!shouldCompact) {
@@ -320,7 +361,7 @@ export async function autoCompactIfNeeded(
     isRecompactionInChain: tracking?.compacted === true,
     turnsSincePreviousCompact: tracking?.turnCounter ?? -1,
     previousCompactTurnId: tracking?.turnId,
-    autoCompactThreshold: getAutoCompactThreshold(model),
+    autoCompactThreshold: getAutoCompactThreshold(model, toolUseContext.agentId),
     querySource,
   }
 

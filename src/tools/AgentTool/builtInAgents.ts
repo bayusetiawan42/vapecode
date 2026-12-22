@@ -12,9 +12,19 @@ import type { AgentDefinition } from './loadAgentsDir.js'
 
 export function areExplorePlanAgentsEnabled(): boolean {
   if (feature('BUILTIN_EXPLORE_PLAN_AGENTS')) {
-    // 3P default: true — Bedrock/Vertex keep agents enabled (matches pre-experiment
-    // external behavior). A/B test treatment sets false to measure impact of removal.
-    return getFeatureValue_CACHED_MAY_BE_STALE('tengu_amber_stoat', true)
+    // Vapecode adaptation: Explore/Plan are enabled by default — the
+    // tengu_amber_stoat GrowthBook experiment (an Anthropic A/B test for
+    // removing them) has no vapecode payload and must not silently disable
+    // the built-ins. CLAUDE_CODE_DISABLE_EXPLORE_PLAN_AGENTS=1 opts out.
+    const optOut = process.env.CLAUDE_CODE_DISABLE_EXPLORE_PLAN_AGENTS
+    if (
+      optOut !== undefined &&
+      optOut.toLowerCase() !== '0' &&
+      optOut.toLowerCase() !== 'false'
+    ) {
+      return false
+    }
+    return true
   }
   return false
 }

@@ -1081,7 +1081,23 @@ export function setClientType(type: string): void {
 }
 
 export function getSdkAgentProgressSummariesEnabled(): boolean {
+  // Official kill-switch (2.1.323, available since 2.1.318):
+  // CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES=1 turns off subagent
+  // progress summaries and the requests that write them.
+  const v = process.env.CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES
+  if (v !== undefined && v.toLowerCase() !== '0' && v.toLowerCase() !== 'false') {
+    return false
+  }
   return STATE.sdkAgentProgressSummariesEnabled
+}
+
+/** Whether subagent progress summaries are enabled (kill-switch aware). */
+export function isAgentProgressSummariesEnabled(): boolean {
+  const v = process.env.CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES
+  if (v !== undefined && v.toLowerCase() !== '0' && v.toLowerCase() !== 'false') {
+    return false
+  }
+  return true
 }
 
 export function setSdkAgentProgressSummariesEnabled(value: boolean): void {

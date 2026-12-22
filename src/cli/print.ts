@@ -470,6 +470,7 @@ export async function runHeadless(
     taskBudget: { total: number } | undefined
     systemPrompt: string | undefined
     appendSystemPrompt: string | undefined
+    appendSubagentSystemPrompt?: string | undefined
     userSpecifiedModel: string | undefined
     fallbackModel: string | undefined
     teleport: string | true | null | undefined
@@ -990,6 +991,7 @@ function runHeadlessStreaming(
     taskBudget: { total: number } | undefined
     systemPrompt: string | undefined
     appendSystemPrompt: string | undefined
+    appendSubagentSystemPrompt?: string | undefined
     userSpecifiedModel: string | undefined
     fallbackModel: string | undefined
     replayUserMessages?: boolean | undefined
@@ -2174,6 +2176,7 @@ function runHeadlessStreaming(
               },
               customSystemPrompt: options.systemPrompt,
               appendSystemPrompt: options.appendSystemPrompt,
+              appendSubagentSystemPrompt: options.appendSubagentSystemPrompt,
               getAppState,
               setAppState,
               abortController,
@@ -2953,6 +2956,7 @@ function runHeadlessStreaming(
                 agentDefinitions: appState.agentDefinitions,
                 customSystemPrompt: options.systemPrompt,
                 appendSystemPrompt: options.appendSystemPrompt,
+              appendSubagentSystemPrompt: options.appendSubagentSystemPrompt,
               },
             })
             sendControlResponseSuccess(message, { ...data })
@@ -3706,6 +3710,7 @@ function runHeadlessStreaming(
                     setAppState,
                     customSystemPrompt: options.systemPrompt,
                     appendSystemPrompt: options.appendSystemPrompt,
+              appendSubagentSystemPrompt: options.appendSubagentSystemPrompt,
                     thinkingConfig: options.thinkingConfig,
                     agents: currentAgents,
                   })
@@ -4191,6 +4196,7 @@ async function handleInitializeRequest(
   options: {
     systemPrompt: string | undefined
     appendSystemPrompt: string | undefined
+    appendSubagentSystemPrompt?: string | undefined
     agent?: string | undefined
     userSpecifiedModel?: string | undefined
     [key: string]: unknown

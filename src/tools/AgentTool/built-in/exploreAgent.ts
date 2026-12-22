@@ -73,9 +73,11 @@ export const EXPLORE_AGENT: BuiltInAgentDefinition = {
   ],
   source: 'built-in',
   baseDir: 'built-in',
-  // Ants get inherit to use the main agent's model; external users get haiku for speed
-  // Note: For ants, getAgentModel() checks tengu_explore_agent GrowthBook flag at runtime
-  model: process.env.USER_TYPE === 'ant' ? 'inherit' : 'haiku',
+  // Official behavior (post-2.1.88 docs): Explore runs on the parent
+  // conversation's model — 'inherit' — not a pinned cheap alias. In vapecode
+  // aliases collapse to the configured OpenCode model anyway, but 'inherit'
+  // keeps nested Explore on the *spawning* agent's model.
+  model: 'inherit',
   // Explore is a fast read-only search agent — it doesn't need commit/PR/lint
   // rules from CLAUDE.md. The main agent has full context and interprets results.
   omitClaudeMd: true,

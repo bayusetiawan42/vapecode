@@ -95,6 +95,14 @@ const AgentJsonSchema = lazySchema(() =>
       ? z.enum(['worktree', 'remote'])
       : z.enum(['worktree'])
     ).optional(),
+    // Post-2.1.88 fields (official docs frontmatter table): omitClaudeMd
+    // (2.1.271), autoCompactWindow (2.1.296, >=100000), and
+    // experimental.cacheTtl (2.1.248).
+    omitClaudeMd: z.boolean().optional(),
+    autoCompactWindow: z.number().int().min(100_000).optional(),
+    experimental: z
+      .object({ cacheTtl: z.enum(['5m', '1h']).optional() })
+      .optional(),
   }),
 )
 
@@ -130,6 +138,12 @@ export type BaseAgentDefinition = {
    * full CLAUDE.md and interprets their output. Saves ~5-15 Gtok/week across
    * 34M+ Explore spawns. Kill-switch: tengu_slim_subagent_claudemd. */
   omitClaudeMd?: boolean
+  /** Lower this subagent's auto-compact window to a token count (>=100000).
+   * Never raises the session/env window (official 2.1.296/2.1.312). */
+  autoCompactWindow?: number
+  /** Per-agent prompt-cache TTL from `experimental.cacheTtl` (2.1.248).
+   * Anthropic cache_control only; other protocols ignore it. */
+  cacheTtl?: '5m' | '1h'
 }
 
 // Built-in agents - dynamic prompts only, no static systemPrompt field
@@ -504,6 +518,13 @@ export function parseAgentFromJson(
       ...(parsed.background ? { background: parsed.background } : {}),
       ...(parsed.memory ? { memory: parsed.memory } : {}),
       ...(parsed.isolation ? { isolation: parsed.isolation } : {}),
+      ...(parsed.omitClaudeMd ? { omitClaudeMd: true } : {}),
+      ...(parsed.autoCompactWindow !== undefined
+        ? { autoCompactWindow: parsed.autoCompactWindow }
+        : {}),
+      ...(parsed.experimental?.cacheTtl
+        ? { cacheTtl: parsed.experimental.cacheTtl }
+        : {}),
     }
 
     return agent
@@ -710,6 +731,44 @@ export function parseAgentFromMarkdown(
     // Parse hooks from frontmatter
     const hooks = parseHooksFromFrontmatter(frontmatter, agentType)
 
+    // Post-2.1.88 fields: omitClaudeMd (2.1.271), autoCompactWindow
+    // (2.1.296 — token count, minimum 100000), experimental.cacheTtl
+    // (2.1.248 — only '5m'/'1h' inside the experimental map).
+    const omitClaudeMd =
+      frontmatter['omitClaudeMd'] === true ||
+      frontmatter['omitClaudeMd'] === 'true'
+        ? true
+        : undefined
+    const autoCompactWindowRaw = frontmatter['autoCompactWindow']
+    const autoCompactWindowParsed =
+      autoCompactWindowRaw !== undefined
+        ? parsePositiveIntFromFrontmatter(autoCompactWindowRaw)
+        : undefined
+    const autoCompactWindow =
+      autoCompactWindowParsed !== undefined &&
+      autoCompactWindowParsed >= 100_000
+        ? autoCompactWindowParsed
+        : undefined
+    if (autoCompactWindowRaw !== undefined && autoCompactWindow === undefined) {
+      logForDebugging(
+        `Agent file ${filePath} has invalid autoCompactWindow '${String(autoCompactWindowRaw)}'. Must be an integer >= 100000.`,
+      )
+    }
+    const experimentalRaw = frontmatter['experimental'] as
+      | Record<string, unknown>
+      | undefined
+    const cacheTtlRaw =
+      experimentalRaw && typeof experimentalRaw === 'object'
+        ? experimentalRaw['cacheTtl']
+        : undefined
+    const cacheTtl =
+      cacheTtlRaw === '5m' || cacheTtlRaw === '1h' ? cacheTtlRaw : undefined
+    if (cacheTtlRaw !== undefined && cacheTtl === undefined) {
+      logForDebugging(
+        `Agent file ${filePath} has invalid experimental.cacheTtl '${String(cacheTtlRaw)}'. Must be '5m' or '1h'.`,
+      )
+    }
+
     const systemPrompt = content.trim()
     const agentDef: CustomAgentDefinition = {
       baseDir,
@@ -744,6 +803,9 @@ export function parseAgentFromMarkdown(
       ...(background ? { background } : {}),
       ...(memory ? { memory } : {}),
       ...(isolation ? { isolation } : {}),
+      ...(omitClaudeMd ? { omitClaudeMd } : {}),
+      ...(autoCompactWindow !== undefined ? { autoCompactWindow } : {}),
+      ...(cacheTtl ? { cacheTtl } : {}),
     }
     return agentDef
   } catch (error) {
