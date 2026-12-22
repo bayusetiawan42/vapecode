@@ -15,6 +15,7 @@ const outFile = resolve(
 );
 
 const ALIASES = {
+  "bun:bundle": resolve(root, "src/bun-bundle.ts"),
   "unicorn-magic": resolve(root, "src/vendor-stubs/unicorn-magic.ts"),
   "color-diff-napi": resolve(root, "src/native-ts/color-diff/index.ts"),
   "vscode-jsonrpc/node.js": resolve(root, "node_modules/vscode-jsonrpc/lib/node/main.js"),

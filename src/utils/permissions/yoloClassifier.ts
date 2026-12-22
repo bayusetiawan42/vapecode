@@ -38,6 +38,7 @@ import {
   getBashPromptDenyDescriptions,
 } from './bashClassifier.js'
 import {
+  YOLO_CLASSIFIER_TOOL_NAME,
   extractToolUseBlock,
   parseClassifierResponse,
 } from './classifierShared.js'
@@ -257,7 +258,7 @@ const yoloClassifierResponseSchema = lazySchema(() =>
   }),
 )
 
-export const YOLO_CLASSIFIER_TOOL_NAME = 'classify_result'
+export { YOLO_CLASSIFIER_TOOL_NAME }
 
 const YOLO_CLASSIFIER_TOOL_SCHEMA: BetaToolUnion = {
   type: 'custom',
@@ -1328,14 +1329,14 @@ type AutoModeConfig = {
 
 /**
  * Get the model for the classifier.
- * Ant-only env var takes precedence, then GrowthBook JSON config override,
+ * Env var takes precedence, then GrowthBook JSON config override,
  * then the main loop model.
  */
 function getClassifierModel(): string {
-  if (process.env.USER_TYPE === 'ant') {
-    const envModel = process.env.CLAUDE_CODE_AUTO_MODE_MODEL
-    if (envModel) return envModel
-  }
+  // Vapecode: official Claude Code 2.1.302+ honors this override for all
+  // users, not only Anthropic-internal ones.
+  const envModel = process.env.CLAUDE_CODE_AUTO_MODE_MODEL
+  if (envModel) return envModel
   const config = getFeatureValue_CACHED_MAY_BE_STALE(
     'tengu_auto_mode_config',
     {} as AutoModeConfig,

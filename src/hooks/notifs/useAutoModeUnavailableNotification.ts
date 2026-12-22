@@ -8,13 +8,14 @@ import {
   getAutoModeUnavailableNotification,
   getAutoModeUnavailableReason,
 } from '../../utils/permissions/permissionSetup.js'
-import { hasAutoModeOptIn } from '../../utils/settings/settings.js'
 
 /**
  * Shows a one-shot notification when the shift-tab carousel wraps past where
  * auto mode would have been. Covers all reasons (settings, circuit-breaker,
  * org-allowlist). The startup case (defaultMode: auto silently downgraded) is
  * handled by verifyAutoModeGateAccess → checkAndDisableAutoModeIfNeeded.
+ * Vapecode: auto mode is the default starting mode, so no opt-in is required
+ * for the notification.
  */
 export function useAutoModeUnavailableNotification(): void {
   const { addNotification } = useNotifications()
@@ -37,8 +38,7 @@ export function useAutoModeUnavailableNotification(): void {
       mode === 'default' &&
       prevMode !== 'default' &&
       prevMode !== 'auto' &&
-      !isAutoModeAvailable &&
-      hasAutoModeOptIn()
+      !isAutoModeAvailable
 
     if (!wrappedPastAutoSlot) return
 

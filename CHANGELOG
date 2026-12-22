@@ -12,6 +12,8 @@
 # trivial to parse.
 
 version 0.5.3 2026-12-21
+- Interactive terminal/VS Code sessions now start in auto mode by default (matching official Claude Code 2.1.283+); headless `-p`/Agent SDK/remote sessions keep `default`, and sessions fall back to `default` when auto mode is unavailable
+- Auto mode no longer shows an opt-in consent dialog; `tengu_auto_mode_config` unset now defaults to enabled, the classifier gateway is adapted to the OpenCode backend with clean-room prompts, non-Claude models are allowed in `modelSupportsAutoMode`, and `permissions.disableAutoMode`/`disableBypassPermissionsMode` plus explicit `--dangerously-skip-permissions`/`--permission-mode`/trusted `permissions.defaultMode` settings take precedence
 - OpenCode free models (`opencode/*-free`) now work without `/connect`: requests use the anonymous `public` key through the OpenHop gateway (override with `VAPECODE_OPENCODE_FREE_AUTH=oauth`, explicit env/config keys are still honored); `/connect` is only needed for paid/`$0` non-free models
 - Interactive startup and onboarding no longer block on OpenCode sign-in; the connect step is optional and the model picker shows free models without sign-in
 - `FreeLimitGoActiveError` (workspace has OpenCode Go) is now returned as a non-retryable 429 without rotating egress or burning the block; anonymous `FreeUsageLimitError` still rotates

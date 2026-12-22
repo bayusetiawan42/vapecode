@@ -930,8 +930,9 @@ export function getUseAutoModeDuringPlan(): boolean {
 /**
  * Returns the merged autoMode config from trusted settings sources.
  * Only available when TRANSCRIPT_CLASSIFIER is active; returns undefined otherwise.
- * projectSettings is intentionally excluded — a malicious project could
- * otherwise inject classifier allow/deny rules (RCE risk).
+ * projectSettings and localSettings are intentionally excluded — official
+ * Claude Code 2.1.207+ only reads autoMode from user, managed and --settings
+ * sources so a repository can't inject classifier allow/deny rules (RCE risk).
  */
 export function getAutoModeConfig():
   | { allow?: string[]; soft_deny?: string[]; environment?: string[] }
@@ -950,7 +951,6 @@ export function getAutoModeConfig():
 
     for (const source of [
       'userSettings',
-      'localSettings',
       'flagSettings',
       'policySettings',
     ] as const) {

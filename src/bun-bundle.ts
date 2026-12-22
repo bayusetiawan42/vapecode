@@ -1,6 +1,8 @@
 // Bun's `bun:bundle` feature() macro is resolved at build time. The leaked
-// source was compiled with optional product features; this runtime shim keeps
-// those branches disabled so the TUI can run under Node.
-export function feature(_name: string): boolean {
-  return false;
+// source was compiled with optional product features; this runtime shim lists
+// the branches enabled in vapecode (auto mode classifier).
+const ENABLED_FEATURES = new Set<string>(['TRANSCRIPT_CLASSIFIER']);
+
+export function feature(name: string): boolean {
+  return ENABLED_FEATURES.has(name);
 }

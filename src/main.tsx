@@ -1745,6 +1745,16 @@ async function run(): Promise<CommanderCommand> {
       }
     }
 
+    // Establish the launch model override before initializeToolPermissionContext
+    // so isAutoModeAvailable (isAutoModeGateEnabled -> getMainLoopModel) is
+    // computed against the effective CLI model rather than the default model.
+    // Only the explicit --model value is needed here; the full resolution
+    // (including agent model fallback) still runs after setup() below, where
+    // setMainLoopModelOverride is idempotently called again.
+    if (options.model) {
+      setMainLoopModelOverride(options.model === 'default' ? getDefaultMainLoopModel() : options.model);
+    }
+
     // This await replaces blocking existsSync/statSync calls that were already in
     // the startup path. Wall-clock time is unchanged; we just yield to the event
     // loop during the fs I/O instead of blocking it. See #19661.

@@ -12,6 +12,8 @@ import type { z } from 'zod/v4'
 /**
  * Extract tool use block from message content by tool name.
  */
+export const YOLO_CLASSIFIER_TOOL_NAME = 'classify_result'
+
 export function extractToolUseBlock(
   content: BetaContentBlock[],
   toolName: string,

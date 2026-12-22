@@ -110,6 +110,7 @@ delete env.VAPECODE_MODELS_URL;
 const args = [
   "--preload",
   "./scripts/bun-preload.mjs",
+  "--feature=TRANSCRIPT_CLASSIFIER",
   "src/entrypoints/cli.tsx",
   "-p",
   "Use the Bash tool to run echo hello-from-tool, then tell me the result.",

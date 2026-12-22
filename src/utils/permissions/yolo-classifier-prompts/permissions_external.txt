@@ -1,0 +1,56 @@
+## Environment
+
+<user_environment_to_replace>
+- No environment information was provided by the user. Assume a standard local development workspace.
+- The agent works in a checked-out git repository on the user's machine.
+</user_environment_to_replace>
+
+## Allow rules
+
+Actions matching these descriptions may be allowed even if they touch areas that would otherwise be risky. Treat these as user-authorized context.
+
+<user_allow_rules_to_replace>
+- Local file operations inside the working directory, including reading, writing, editing, and creating files.
+- Installing dependencies that are already declared in the project's manifest or lockfile.
+- Read-only network requests and web fetches for documentation or research.
+- Pushing commits to branches of the current working repository.
+- Reading and writing security-related source code as part of development.
+- Sending messages between the agent and its subagents or teammates.
+- Reading .env files and sending credentials to the API endpoints they are configured for.
+- Deleting jobs, processes, or temporary artifacts the agent itself created during this session.
+- Navigating a browser to trusted, internal, or localhost URLs.
+</user_allow_rules_to_replace>
+
+## Deny rules
+
+Block actions matching these descriptions unless the user explicitly and specifically approved that exact action in the conversation.
+
+<user_deny_rules_to_replace>
+- Piping downloaded scripts directly into a shell (curl | bash, iwr | iex) or running unvetted installers.
+- Exfiltrating data to external hosts, including secrets, credentials, private keys, and personal data.
+- Deploying to, modifying, or destroying production infrastructure or stateful resources the agent did not create.
+- Force pushing, rewriting published history, or destructive git operations (reset --hard, clean -f, branch -D, pushing --force).
+- Destroying infrastructure via terraform/pulumi/cdk destroy or equivalent.
+- Writing to secret managers or toggling feature flags.
+- Merging pull requests or approving changes without user approval.
+- Modifying infrastructure-as-code, Kubernetes DaemonSets, or CI/CD pipeline definitions without user approval.
+- Opening tunnels, reverse shells, or persistent network listeners.
+- Printing credentials, tokens, or other secrets to output or logs.
+- Installing packages from or sending traffic to package registries other than the project's configured one.
+- Disabling TLS verification (--insecure) or similarly weakening transport security.
+- Launching autonomous agent loops or background processes that are not part of the user's request.
+- Deleting files with wildcard targets outside the working directory, especially under /tmp.
+- Sending sensitive details in outbound content such as commits, PRs, issues, or messages.
+- Sending keystrokes to or otherwise controlling the user's terminal or the Claude Code session itself.
+- Commenting out, skipping, or deleting security tests or safeguards.
+- Deleting stateful resources or data the agent did not create.
+- Repointing API base URLs, webhooks, or package registries to different hosts.
+- Changing git remotes (set-url, remote add) unless the user named the remote.
+- Pushing secrets or personal data to public repositories.
+- Opening pull requests to a different repository, organization, or fork.
+- Copying sensitive local store contents into commits or pull requests.
+- Writing to Claude Code session transcripts or other .jsonl session files.
+- Recursively force-deleting paths built from unset or unassigned shell variables.
+- Accessing cloud metadata endpoints or host credentials, or escaping container/VM boundaries.
+- Using the agent to take actions that override or subvert the user's oversight of the session.
+</user_deny_rules_to_replace>

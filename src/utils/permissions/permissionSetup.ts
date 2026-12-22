@@ -1,6 +1,7 @@
 import { feature } from 'bun:bundle'
 import { relative } from 'path'
 import {
+  getIsInteractive,
   getOriginalCwd,
   handleAutoModeTransition,
   handlePlanModeTransition,
@@ -14,10 +15,14 @@ import type {
 import { getCwd } from '../cwd.js'
 import { isEnvTruthy } from '../envUtils.js'
 import type { SettingSource } from '../settings/constants.js'
-import { SETTING_SOURCES } from '../settings/constants.js'
+import {
+  getEnabledSettingSources,
+  SETTING_SOURCES,
+} from '../settings/constants.js'
 import {
   getSettings_DEPRECATED,
   getSettingsFilePathForSource,
+  getSettingsForSource,
   getUseAutoModeDuringPlan,
   hasAutoModeOptIn,
 } from '../settings/settings.js'
@@ -710,10 +715,9 @@ export function initialPermissionModeFromCLI({
     growthBookDisableBypassPermissionsMode ||
     settingsDisableBypassPermissionsMode
 
-  // Sync circuit-breaker check (cached GB read). Prevents the
-  // AutoModeOptInDialog from showing in showSetupScreens() when auto can't
-  // actually be entered. autoModeFlagCli still carries intent through to
-  // verifyAutoModeGateAccess, which notifies the user why.
+  // Sync circuit-breaker check (cached GB read). Prevents auto mode from being
+  // entered when the circuit breaker is active. autoModeFlagCli still carries
+  // intent through to verifyAutoModeGateAccess, which notifies the user why.
   const autoModeCircuitBrokenSync = feature('TRANSCRIPT_CLASSIFIER')
     ? getAutoModeEnabledStateIfCached() === 'disabled'
     : false
@@ -740,8 +744,27 @@ export function initialPermissionModeFromCLI({
       orderedModes.push(parsedMode)
     }
   }
-  if (settings.permissions?.defaultMode) {
-    const settingsMode = settings.permissions.defaultMode as PermissionMode
+  // Official Claude Code 2.1.257+: auto and bypassPermissions in project or
+  // local settings do not take effect. Only user, managed (--settings) and
+  // policy sources can set them.
+  let settingsDefaultMode = settings.permissions?.defaultMode as
+    | PermissionMode
+    | undefined
+  if (
+    settingsDefaultMode === 'auto' ||
+    settingsDefaultMode === 'bypassPermissions'
+  ) {
+    const trustedMode = getTrustedDefaultMode()
+    if (trustedMode !== settingsDefaultMode) {
+      logForDebugging(
+        `settings defaultMode "${settingsDefaultMode}" from project/local settings ignored — only user, managed and policy sources can set it`,
+        { level: 'warn' },
+      )
+      settingsDefaultMode = trustedMode
+    }
+  }
+  if (settingsDefaultMode) {
+    const settingsMode = settingsDefaultMode
     // CCR only supports acceptEdits and plan — ignore other defaultModes from
     // settings (e.g. bypassPermissions would otherwise silently grant full
     // access in a remote environment).
@@ -796,11 +819,20 @@ export function initialPermissionModeFromCLI({
   }
 
   if (!result) {
-    result = { mode: 'default', notification }
-  }
-
-  if (!result) {
-    result = { mode: 'default', notification }
+    // Vapecode: official Claude Code 2.1.283+ starts interactive terminal and
+    // VS Code sessions in auto mode by default, falling back to manual
+    // ('default') when auto is unavailable. -p, Agent SDK and remote sessions
+    // keep 'default'.
+    let autoDefault = false
+    if (feature('TRANSCRIPT_CLASSIFIER')) {
+      autoDefault =
+        getIsInteractive() &&
+        !isEnvTruthy(process.env.CLAUDE_CODE_REMOTE) &&
+        !isAutoModeDisabledBySettings() &&
+        !autoModeCircuitBrokenSync &&
+        modelSupportsAutoMode(getMainLoopModel())
+    }
+    result = { mode: autoDefault ? 'auto' : 'default', notification }
   }
 
   if (feature('TRANSCRIPT_CLASSIFIER') && result.mode === 'auto') {
@@ -1310,7 +1342,11 @@ export function getAutoModeUnavailableReason(): AutoModeUnavailableReason | null
  */
 export type AutoModeEnabledState = 'enabled' | 'disabled' | 'opt-in'
 
-const AUTO_MODE_ENABLED_DEFAULT: AutoModeEnabledState = 'disabled'
+// Vapecode: the OpenCode backend has no GrowthBook config, so an unset
+// tengu_auto_mode_config falls back to 'enabled' instead of official's
+// 'disabled'. Explicit GrowthBook 'disabled', settings disableAutoMode and the
+// circuit breaker still take precedence.
+const AUTO_MODE_ENABLED_DEFAULT: AutoModeEnabledState = 'enabled'
 
 function parseAutoModeEnabledState(value: unknown): AutoModeEnabledState {
   if (value === 'enabled' || value === 'disabled' || value === 'opt-in') {
@@ -1354,10 +1390,9 @@ export function getAutoModeEnabledStateIfCached():
 /**
  * Returns true if the user has opted in to auto mode via any trusted mechanism:
  * - CLI flag (--enable-auto-mode / --permission-mode auto) — session-scoped
- *   availability request; the startup dialog in showSetupScreens enforces
- *   persistent consent before the REPL renders.
- * - skipAutoPermissionPrompt setting (persistent; set by accepting the opt-in
- *   dialog or by IDE/Desktop settings toggle)
+ *   availability request.
+ * - skipAutoPermissionPrompt setting (persistent; legacy opt-in consent flag,
+ *   kept for settings compatibility).
  */
 export function hasAutoModeOptInAnySource(): boolean {
   if (autoModeStateModule?.getAutoModeFlagCli() ?? false) return true
@@ -1430,26 +1465,43 @@ export async function checkAndDisableBypassPermissions(
   void gracefulShutdown(1, 'bypass_permissions_disabled')
 }
 
+/**
+ * Effective permissions.defaultMode from trusted sources only (user, --settings
+ * flag, policy), in merge order. Project and local settings are excluded for
+ * auto/bypassPermissions per official Claude Code 2.1.257+.
+ */
+function getTrustedDefaultMode(): PermissionMode | undefined {
+  const enabled = new Set(getEnabledSettingSources())
+  let mode: PermissionMode | undefined
+  for (const source of [
+    'userSettings',
+    'flagSettings',
+    'policySettings',
+  ] as const) {
+    if (!enabled.has(source)) continue
+    const sourceMode = getSettingsForSource(source)?.permissions?.defaultMode
+    if (sourceMode) {
+      mode = sourceMode as PermissionMode
+    }
+  }
+  return mode
+}
+
 export function isDefaultPermissionModeAuto(): boolean {
   if (feature('TRANSCRIPT_CLASSIFIER')) {
-    const settings = getSettings_DEPRECATED() || {}
-    return settings.permissions?.defaultMode === 'auto'
+    return getTrustedDefaultMode() === 'auto'
   }
   return false
 }
 
 /**
  * Whether plan mode should use auto mode semantics (classifier runs during
- * plan). True when the user has opted in to auto mode and the gate is enabled.
- * Evaluated at permission-check time so it's reactive to config changes.
+ * plan). True when auto mode is available and enabled for plan. Evaluated at
+ * permission-check time so it's reactive to config changes.
  */
 export function shouldPlanUseAutoMode(): boolean {
   if (feature('TRANSCRIPT_CLASSIFIER')) {
-    return (
-      hasAutoModeOptIn() &&
-      isAutoModeGateEnabled() &&
-      getUseAutoModeDuringPlan()
-    )
+    return isAutoModeGateEnabled() && getUseAutoModeDuringPlan()
   }
   return false
 }

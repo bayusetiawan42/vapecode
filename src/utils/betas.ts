@@ -188,6 +188,13 @@ export function modelSupportsAutoMode(model: string): boolean {
       if (/claude-(opus|sonnet|haiku)-4(?!-[6-9])/.test(m)) return false
       return true
     }
+    // Vapecode: auto mode runs on our OpenCode backend, which serves
+    // non-Claude models (e.g. the default `opencode/deepseek-v4.1-flash-free`).
+    // Keep the official Claude allowlist for Claude IDs, but let non-Claude
+    // models through since the classifier is model-agnostic over the bridge.
+    if (!m.includes('claude-') && !rawLower.includes('claude')) {
+      return true
+    }
     // External allowlist (firstParty already checked above).
     return /^claude-(opus|sonnet)-4-6/.test(m)
   }
