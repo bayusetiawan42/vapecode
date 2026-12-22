@@ -65,7 +65,7 @@ import { isBilledAsExtraUsage } from '../../utils/extraUsage.js';
 import { getFastModeUnavailableReason, isFastModeAvailable, isFastModeCooldown, isFastModeEnabled, isFastModeSupportedByModel } from '../../utils/fastMode.js';
 import { isFullscreenEnvEnabled } from '../../utils/fullscreen.js';
 import type { PromptInputHelpers } from '../../utils/handlePromptSubmit.js';
-import { getImageFromClipboard, PASTE_THRESHOLD } from '../../utils/imagePaste.js';
+import { getClipboardText, getImageFromClipboard, PASTE_THRESHOLD } from '../../utils/imagePaste.js';
 import type { ImageDimensions } from '../../utils/imageResizer.js';
 import { cacheImagePath, storeImage } from '../../utils/imageStore.js';
 import { isMacosOptionChar, MACOS_OPTION_SPECIAL_CHARS } from '../../utils/keyboardShortcuts.js';
@@ -1491,22 +1491,34 @@ function PromptInput({
     }
   }, [toolPermissionContext, teamContext, viewingAgentTaskId, viewedTeammate, setAppState, setToolPermissionContext, helpOpen]);
 
-  // Handler for chat:imagePaste - paste image from clipboard
+  // Handler for chat:imagePaste - paste image from clipboard. On Windows
+  // ctrl+v is also bound here: terminals with bracketed paste never deliver
+  // it as a keypress (text arrives as bracketed paste, images as an empty
+  // bracketed paste handled by usePasteHandler), so this only fires where a
+  // raw ^V keypress reaches us (no bracketed paste) or via alt+v. When the
+  // clipboard holds text instead of an image, paste the text rather than
+  // dropping it, so Ctrl+V never eats a text paste.
   const handleImagePaste = useCallback(() => {
-    void getImageFromClipboard().then(imageData => {
+    void (async () => {
+      const imageData = await getImageFromClipboard();
       if (imageData) {
-        onImagePaste(imageData.base64, imageData.mediaType);
-      } else {
-        const shortcutDisplay = getShortcutDisplay('chat:imagePaste', 'Chat', 'ctrl+v');
-        const message = env.isSSH() ? "No image found in clipboard. You're SSH'd; try scp?" : `No image found in clipboard. Use ${shortcutDisplay} to paste images.`;
-        addNotification({
-          key: 'no-image-in-clipboard',
-          text: message,
-          priority: 'immediate',
-          timeoutMs: 1000
-        });
+        onImagePaste(imageData.base64, imageData.mediaType, undefined, imageData.dimensions);
+        return;
       }
-    });
+      const clipboardText = await getClipboardText();
+      if (clipboardText && clipboardText.length > 0) {
+        onTextPaste(clipboardText);
+        return;
+      }
+      const shortcutDisplay = getShortcutDisplay('chat:imagePaste', 'Chat', 'ctrl+v');
+      const message = env.isSSH() ? "No image found in clipboard. You're SSH'd; try scp?" : `No image found in clipboard. Use ${shortcutDisplay} to paste images.`;
+      addNotification({
+        key: 'no-image-in-clipboard',
+        text: message,
+        priority: 'immediate',
+        timeoutMs: 3000
+      });
+    })();
   }, [addNotification, onImagePaste]);
 
   // Register chat:submit handler directly in the handler registry (not via

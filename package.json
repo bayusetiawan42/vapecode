@@ -22,6 +22,7 @@
     "test:subagents": "bun --feature=TRANSCRIPT_CLASSIFIER --feature=BUILTIN_EXPLORE_PLAN_AGENTS --feature=FORK_SUBAGENT scripts/test-subagents.mts",
     "test:catalog": "bun scripts/test-catalog.mts",
     "test:providers": "bun scripts/test-providers.mts",
+    "test:image-paste": "bun scripts/test-image-paste.mts",
     "catalog:parity": "bun scripts/check-catalog-parity.mts"
   },
   "devDependencies": {

@@ -94,6 +94,34 @@ export type ImageWithDimensions = {
  * Check if clipboard contains an image without retrieving it.
  */
 export async function hasImageInClipboard(): Promise<boolean> {
+  if (process.platform === 'win32') {
+    // Cheap probe: -ne $null prints True/False, doesn't materialize the image.
+    try {
+      const result = await execFileNoThrowWithCwd('powershell', [
+        '-NoProfile',
+        '-Command',
+        "(Get-Clipboard -Format Image) -ne $null",
+      ])
+      return result.code === 0 && result.stdout.trim().toLowerCase() === 'true'
+    } catch (e) {
+      logError(e as Error)
+      return false
+    }
+  }
+  if (process.platform === 'linux') {
+    // Reuse the saveImage target-listing probe from getClipboardCommands.
+    const { commands } = getClipboardCommands()
+    try {
+      const result = await execa(commands.checkImage, {
+        shell: true,
+        reject: false,
+      })
+      return result.exitCode === 0 && result.stdout.trim().length > 0
+    } catch (e) {
+      logError(e as Error)
+      return false
+    }
+  }
   if (process.platform !== 'darwin') {
     return false
   }
@@ -203,8 +231,17 @@ export async function getImageFromClipboard(): Promise<ImageWithDimensions | nul
       return null
     }
 
-    // Read the image and convert to base64
-    let imageBuffer = getFsImplementation().readFileBytesSync(screenshotPath)
+    // Read the image and convert to base64. If the save produced nothing
+    // (e.g. a stale temp file from an earlier run), fail instead of pasting
+    // the wrong image.
+    const fsImpl = getFsImplementation()
+    if (!fsImpl.existsSync(screenshotPath)) {
+      return null
+    }
+    let imageBuffer = fsImpl.readFileBytesSync(screenshotPath)
+    if (imageBuffer.length === 0) {
+      return null
+    }
 
     // BMP is not supported by the API — convert to PNG via Sharp.
     // This handles WSL2 where Windows copies images as BMP by default.
@@ -228,8 +265,14 @@ export async function getImageFromClipboard(): Promise<ImageWithDimensions | nul
     // Detect format from magic bytes
     const mediaType = detectImageFormatFromBase64(base64Image)
 
-    // Cleanup (fire-and-forget, don't await)
-    void execa(commands.deleteFile, { shell: true, reject: false })
+    // Cleanup synchronously so a later paste can't read a stale temp file
+    // when its own save failed. The shell deleteFile command stays as a
+    // fallback for files we failed to remove here.
+    try {
+      fsImpl.unlinkSync(screenshotPath)
+    } catch {
+      void execa(commands.deleteFile, { shell: true, reject: false })
+    }
 
     return {
       base64: base64Image,
@@ -237,6 +280,27 @@ export async function getImageFromClipboard(): Promise<ImageWithDimensions | nul
       dimensions: resized.dimensions,
     }
   } catch {
+    return null
+  }
+}
+
+/**
+ * Read plain text from the clipboard (for the raw-Ctrl+V fallback when the
+ * clipboard holds text, not an image). Returns null when there is no text.
+ */
+export async function getClipboardText(): Promise<string | null> {
+  const { commands } = getClipboardCommands()
+  try {
+    const result = await execa(commands.getPath, {
+      shell: true,
+      reject: false,
+    })
+    if (result.exitCode !== 0 || !result.stdout) {
+      return null
+    }
+    return result.stdout
+  } catch (e) {
+    logError(e as Error)
     return null
   }
 }

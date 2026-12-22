@@ -10,9 +10,15 @@ import type { KeybindingBlock } from './types.js'
  */
 
 // Platform-specific image paste shortcut:
-// - Windows: alt+v (ctrl+v is system paste)
+// - Windows: ctrl+v AND alt+v. Ctrl+V text paste arrives as a bracketed
+//   paste (DEC 2004), not a keypress, so binding ctrl+v here only fires on
+//   terminals without bracketed paste whose raw ^V reaches us — there the
+//   handler falls back to pasting clipboard text when no image is present.
+//   Ctrl+V with an image clipboard is swallowed by the terminal as an empty
+//   bracketed paste and handled by usePasteHandler.
 // - Other platforms: ctrl+v
-const IMAGE_PASTE_KEY = getPlatform() === 'windows' ? 'alt+v' : 'ctrl+v'
+const IMAGE_PASTE_KEYS =
+  getPlatform() === 'windows' ? ['ctrl+v', 'alt+v'] : ['ctrl+v']
 
 // Modifier-only chords (like shift+tab) may fail on Windows Terminal without VT mode
 // See: https://github.com/microsoft/terminal/issues/879#issuecomment-618801651
@@ -84,8 +90,9 @@ export const DEFAULT_BINDINGS: KeybindingBlock[] = [
       'ctrl+x ctrl+e': 'chat:externalEditor',
       'ctrl+g': 'chat:externalEditor',
       'ctrl+s': 'chat:stash',
-      // Image paste shortcut (platform-specific key defined above)
-      [IMAGE_PASTE_KEY]: 'chat:imagePaste',
+      // Image paste shortcut (platform-specific keys defined above; on
+      // Windows both ctrl+v and alt+v — last one wins for display text)
+      ...Object.fromEntries(IMAGE_PASTE_KEYS.map(key => [key, 'chat:imagePaste' as const])),
       ...(feature('MESSAGE_ACTIONS')
         ? { 'shift+up': 'chat:messageActions' as const }
         : {}),
