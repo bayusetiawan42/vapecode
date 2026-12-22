@@ -1046,6 +1046,161 @@ export function sseEvent(event: Json): string {
   return `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`
 }
 
+/**
+ * Collapse an Anthropic Messages SSE stream (as produced by our protocol
+ * translators) into a single non-streaming message JSON. Used when a
+ * free-model request is forced onto the wire as streaming (the free gateway
+ * rejects non-streaming requests) but the caller asked for a plain response.
+ * Throws on error events / truncated streams so callers can surface 502s.
+ */
+export async function collapseAnthropicStream(
+  response: Response,
+  signal?: AbortSignal,
+): Promise<Json> {
+  if (!response.body) throw new Error('Upstream stream ended before completion.')
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ''
+  let dataLines: string[] = []
+  let message: Json | undefined
+  const blocks = new Map<number, any>()
+  let stopReason: string | undefined
+  let usage: Json = {}
+
+  const applyEvent = (raw: string) => {
+    const data = raw.trim()
+    if (!data || data === '[DONE]') return
+    let event: any
+    try {
+      event = JSON.parse(data)
+    } catch {
+      return
+    }
+    if (!event || typeof event !== 'object') return
+    if (event.type === 'error') {
+      throw new Error(event.error?.message ?? 'OpenCode stream failed.')
+    }
+    if (event.type === 'message_start' && event.message) {
+      message = event.message
+      if (event.message.usage) usage = { ...usage, ...event.message.usage }
+      return
+    }
+    if (event.type === 'content_block_start' && typeof event.index === 'number') {
+      const block = { ...(event.content_block ?? {}) }
+      if (block.type === 'tool_use') {
+        block.input = {}
+        block.__partial_json = ''
+      }
+      blocks.set(event.index, block)
+      return
+    }
+    if (event.type === 'content_block_delta' && typeof event.index === 'number') {
+      const block = blocks.get(event.index)
+      if (!block) return
+      const delta = event.delta ?? {}
+      if (delta.type === 'text_delta' && typeof delta.text === 'string') {
+        block.text = (block.text ?? '') + delta.text
+      } else if (delta.type === 'thinking_delta' && typeof delta.thinking === 'string') {
+        block.thinking = (block.thinking ?? '') + delta.thinking
+      } else if (delta.type === 'input_json_delta' && typeof delta.partial_json === 'string') {
+        block.__partial_json = (block.__partial_json ?? '') + delta.partial_json
+      }
+      return
+    }
+    if (event.type === 'message_delta') {
+      if (typeof event.delta?.stop_reason === 'string') stopReason = event.delta.stop_reason
+      if (event.usage) usage = { ...usage, ...event.usage }
+    }
+  }
+  const dispatch = () => {
+    if (dataLines.length === 0) return
+    const data = dataLines.join('\n')
+    dataLines = []
+    applyEvent(data)
+  }
+  const handleLine = (rawLine: string) => {
+    const line = rawLine.replace(/\r$/, '')
+    if (line === '') {
+      dispatch()
+      return
+    }
+    if (line.startsWith(':')) return
+    if (line.startsWith('data:')) dataLines.push(line.slice(5).replace(/^ /, ''))
+  }
+  const onAbort = () => {
+    reader.cancel(signal?.reason).catch(() => undefined)
+  }
+  if (signal) {
+    if (signal.aborted) onAbort()
+    else signal.addEventListener('abort', onAbort, { once: true })
+  }
+  try {
+    while (true) {
+      if (signal?.aborted) break
+      const { done, value } = await reader.read()
+      if (done || signal?.aborted) break
+      buffer += decoder.decode(value, { stream: true })
+      let newline = buffer.indexOf('\n')
+      while (newline !== -1) {
+        handleLine(buffer.slice(0, newline))
+        buffer = buffer.slice(newline + 1)
+        newline = buffer.indexOf('\n')
+      }
+    }
+    if (!signal?.aborted) {
+      buffer += decoder.decode()
+      if (buffer.length > 0) {
+        for (const line of buffer.split('\n')) handleLine(line)
+      }
+      dispatch()
+    }
+  } finally {
+    if (signal) signal.removeEventListener('abort', onAbort)
+    try {
+      reader.releaseLock()
+    } catch {
+      // ignore
+    }
+  }
+  if (signal?.aborted) throw new Error('Request aborted while collapsing upstream stream.')
+  if (!message) throw new Error('Upstream stream ended before completion.')
+
+  const content = [...blocks.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([, block]) => {
+      if (block.type === 'tool_use') {
+        const partial = block.__partial_json ?? ''
+        delete block.__partial_json
+        if (partial) {
+          try {
+            const parsed = JSON.parse(partial)
+            block.input =
+              parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}
+          } catch {
+            block.input = {}
+          }
+        }
+      }
+      return block
+    })
+  if (content.length === 0) content.push({ type: 'text', text: '' })
+
+  return {
+    ...message,
+    type: 'message',
+    role: 'assistant',
+    content,
+    stop_reason: stopReason ?? message.stop_reason ?? 'end_turn',
+    stop_sequence: message.stop_sequence ?? null,
+    usage: makeAnthropicUsage({
+      input: usage.input_tokens,
+      output: usage.output_tokens,
+      cacheRead: usage.cache_read_input_tokens,
+      cacheWrite: usage.cache_creation_input_tokens,
+    }),
+  }
+}
+
 export function requestedEffortFromBody(body: Json): string | undefined {
   const effort = body?.output_config?.effort
   if (typeof effort === 'string' && effort.trim()) return effort.trim().toLowerCase()

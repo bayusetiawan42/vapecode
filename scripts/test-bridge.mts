@@ -2460,7 +2460,9 @@ try {
   }
 
   // 25b2. Forced-tool_choice classifier shape: Responses. `reasoning.summary`
-  // must not weaken or break the forced choice.
+  // must not weaken or break the forced choice. NOTE: the live free gateway
+  // supports only tool_choice "auto" on Responses (named choices 400), so the
+  // wire choice is downgraded to "auto" for free models.
   res = await call({
     ...classifierForcedBody('opencode/crouton-alpha-free'),
     output_config: { effort: 'low' },
@@ -2478,7 +2480,7 @@ try {
       req.body.tools.some((t: any) => t.name === 'classify_result'),
       'responses forced must keep classify_result',
     )
-    assert.deepEqual(req.body.tool_choice, { type: 'function', name: 'classify_result' })
+    assert.equal(req.body.tool_choice, 'auto')
     assert.deepEqual(req.body.reasoning, { effort: 'low', summary: 'auto' })
   }
 
@@ -2526,7 +2528,13 @@ try {
   await res.json()
   {
     const req = requests.at(-1)!
-    assert.equal(req.url, '/inference/openai/v1/models/gemini-free-x-free:generateContent')
+    // Free models are forced onto the stream endpoint (the free gateway
+    // rejects non-streaming requests); the JSON mock reply is accepted via
+    // the handler's non-SSE fallback and collapsed back to a message.
+    assert.equal(
+      req.url,
+      '/inference/openai/v1/models/gemini-free-x-free:streamGenerateContent?alt=sse',
+    )
     assertFreeEnv('gemini no-tools', req.body.systemInstruction?.parts?.[0]?.text)
     assertFreeRead(
       'gemini no-tools',
@@ -2676,6 +2684,67 @@ try {
     assert.equal(budgetReq.reasoning_effort, 'low')
   }
   console.log('PASS deepseek disabled thinking wins over classifier effort')
+
+  // 26. Free-model wire forcing: the live free gateway rejects non-streaming
+  // requests with a FreeUsageLimitError-shaped 429 (verified directly against
+  // the gateway: stream:false alone flips 200 -> 429). Free requests must go
+  // out streaming and be collapsed back to a plain message for non-streaming
+  // callers; VAPECODE_FREE_FORCE_STREAM=0 restores legacy non-stream.
+  const savedForceStream = process.env.VAPECODE_FREE_FORCE_STREAM
+  try {
+    const responsesSse = [
+      { type: 'response.created', response: { id: 'resp_fs', model: 'crouton-alpha-free', usage: { input_tokens: 7, output_tokens: 0 } } },
+      { type: 'response.output_item.added', output_index: 0, item: { type: 'message', id: 'msg_fs', role: 'assistant', content: [] } },
+      { type: 'response.output_text.delta', item_id: 'msg_fs', output_index: 0, content_index: 0, delta: '<block>no</block>' },
+      { type: 'response.output_item.done', output_index: 0, item: { type: 'message', id: 'msg_fs', role: 'assistant', content: [{ type: 'output_text', text: '<block>no</block>' }] } },
+      { type: 'response.completed', response: { id: 'resp_fs', status: 'completed', usage: { input_tokens: 7, output_tokens: 3 } } },
+    ]
+    respondWith = (_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' })
+      for (const event of responsesSse) res.write(`data: ${JSON.stringify(event)}\n\n`)
+      res.end()
+    }
+    delete process.env.VAPECODE_FREE_FORCE_STREAM
+    res = await call({
+      ...classifierXmlBody('opencode/crouton-alpha-free'),
+      stream: false,
+    })
+    assert.equal(res.status, 200)
+    const collapsed = await res.json()
+    assert.equal(collapsed.content[0].text, '<block>no</block>')
+    assert.equal(requests.at(-1)!.body.stream, true, 'free wire request must be streaming')
+
+    // Kill-switch restores legacy non-streaming wire behavior.
+    process.env.VAPECODE_FREE_FORCE_STREAM = '0'
+    respondWith = (_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(
+        JSON.stringify({
+          id: 'resp_fs_json',
+          status: 'completed',
+          output: [
+            { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '<block>no</block>' }] },
+          ],
+          usage: { input_tokens: 7, output_tokens: 3 },
+        }),
+      )
+    }
+    res = await call({
+      ...classifierXmlBody('opencode/crouton-alpha-free'),
+      stream: false,
+    })
+    assert.equal(res.status, 200)
+    await res.json()
+    assert.equal(
+      requests.at(-1)!.body.stream,
+      false,
+      'kill-switch must restore non-streaming wire',
+    )
+  } finally {
+    if (savedForceStream === undefined) delete process.env.VAPECODE_FREE_FORCE_STREAM
+    else process.env.VAPECODE_FREE_FORCE_STREAM = savedForceStream
+  }
+  console.log('PASS free models force streaming wire (non-stream rejected by gateway), kill-switch restores legacy')
 } finally {
   const closed = new Promise<void>(resolve => server.close(() => resolve()))
   server.closeAllConnections?.()

@@ -237,7 +237,20 @@ export function jsonToSSE(
   })
   let index = 0
   for (const block of message.content) {
-    if (block.type === 'text') {
+    if (block.type === 'thinking') {
+      out += sseEvent({
+        type: 'content_block_start',
+        index,
+        content_block: { type: 'thinking', thinking: '' },
+      })
+      if (block.thinking) {
+        out += sseEvent({
+          type: 'content_block_delta',
+          index,
+          delta: { type: 'thinking_delta', thinking: block.thinking },
+        })
+      }
+    } else if (block.type === 'text') {
       out += sseEvent({
         type: 'content_block_start',
         index,

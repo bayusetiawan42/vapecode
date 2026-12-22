@@ -20,6 +20,7 @@ import {
 } from './errors.js'
 import { openHopFetchFor, readRequestBody } from './transport.js'
 import {
+  collapseAnthropicStream,
   estimateTokens,
   flattenSystem,
   mapResponseToolInput,
@@ -41,6 +42,39 @@ import { handleMistralRequest } from '../protocols/mistral-chat.js'
 function freeModelAuthMode(): 'public' | 'oauth' {
   const raw = process.env.VAPECODE_OPENCODE_FREE_AUTH?.trim().toLowerCase()
   return raw === 'oauth' ? 'oauth' : 'public'
+}
+
+// The free gateway rejects NON-streaming requests outright with a
+// FreeUsageLimitError-shaped 429 (verified live: stream:false alone flips a
+// 200 into a 429), while streaming requests to the same free model succeed.
+// The main loop always streams; side queries (auto-mode classifier) never
+// do, so classifier calls always tripped the limit. Force the wire request
+// to stream for free models and collapse the SSE back to a plain message
+// for non-streaming callers. VAPECODE_FREE_FORCE_STREAM=0 disables (A/B).
+function freeForceStreamEnabled(): boolean {
+  const raw = process.env.VAPECODE_FREE_FORCE_STREAM?.trim().toLowerCase()
+  return !(raw === '0' || raw === 'false' || raw === 'off')
+}
+
+async function collapseIfStreamed(
+  response: Response,
+  callerWantedStream: boolean,
+  signal: AbortSignal | undefined,
+): Promise<Response> {
+  if (callerWantedStream || !response.ok) return response
+  const contentType = response.headers.get('content-type') ?? ''
+  if (!contentType.includes('text/event-stream')) return response
+  try {
+    const message = await collapseAnthropicStream(response, signal)
+    return anthropicMessageResponse(message)
+  } catch (error: any) {
+    if (signal?.aborted || error?.name === 'AbortError') throw error
+    return anthropicErrorResponse(
+      502,
+      `Invalid response from OpenCode: ${error?.message ?? String(error)}`,
+      'api_error',
+    )
+  }
 }
 
 const FREE_ENV_PATTERN = /<env>[\s\S]*?Working directory:[^\n]*[\s\S]*?<\/env>/i
@@ -443,6 +477,14 @@ export async function handleMessagesRequest(
     )
   }
 
+  const callerWantedStream = Boolean(body.stream)
+  const forceStreamFree =
+    !callerWantedStream &&
+    resolved.providerID === 'opencode' &&
+    resolved.free &&
+    freeForceStreamEnabled()
+  const wireBody: Json = forceStreamFree ? { ...body, stream: true } : body
+
   if (resolved.api === 'anthropic-messages') {
     const headers = new Headers()
     headers.set('content-type', 'application/json')
@@ -461,9 +503,9 @@ export async function handleMessagesRequest(
     // adaptations every other protocol applies; paid passthrough is verbatim.
     const freeAdapt =
       resolved.providerID === 'opencode' && resolved.free
-        ? adaptFreeAnthropicBody(body)
+        ? adaptFreeAnthropicBody(wireBody)
         : undefined
-    const requestSource = freeAdapt ? freeAdapt.adaptedBody : body
+    const requestSource = freeAdapt ? freeAdapt.adaptedBody : wireBody
     const upstreamBody = {
       ...requestSource,
       ...(resolved.provider?.body ?? {}),
@@ -477,11 +519,19 @@ export async function handleMessagesRequest(
         signal,
       })
       if (!upstream.ok) return translateUpstreamError(upstream)
-      if (!freeAdapt || !hasToolCompat(freeAdapt.toolCompat)) return upstream
+      if (!freeAdapt || !hasToolCompat(freeAdapt.toolCompat)) {
+        return collapseIfStreamed(upstream, callerWantedStream, signal)
+      }
       const toolCompat = freeAdapt.toolCompat
-      if (body.stream) {
+      const upstreamIsStream =
+        (upstream.headers.get('content-type') ?? '').includes('text/event-stream')
+      if (wireBody.stream && upstreamIsStream) {
         if (!upstream.body) return upstream
-        return transformAnthropicStream(upstream, toolCompat, signal)
+        return collapseIfStreamed(
+          transformAnthropicStream(upstream, toolCompat, signal),
+          callerWantedStream,
+          signal,
+        )
       }
       try {
         const json = (await upstream.json()) as Json
@@ -513,19 +563,39 @@ export async function handleMessagesRequest(
   }
 
   if (resolved.api === 'openai-responses') {
-    return handleResponsesRequest(body, resolved, token, signal)
+    return collapseIfStreamed(
+      await handleResponsesRequest(wireBody, resolved, token, signal),
+      callerWantedStream,
+      signal,
+    )
   }
   if (resolved.api === 'gemini-generate-content') {
-    return handleGeminiRequest(body, resolved, token, signal)
+    return collapseIfStreamed(
+      await handleGeminiRequest(wireBody, resolved, token, signal),
+      callerWantedStream,
+      signal,
+    )
   }
   if (resolved.api === 'google-interactions') {
-    return handleInteractionsRequest(body, resolved, token, signal)
+    return collapseIfStreamed(
+      await handleInteractionsRequest(wireBody, resolved, token, signal),
+      callerWantedStream,
+      signal,
+    )
   }
   if (resolved.api === 'mistral-chat') {
-    return handleMistralRequest(body, resolved, token, signal)
+    return collapseIfStreamed(
+      await handleMistralRequest(wireBody, resolved, token, signal),
+      callerWantedStream,
+      signal,
+    )
   }
 
-  return handleOpenAIChatRequest(body, resolved, token, signal)
+  return collapseIfStreamed(
+    await handleOpenAIChatRequest(wireBody, resolved, token, signal),
+    callerWantedStream,
+    signal,
+  )
 }
 
 export function createOpenCodeFetch(): typeof fetch {

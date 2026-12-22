@@ -17,6 +17,7 @@ import {
   thinkingBudgetEffort,
   protocolSSEResponse,
   createCollectorSink,
+  freeModelAdaptations,
 } from './shared.js'
 import {
   anthropicErrorResponse,
@@ -201,9 +202,17 @@ export function buildResponsesRequest(
       strict: false,
     }))
     const choice = body.tool_choice
+    // The free Responses gateway supports only tool_choice "auto"; named
+    // function choices and "none"/"required" are rejected with a 400
+    // (verified live). Downgrade for free models — the classifier's system
+    // prompt already instructs tool use, and missing tool_use blocks fail
+    // closed in the caller.
+    const freeResponses = freeModelAdaptations(resolved)
     if (choice && typeof choice === 'object') {
       const type = (choice as any).type
-      if (type === 'auto') request.tool_choice = 'auto'
+      if (freeResponses) {
+        request.tool_choice = 'auto'
+      } else if (type === 'auto') request.tool_choice = 'auto'
       else if (type === 'any') request.tool_choice = 'required'
       else if (type === 'none') request.tool_choice = 'none'
       else if (type === 'tool') {
@@ -211,7 +220,7 @@ export function buildResponsesRequest(
         if (name) request.tool_choice = { type: 'function', name }
       }
     } else if (typeof choice === 'string') {
-      request.tool_choice = choice
+      request.tool_choice = freeResponses ? 'auto' : choice
     }
     if ((body.tool_choice as any)?.disable_parallel_tool_use === true) {
       request.parallel_tool_calls = false
@@ -501,7 +510,20 @@ function responsesJsonToSSE(
   })
   let index = 0
   for (const block of message.content) {
-    if (block.type === 'text') {
+    if (block.type === 'thinking') {
+      out += sseEvent({
+        type: 'content_block_start',
+        index,
+        content_block: { type: 'thinking', thinking: '' },
+      })
+      if (block.thinking) {
+        out += sseEvent({
+          type: 'content_block_delta',
+          index,
+          delta: { type: 'thinking_delta', thinking: block.thinking },
+        })
+      }
+    } else if (block.type === 'text') {
       out += sseEvent({
         type: 'content_block_start',
         index,
