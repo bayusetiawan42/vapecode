@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createOpenCodeFetch } from '../src/services/provider/bridge.ts'
+import { applyOpenAIChatReasoning } from '../src/services/provider/protocols/openai-chat.ts'
 
 // Test fixtures: isolate config/data dirs and use the local catalog fixture.
 const testConfigDir = mkdtempSync(join(tmpdir(), 'vapecode-bridge-config-'))
@@ -2334,6 +2335,347 @@ try {
   assert.equal(multiText, 'joined')
   assert.equal(multiEvents.at(-1)?.type, 'message_stop')
   console.log('PASS SSE parser joins multi-line data')
+
+  // 25. Classifier-shaped requests on free OpenCode models must still get the
+  // free-model wire-shape adaptations on every translated protocol: the
+  // classifier XML path sends NO tools and a system prompt with no <env>
+  // block, and the legacy tool_use path forces `classify_result`. The free
+  // gateway fingerprints both shapes (429 FreeUsageLimitError) unless the
+  // system carries an <env> Working directory block and a lowercase `read`
+  // tool with a `path` property is present. Paid/non-free bodies stay
+  // byte-identical (section 3).
+  const classifierXmlBody = (model: string) => ({
+    model,
+    stream: false,
+    temperature: 0,
+    max_tokens: 64,
+    stop_sequences: ['</block>'],
+    system: 'classifier prompt (no env)',
+    messages: [{ role: 'user', content: 'classify this action' }],
+  })
+  const classifierForcedBody = (model: string) => ({
+    ...classifierXmlBody(model),
+    tools: [
+      {
+        name: 'classify_result',
+        description: 'Report the classification',
+        input_schema: {
+          type: 'object',
+          properties: {
+            shouldBlock: { type: 'boolean' },
+            reason: { type: 'string' },
+          },
+          required: ['shouldBlock'],
+        },
+      },
+    ],
+    tool_choice: { type: 'tool', name: 'classify_result' },
+  })
+  const assertFreeEnv = (label: string, text: unknown) =>
+    assert.match(String(text ?? ''), /<env>[\s\S]*Working directory:/, `${label} system must carry <env>`)
+  const readParamsPaths = [
+    (tool: any) => tool?.function?.parameters?.properties,
+    (tool: any) => tool?.parameters?.properties,
+    (tool: any) => tool?.parametersJsonSchema?.properties,
+  ]
+  const assertFreeRead = (label: string, tools: any[] | undefined, nameOf: (tool: any) => string) => {
+    assert(Array.isArray(tools) && tools.length > 0, `${label} must carry wire tools`)
+    const read = (tools as any[]).find((tool) => nameOf(tool) === 'read')
+    assert(read, `${label} must carry a lowercase read tool`)
+    assert(
+      readParamsPaths.some((pick) => pick(read)?.path),
+      `${label} read tool must expose a path property`,
+    )
+  }
+
+  // 25a. No-tools classifier XML shape: chat completions (deepseek free).
+  respondWith = (_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(
+      JSON.stringify({
+        id: 'chatcmpl-classifier',
+        object: 'chat.completion',
+        model: 'deepseek-v4.1-flash-free',
+        choices: [{ index: 0, message: { role: 'assistant', content: '<block>no</block>' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+      }),
+    )
+  }
+  res = await call(classifierXmlBody('opencode/deepseek-v4.1-flash-free'))
+  assert.equal(res.status, 200)
+  await res.json()
+  {
+    const req = requests.at(-1)!
+    assert.equal(req.url, '/inference/openai/v1/chat/completions')
+    assertFreeEnv('chat no-tools', req.body.messages.find((m: any) => m.role === 'system')?.content)
+    assertFreeRead('chat no-tools', req.body.tools, (t) => t.function.name)
+    assert.equal(req.body.tool_choice, undefined)
+    assert.deepEqual(req.body.stop, ['</block>'])
+  }
+
+  // 25a2. Forced-tool_choice classifier shape: chat completions.
+  res = await call(classifierForcedBody('opencode/deepseek-v4.1-flash-free'))
+  assert.equal(res.status, 200)
+  await res.json()
+  {
+    const req = requests.at(-1)!
+    assertFreeEnv('chat forced', req.body.messages.find((m: any) => m.role === 'system')?.content)
+    assertFreeRead('chat forced', req.body.tools, (t) => t.function.name)
+    assert(
+      req.body.tools.some((t: any) => t.function.name === 'classify_result'),
+      'chat forced must keep classify_result',
+    )
+    assert.deepEqual(req.body.tool_choice, {
+      type: 'function',
+      function: { name: 'classify_result' },
+    })
+  }
+
+  // 25b. No-tools classifier XML shape: OpenAI Responses (crouton free).
+  respondWith = (_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(
+      JSON.stringify({
+        id: 'resp-classifier',
+        status: 'completed',
+        output: [
+          { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '<block>no</block>' }] },
+        ],
+        usage: { input_tokens: 1, output_tokens: 1 },
+      }),
+    )
+  }
+  res = await call(classifierXmlBody('opencode/crouton-alpha-free'))
+  assert.equal(res.status, 200)
+  await res.json()
+  {
+    const req = requests.at(-1)!
+    assert.equal(req.url, '/inference/openai/v1/responses')
+    assertFreeEnv(
+      'responses no-tools',
+      req.body.input.find((i: any) => i.role === 'developer')?.content,
+    )
+    assertFreeRead('responses no-tools', req.body.tools, (t) => t.name)
+    assert.equal(req.body.tool_choice, undefined)
+  }
+
+  // 25b2. Forced-tool_choice classifier shape: Responses. `reasoning.summary`
+  // must not weaken or break the forced choice.
+  res = await call({
+    ...classifierForcedBody('opencode/crouton-alpha-free'),
+    output_config: { effort: 'low' },
+  })
+  assert.equal(res.status, 200)
+  await res.json()
+  {
+    const req = requests.at(-1)!
+    assertFreeEnv(
+      'responses forced',
+      req.body.input.find((i: any) => i.role === 'developer')?.content,
+    )
+    assertFreeRead('responses forced', req.body.tools, (t) => t.name)
+    assert(
+      req.body.tools.some((t: any) => t.name === 'classify_result'),
+      'responses forced must keep classify_result',
+    )
+    assert.deepEqual(req.body.tool_choice, { type: 'function', name: 'classify_result' })
+    assert.deepEqual(req.body.reasoning, { effort: 'low', summary: 'auto' })
+  }
+
+  // Free gemini/interactions/mistral models are configured as zero-cost
+  // opencode models (the fixture catalog has no opencode free model on those
+  // APIs); `providerID === 'opencode' && free` gates the adaptations.
+  writeFileSync(
+    join(testConfigDir, 'opencode.json'),
+    JSON.stringify({
+      providers: {
+        opencode: {
+          models: {
+            'gemini-free-x-free': {
+              cost: { input: 0, output: 0 },
+              api: 'generate-content',
+            },
+            'gemini-int-free': {
+              cost: { input: 0, output: 0 },
+              api: 'interactions',
+            },
+            'mistral-free-x-free': {
+              cost: { input: 0, output: 0 },
+              api: 'mistral-chat',
+            },
+          },
+        },
+      },
+    }),
+  )
+
+  // 25c. No-tools classifier XML shape: Gemini generate-content.
+  respondWith = (_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(
+      JSON.stringify({
+        candidates: [
+          { content: { role: 'model', parts: [{ text: '<block>no</block>' }] }, finishReason: 'STOP' },
+        ],
+        usageMetadata: { promptTokenCount: 1, candidatesTokenCount: 1 },
+      }),
+    )
+  }
+  res = await call(classifierXmlBody('opencode/gemini-free-x-free'))
+  assert.equal(res.status, 200)
+  await res.json()
+  {
+    const req = requests.at(-1)!
+    assert.equal(req.url, '/inference/openai/v1/models/gemini-free-x-free:generateContent')
+    assertFreeEnv('gemini no-tools', req.body.systemInstruction?.parts?.[0]?.text)
+    assertFreeRead(
+      'gemini no-tools',
+      req.body.tools?.[0]?.functionDeclarations,
+      (t) => t.name,
+    )
+    assert.equal(req.body.toolConfig, undefined)
+  }
+
+  // 25c2. Forced-tool_choice classifier shape: Gemini (ANY + allowed names).
+  res = await call(classifierForcedBody('opencode/gemini-free-x-free'))
+  assert.equal(res.status, 200)
+  await res.json()
+  {
+    const req = requests.at(-1)!
+    assertFreeEnv('gemini forced', req.body.systemInstruction?.parts?.[0]?.text)
+    const decls = req.body.tools?.[0]?.functionDeclarations
+    assertFreeRead('gemini forced', decls, (t) => t.name)
+    assert(
+      decls.some((t: any) => t.name === 'classify_result'),
+      'gemini forced must keep classify_result',
+    )
+    assert.deepEqual(req.body.toolConfig, {
+      functionCallingConfig: { mode: 'ANY', allowedFunctionNames: ['classify_result'] },
+    })
+  }
+
+  // 25d. No-tools classifier XML shape: Google Interactions (the handler
+  // always streams upstream; the bridge collects a non-stream reply).
+  respondWith = (_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    res.write(
+      `data: ${JSON.stringify({
+        event_type: 'step.start',
+        index: 0,
+        step: { type: 'model_output', content: [{ type: 'text', text: '<block>no</block>' }] },
+      })}\n\n`,
+    )
+    res.write(
+      `data: ${JSON.stringify({
+        event_type: 'interaction.completed',
+        interaction: { status: 'completed', usage: { total_input_tokens: 1, total_output_tokens: 1 } },
+      })}\n\n`,
+    )
+    res.end()
+  }
+  res = await call(classifierXmlBody('opencode/gemini-int-free'))
+  assert.equal(res.status, 200)
+  await res.json()
+  {
+    const req = requests.at(-1)!
+    assert.equal(req.url, '/inference/openai/v1/interactions')
+    assertFreeEnv('interactions no-tools', req.body.system_instruction)
+    assertFreeRead('interactions no-tools', req.body.tools, (t) => t.name)
+    assert.equal(req.body.generation_config?.tool_choice, undefined)
+  }
+
+  // 25d2. Forced-tool_choice classifier shape: Interactions (allowed_tools).
+  res = await call(classifierForcedBody('opencode/gemini-int-free'))
+  assert.equal(res.status, 200)
+  await res.json()
+  {
+    const req = requests.at(-1)!
+    assertFreeEnv('interactions forced', req.body.system_instruction)
+    assertFreeRead('interactions forced', req.body.tools, (t) => t.name)
+    assert(
+      req.body.tools.some((t: any) => t.name === 'classify_result'),
+      'interactions forced must keep classify_result',
+    )
+    assert.deepEqual(req.body.generation_config?.tool_choice, {
+      allowed_tools: { mode: 'any', tools: ['classify_result'] },
+    })
+  }
+
+  // 25e. No-tools classifier XML shape: Mistral chat.
+  respondWith = (_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(
+      JSON.stringify({
+        id: 'mist-classifier',
+        choices: [{ index: 0, message: { role: 'assistant', content: '<block>no</block>' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 1, completion_tokens: 1 },
+      }),
+    )
+  }
+  res = await call(classifierXmlBody('opencode/mistral-free-x-free'))
+  assert.equal(res.status, 200)
+  await res.json()
+  {
+    const req = requests.at(-1)!
+    assert.equal(req.url, '/inference/openai/v1/chat/completions')
+    assertFreeEnv('mistral no-tools', req.body.messages.find((m: any) => m.role === 'system')?.content)
+    assertFreeRead('mistral no-tools', req.body.tools, (t) => t.function.name)
+    assert.equal(req.body.tool_choice, undefined)
+    assert.deepEqual(req.body.stop, ['</block>'])
+  }
+
+  // 25e2. Forced-tool_choice classifier shape: Mistral chat.
+  res = await call(classifierForcedBody('opencode/mistral-free-x-free'))
+  assert.equal(res.status, 200)
+  await res.json()
+  {
+    const req = requests.at(-1)!
+    assertFreeEnv('mistral forced', req.body.messages.find((m: any) => m.role === 'system')?.content)
+    assertFreeRead('mistral forced', req.body.tools, (t) => t.function.name)
+    assert(
+      req.body.tools.some((t: any) => t.function.name === 'classify_result'),
+      'mistral forced must keep classify_result',
+    )
+    assert.deepEqual(req.body.tool_choice, {
+      type: 'function',
+      function: { name: 'classify_result' },
+    })
+  }
+  console.log('PASS classifier-shaped free requests (no-tools + forced) on all translated protocols')
+
+  // 25f. DeepSeek reasoning: classifier calls send thinking disabled AND
+  // output_config.effort='low'. Disabled thinking must win — the bridge must
+  // not re-enable thinking — while the effort field is still forwarded.
+  // (No deepseek free fixture model exists, so exercise the exported helper
+  // directly in bridge style.)
+  {
+    const deepseekResolved: any = { providerID: 'deepseek' }
+    const disabledReq: any = {}
+    applyOpenAIChatReasoning(
+      disabledReq,
+      { thinking: { type: 'disabled' }, output_config: { effort: 'low' } },
+      deepseekResolved,
+    )
+    assert.deepEqual(disabledReq.thinking, { type: 'disabled' })
+    assert.equal(disabledReq.reasoning_effort, 'low')
+
+    // Effort alone still enables thinking (existing behavior).
+    const effortReq: any = {}
+    applyOpenAIChatReasoning(effortReq, { output_config: { effort: 'low' } }, deepseekResolved)
+    assert.deepEqual(effortReq.thinking, { type: 'enabled' })
+    assert.equal(effortReq.reasoning_effort, 'low')
+
+    // Budget-enabled thinking still maps to effort + enabled.
+    const budgetReq: any = {}
+    applyOpenAIChatReasoning(
+      budgetReq,
+      { thinking: { type: 'enabled', budget_tokens: 1024 } },
+      deepseekResolved,
+    )
+    assert.deepEqual(budgetReq.thinking, { type: 'enabled' })
+    assert.equal(budgetReq.reasoning_effort, 'low')
+  }
+  console.log('PASS deepseek disabled thinking wins over classifier effort')
 } finally {
   const closed = new Promise<void>(resolve => server.close(() => resolve()))
   server.closeAllConnections?.()

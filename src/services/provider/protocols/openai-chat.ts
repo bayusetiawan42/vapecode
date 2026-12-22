@@ -46,7 +46,10 @@ export function applyOpenAIChatReasoning(
       request.thinking = { type: 'disabled' }
     } else {
       request.reasoning_effort = effort
-      request.thinking = { type: 'enabled' }
+      // Explicitly disabled thinking (classifier calls) wins over effort:
+      // forwarding `reasoning_effort` must not re-enable thinking.
+      request.thinking =
+        body.thinking?.type === 'disabled' ? { type: 'disabled' } : { type: 'enabled' }
     }
     return
   }
