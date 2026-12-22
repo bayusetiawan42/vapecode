@@ -6,7 +6,8 @@ import { chmod, mkdir, stat } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+// This script lives in scripts/build/, so two levels up is the repo root.
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const platform = process.platform;
 const arch = process.arch;
 const exeName = platform === "win32" ? "vapecode.exe" : "vapecode";
