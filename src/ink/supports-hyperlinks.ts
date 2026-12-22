@@ -26,13 +26,32 @@ type SupportsHyperlinksOptions = {
 export function supportsHyperlinks(
   options?: SupportsHyperlinksOptions,
 ): boolean {
+  const env = options?.env ?? process.env
+
+  // Explicit user override wins over detection in both directions:
+  // FORCE_HYPERLINK=1 (or any non-disable value) forces OSC 8 on — e.g.
+  // badge links stay clickable on terminals detection can't identify;
+  // =false|=no|=off|=0 forces it off even where detection says supported
+  // (the supports-hyperlinks lib treats non-numeric values as "on").
+  const force = env['FORCE_HYPERLINK']
+  if (force !== undefined && force !== '') {
+    const normalized = force.toLowerCase()
+    if (
+      normalized === 'false' ||
+      normalized === 'no' ||
+      normalized === 'off' ||
+      normalized === '0'
+    ) {
+      return false
+    }
+    return true
+  }
+
   const stdoutSupported =
     options?.stdoutSupported ?? supportsHyperlinksLib.stdout
   if (stdoutSupported) {
     return true
   }
-
-  const env = options?.env ?? process.env
 
   // Check for additional terminals not detected by supports-hyperlinks
   const termProgram = env['TERM_PROGRAM']

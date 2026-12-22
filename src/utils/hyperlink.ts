@@ -1,6 +1,8 @@
 import chalk from 'chalk'
 import stripAnsi from 'strip-ansi'
+import { color } from '../components/design-system/color.js'
 import { supportsHyperlinks } from '../ink/supports-hyperlinks.js'
+import { getTheme, type ThemeName } from './theme.js'
 
 // OSC 8 hyperlink escape sequences
 // Format: \e]8;;URL\e\\TEXT\e]8;;\e\\
@@ -10,6 +12,8 @@ export const OSC8_END = '\x07'
 
 type HyperlinkOptions = {
   supportsHyperlinks?: boolean
+  /** Theme to resolve the link color from (`link` key); defaults to basic blue. */
+  theme?: ThemeName
 }
 
 /**
@@ -58,9 +62,16 @@ export function createHyperlink(
     return url
   }
 
-  // Apply basic ANSI blue color - wrap-ansi preserves this across line breaks
-  // RGB colors (like theme colors) are NOT preserved by wrap-ansi with OSC 8
+  // Color: theme-adapted when the theme's `link` color is a basic ANSI
+  // color (wrap-ansi preserves basic SGR across line breaks; RGB/hex is
+  // NOT preserved with OSC 8, so anything else falls back to basic blue).
+  // This keeps links readable on both light and dark themes instead of a
+  // fixed navy.
   const displayText = content ?? url
-  const coloredText = chalk.blue(displayText)
+  const themeLinkColor = options?.theme ? getTheme(options.theme).link : undefined
+  const coloredText =
+    options?.theme && themeLinkColor?.startsWith('ansi:')
+      ? color('link', options.theme)(displayText)
+      : chalk.blue(displayText)
   return `${OSC8_START}${url}${OSC8_END}${coloredText}${OSC8_START}${OSC8_END}`
 }

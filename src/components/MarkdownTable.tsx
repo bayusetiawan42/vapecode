@@ -25,6 +25,19 @@ const MIN_COLUMN_WIDTH = 3;
 const MAX_ROW_LINES = 4;
 
 /**
+ * Whether to use the vertical (key-value) table format. True when wrapping
+ * would make rows taller than MAX_ROW_LINES — except while streaming,
+ * where rows are still arriving and switching formats mid-stream makes
+ * the layout jump; the settled render re-decides.
+ */
+export function shouldUseVerticalFormat(
+  maxRowLines: number,
+  streaming?: boolean,
+): boolean {
+  return !streaming && maxRowLines > MAX_ROW_LINES;
+}
+
+/**
  * Maximum number of data rows rendered. Beyond this the first rows are
  * shown and a "… N more rows" notice is appended, so a very long table
  * cannot blow up scrollback or layout time.
@@ -39,6 +52,12 @@ type Props = {
   highlight: CliHighlight | null;
   /** Override terminal width (useful for testing) */
   forceWidth?: number;
+  /**
+   * True while the message is still streaming in. Suppresses the
+   * vertical-format fallback so a table being typed doesn't flip layouts
+   * as rows complete; the settled render chooses the final format.
+   */
+  streaming?: boolean;
 };
 
 /**
@@ -79,7 +98,8 @@ function wrapText(text: string, width: number, options?: {
 export function MarkdownTable({
   token,
   highlight,
-  forceWidth
+  forceWidth,
+  streaming
 }: Props): React.ReactNode {
   const [theme] = useTheme();
   const {
@@ -192,9 +212,12 @@ export function MarkdownTable({
     return maxLines;
   }
 
-  // Use vertical format if wrapping would make rows too tall
+  // Use vertical format if wrapping would make rows too tall. While
+  // streaming, rows are still arriving — flipping to vertical mid-stream
+  // (and back when a later row changes the calc) makes the layout jump,
+  // so hold the grid until the message settles.
   const maxRowLines = calculateMaxRowLines();
-  const useVerticalFormat = maxRowLines > MAX_ROW_LINES;
+  const useVerticalFormat = shouldUseVerticalFormat(maxRowLines, streaming);
 
   // Render a single row with potential multi-line cells
   // Returns an array of strings, one per line of the row

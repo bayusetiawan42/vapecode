@@ -2,11 +2,16 @@ import { c as _c } from "react/compiler-runtime";
 import figures from 'figures';
 import * as React from 'react';
 import { useContext } from 'react';
+import stripAnsi from 'strip-ansi';
 import { useQueuedMessage } from '../../context/QueuedMessageContext.js';
-import { Box, Text } from '../../ink.js';
+import { useSettings } from '../../hooks/useSettings.js';
+import { Box, Text, useTheme } from '../../ink.js';
+import { applyMarkdown } from '../../utils/markdown.js';
+import { isScreenReaderEnabled } from '../../utils/screenReader.js';
 import { formatBriefTimestamp } from '../../utils/formatBriefTimestamp.js';
 import { findThinkingTriggerPositions, getRainbowColor, isUltrathinkEnabled } from '../../utils/thinking.js';
 import { MessageActionsSelectedContext } from '../messageActions.js';
+import { hasMarkdownSyntax, Markdown } from '../Markdown.js';
 type Props = {
   text: string;
   useBriefLayout?: boolean;
@@ -21,6 +26,8 @@ export function HighlightedThinkingText(t0) {
   } = t0;
   const isQueued = useQueuedMessage()?.isQueued ?? false;
   const isSelected = useContext(MessageActionsSelectedContext);
+  const settings = useSettings();
+  const [theme] = useTheme();
   const pointerColor = isSelected ? "suggestion" : "subtle";
   if (useBriefLayout) {
     let t1;
@@ -78,6 +85,19 @@ export function HighlightedThinkingText(t0) {
       t8 = $[14];
     }
     return t8;
+  }
+  // Screen-reader mode: plain text with a short "You:" label instead of
+  // the decorative pointer glyph; markdown is flattened to readable text.
+  if (isScreenReaderEnabled(settings)) {
+    const plain = stripAnsi(applyMarkdown(text, theme));
+    return <Text><Text>You: </Text>{plain}</Text>;
+  }
+  // User prompts render as markdown, same as replies (upstream 2.1.234):
+  // code blocks, lists, and inline code in a prompt get the same rich
+  // rendering as in assistant text. The pointer prefix is kept; the
+  // rainbow ultrathink highlighting only applies to plain-text prompts.
+  if (hasMarkdownSyntax(text)) {
+    return <Box flexDirection="row"><Text color={pointerColor}>{figures.pointer} </Text><Box flexDirection="column" flexGrow={1}><Markdown dimColor={isQueued}>{text}</Markdown></Box></Box>;
   }
   let parts;
   let t1;

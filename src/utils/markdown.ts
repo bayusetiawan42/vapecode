@@ -46,6 +46,55 @@ export function applyMarkdown(
     .trim()
 }
 
+/**
+ * Plain-text rendering for screen-reader mode: token → readable text with
+ * no ANSI, no box-drawing, no decorative markers. Tables read as one
+ * `Header: value. Header: value.` sentence per row.
+ */
+export function formatScreenReaderToken(
+  token: Token,
+  theme: ThemeName,
+  highlight: CliHighlight | null = null,
+): string {
+  if (token.type === 'table') {
+    return formatScreenReaderTable(token as Tokens.Table, theme, highlight)
+  }
+  return stripAnsi(formatToken(token, theme, 0, null, null, highlight)).trim()
+}
+
+export function formatScreenReaderTable(
+  tableToken: Tokens.Table,
+  theme: ThemeName,
+  highlight: CliHighlight | null = null,
+): string {
+  const headerTexts = tableToken.header.map(header =>
+    stripAnsi(
+      (header.tokens ?? [])
+        .map(_ => formatToken(_, theme, 0, null, null, highlight))
+        .join(''),
+    ).trim(),
+  )
+  const cellText = (cell: Tokens.TableCell | undefined): string =>
+    stripAnsi(
+      (cell?.tokens ?? [])
+        .map(_ => formatToken(_, theme, 0, null, null, highlight))
+        .join(''),
+    )
+      .replace(/\s+/g, ' ')
+      .trim()
+  return tableToken.rows
+    .map(row =>
+      row
+        .map((cell, index) => {
+          const label = headerTexts[index] ?? `Column ${index + 1}`
+          const value = cellText(cell)
+          return value ? `${label}: ${value}.` : `${label}: empty.`
+        })
+        .join(' '),
+    )
+    .join('\n')
+}
+
 export function formatToken(
   token: Token,
   theme: ThemeName,
@@ -177,10 +226,10 @@ export function formatToken(
       // show it as a clickable hyperlink. In terminals that support OSC 8,
       // users see the text and can hover/click to see the URL.
       if (plainLinkText && plainLinkText !== token.href) {
-        return createHyperlink(token.href, linkText)
+        return createHyperlink(token.href, linkText, { theme })
       }
       // When the display text matches the URL (or is empty), just show the URL
-      return createHyperlink(token.href)
+      return createHyperlink(token.href, undefined, { theme })
     }
     case 'list': {
       return token.items

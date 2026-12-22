@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { marked } from 'marked'
 import stripAnsi from 'strip-ansi'
 
 // Force chalk color level before loading src modules (which import chalk at
@@ -13,6 +14,16 @@ const { applyMarkdown } = await import('../src/utils/markdown.ts')
 const { createHyperlink, isSafeHyperlinkTarget } = await import('../src/utils/hyperlink.ts')
 // @ts-expect-error -- runtime module under src/, no .d.ts surface needed here
 const { getCliHighlightPromise } = await import('../src/utils/cliHighlight.ts')
+// @ts-expect-error -- runtime module under src/, no .d.ts surface needed here
+const { shouldUseVerticalFormat } = await import('../src/components/MarkdownTable.tsx')
+// @ts-expect-error -- runtime module under src/, no .d.ts surface needed here
+const { supportsHyperlinks } = await import('../src/ink/supports-hyperlinks.ts')
+// @ts-expect-error -- runtime module under src/, no .d.ts surface needed here
+const { isScreenReaderEnabled } = await import('../src/utils/screenReader.ts')
+// @ts-expect-error -- runtime module under src/, no .d.ts surface needed here
+const { formatScreenReaderTable } = await import('../src/utils/markdown.ts')
+// @ts-expect-error -- runtime module under src/, no .d.ts surface needed here
+const { SettingsSchema } = await import('../src/utils/settings/types.ts')
 
 let passed = 0
 function check(label: string, fn: () => void): void {
@@ -172,6 +183,96 @@ check('table at exactly 200 rows is not capped', () => {
   const out = plain(`| A | B |\n|---|---|\n${rows}\n`)
   assert.ok(!out.includes('more rows'))
   assert.ok(out.includes('r199'))
+})
+
+// --- Item 10: user prompts route through markdown -----------------------
+// Component wiring (HighlightedThinkingText → Markdown when
+// hasMarkdownSyntax) is verified by module load + e2e boot; the routing
+// predicate itself is covered by the item-1 gate checks above.
+check('user prompt markdown triggers are detected by the gate', () => {
+  assert.equal(hasMarkdownSyntax('run this:\n\n```sh\nls\n```'), true)
+  assert.equal(hasMarkdownSyntax('explain `foo()` please'), true)
+  assert.equal(hasMarkdownSyntax('- first\n- second'), true)
+  assert.equal(hasMarkdownSyntax('just a plain question?'), false)
+})
+
+// --- Item 11: theme-adapted link color ----------------------------------
+check('link color adapts to theme (bright blue dark, blue light)', () => {
+  const dark = createHyperlink('https://example.com', 'x', {
+    supportsHyperlinks: true,
+    theme: 'dark',
+  })
+  assert.ok(dark.includes('\x1b[94m'), `dark theme should use bright blue, got ${JSON.stringify(dark)}`)
+  const light = createHyperlink('https://example.com', 'x', {
+    supportsHyperlinks: true,
+    theme: 'light',
+  })
+  assert.ok(light.includes('\x1b[34m'), `light theme should use blue, got ${JSON.stringify(light)}`)
+  const noTheme = createHyperlink('https://example.com', 'x', { supportsHyperlinks: true })
+  assert.ok(noTheme.includes('\x1b[34m'), 'default stays basic blue')
+})
+
+// --- Item 12: FORCE_HYPERLINK -------------------------------------------
+check('FORCE_HYPERLINK forces on/off over detection', () => {
+  assert.equal(supportsHyperlinks({ env: { FORCE_HYPERLINK: 'false' } }), false)
+  assert.equal(supportsHyperlinks({ env: { FORCE_HYPERLINK: 'no' } }), false)
+  assert.equal(supportsHyperlinks({ env: { FORCE_HYPERLINK: 'off' } }), false)
+  assert.equal(supportsHyperlinks({ env: { FORCE_HYPERLINK: '0' } }), false)
+  assert.equal(supportsHyperlinks({ env: { FORCE_HYPERLINK: '1' } }), true)
+  assert.equal(supportsHyperlinks({ env: { FORCE_HYPERLINK: 'true' } }), true)
+  assert.equal(supportsHyperlinks({ env: { FORCE_HYPERLINK: 'yes' } }), true)
+})
+
+// --- Item 13: streaming table format stability ---------------------------
+check('vertical table format holds grid while streaming', () => {
+  assert.equal(shouldUseVerticalFormat(5, true), false)
+  assert.equal(shouldUseVerticalFormat(5, false), true)
+  assert.equal(shouldUseVerticalFormat(5, undefined), true)
+  assert.equal(shouldUseVerticalFormat(4, false), false)
+  assert.equal(shouldUseVerticalFormat(1, true), false)
+})
+
+// --- Item 14: maxProseWidth setting --------------------------------------
+check('settings schema accepts maxProseWidth and axScreenReader', () => {
+  const parsed = SettingsSchema().parse({ maxProseWidth: 100, axScreenReader: true })
+  assert.equal(parsed.maxProseWidth, 100)
+  assert.equal(parsed.axScreenReader, true)
+  const bad = SettingsSchema().safeParse({ maxProseWidth: -5 })
+  assert.equal(bad.success, false)
+  const badType = SettingsSchema().safeParse({ maxProseWidth: 'wide' })
+  assert.equal(badType.success, false)
+})
+
+// --- Item 15: screen-reader mode -----------------------------------------
+check('screen-reader activation: setting, env, argv', () => {
+  assert.equal(isScreenReaderEnabled({ axScreenReader: true }), true)
+  assert.equal(isScreenReaderEnabled({ axScreenReader: false }), false)
+  assert.equal(isScreenReaderEnabled(undefined), false)
+  const prevEnv = process.env.CLAUDE_AX_SCREEN_READER
+  const prevArgv = [...process.argv]
+  try {
+    process.env.CLAUDE_AX_SCREEN_READER = '1'
+    assert.equal(isScreenReaderEnabled(undefined), true)
+    delete process.env.CLAUDE_AX_SCREEN_READER
+    process.argv.push('--ax-screen-reader')
+    assert.equal(isScreenReaderEnabled(undefined), true)
+  } finally {
+    if (prevEnv === undefined) delete process.env.CLAUDE_AX_SCREEN_READER
+    else process.env.CLAUDE_AX_SCREEN_READER = prevEnv
+    process.argv.splice(0, process.argv.length, ...prevArgv)
+  }
+})
+
+check('screen-reader table reads as "Header: value." lines, no borders', () => {
+  const tok = marked
+    .lexer('| Name | Age |\n|---|---|\n| Ada | 36 |\n| Bob | 41 |\n')
+    .find(t => t.type === 'table')!
+  const out = formatScreenReaderTable(tok as never, 'dark')
+  assert.ok(out.includes('Name: Ada. Age: 36.'), out)
+  assert.ok(out.includes('Name: Bob. Age: 41.'), out)
+  assert.ok(!out.includes('│'), out)
+  assert.ok(!out.includes('─'), out)
+  assert.ok(!/\x1b\[/.test(out), 'no ANSI in screen-reader output')
 })
 
 // --- Item 9: highlight freeze guard -------------------------------------

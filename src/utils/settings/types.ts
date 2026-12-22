@@ -687,6 +687,23 @@ export const SettingsSchema = lazySchema(() =>
         .boolean()
         .optional()
         .describe('Whether to disable syntax highlighting in diffs'),
+      axScreenReader: z
+        .boolean()
+        .optional()
+        .describe(
+          'When true, render transcript content as plain text for screen readers ' +
+            '(no decorative glyphs; tables read as "Header: value." lines). ' +
+            'Also enabled by CLAUDE_AX_SCREEN_READER=1 or the --ax-screen-reader flag.',
+        ),
+      maxProseWidth: z
+        .number()
+        .int()
+        .positive()
+        .optional()
+        .describe(
+          'Cap the width (columns) of markdown prose in wide terminals. ' +
+            'Tables and code blocks keep full width. Unset = no cap.',
+        ),
       terminalTitleFromRename: z
         .boolean()
         .optional()

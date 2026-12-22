@@ -8,7 +8,9 @@ import { Box, NoSelect, Text } from '../../ink.js';
 import { API_ERROR_MESSAGE_PREFIX, API_TIMEOUT_ERROR_MESSAGE, CREDIT_BALANCE_TOO_LOW_ERROR_MESSAGE, CUSTOM_OFF_SWITCH_MESSAGE, INVALID_API_KEY_ERROR_MESSAGE, INVALID_API_KEY_ERROR_MESSAGE_EXTERNAL, ORG_DISABLED_ERROR_MESSAGE_ENV_KEY, ORG_DISABLED_ERROR_MESSAGE_ENV_KEY_WITH_OAUTH, PROMPT_TOO_LONG_ERROR_MESSAGE, startsWithApiErrorPrefix, TOKEN_REVOKED_ERROR_MESSAGE } from '../../services/api/errors.js';
 import { isEmptyMessageText, NO_RESPONSE_REQUESTED } from '../../utils/messages.js';
 import { getUpgradeMessage } from '../../utils/model/contextWindowUpgradeCheck.js';
+import { useSettings } from '../../hooks/useSettings.js';
 import { getDefaultSonnetModel, renderModelName } from '../../utils/model/model.js';
+import { isScreenReaderEnabled } from '../../utils/screenReader.js';
 import { isMacOsKeychainLocked } from '../../utils/secureStorage/macOsKeychainStorage.js';
 import { CtrlOToExpand } from '../CtrlOToExpand.js';
 import { InterruptedByUser } from '../InterruptedByUser.js';
@@ -57,6 +59,9 @@ export function AssistantTextMessage(t0) {
     text
   } = t1;
   const isSelected = useContext(MessageActionsSelectedContext);
+  const settings = useSettings();
+  // Screen-reader mode hides the decorative ● dot (see screenReader.ts).
+  const effectiveShowDot = shouldShowDot && !isScreenReaderEnabled(settings);
   if (isEmptyMessageText(text)) {
     return null;
   }
@@ -228,10 +233,10 @@ export function AssistantTextMessage(t0) {
         const t2 = addMargin ? 1 : 0;
         const t3 = isSelected ? "messageActionsBackground" : undefined;
         let t4;
-        if ($[22] !== isSelected || $[23] !== shouldShowDot) {
-          t4 = shouldShowDot && <NoSelect fromLeftEdge={true} minWidth={2}><Text color={isSelected ? "suggestion" : "text"}>{BLACK_CIRCLE}</Text></NoSelect>;
+        if ($[22] !== isSelected || $[23] !== effectiveShowDot) {
+          t4 = effectiveShowDot && <NoSelect fromLeftEdge={true} minWidth={2}><Text color={isSelected ? "suggestion" : "text"}>{BLACK_CIRCLE}</Text></NoSelect>;
           $[22] = isSelected;
-          $[23] = shouldShowDot;
+          $[23] = effectiveShowDot;
           $[24] = t4;
         } else {
           t4 = $[24];
