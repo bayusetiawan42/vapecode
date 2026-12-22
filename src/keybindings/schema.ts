@@ -67,6 +67,7 @@ export const KEYBINDING_ACTIONS = [
   'app:exit',
   'app:toggleTodos',
   'app:toggleTranscript',
+  'app:toggleZenMode',
   'app:toggleBrief',
   'app:toggleTeammatePreview',
   'app:toggleTerminal',

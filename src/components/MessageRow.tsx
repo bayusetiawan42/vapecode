@@ -25,6 +25,8 @@ export type Props = {
   tools: Tools;
   commands: Command[];
   verbose: boolean;
+  /** Current zen-mode grouping state — flips force re-render (see comparator). */
+  zenMode?: boolean;
   inProgressToolUseIDs: Set<string>;
   streamingToolUseIDs: Set<string>;
   screen: Screen;
@@ -348,6 +350,10 @@ export function areMessageRowPropsEqual(prev: Props, next: Props): boolean {
 
   // Verbose toggle changes thinking block visibility
   if (prev.verbose !== next.verbose) return false;
+
+  // Zen-mode flips change which messages are grouped — force re-render so
+  // static rows regroup (grouping itself happens upstream in Messages).
+  if (prev.zenMode !== next.zenMode) return false;
 
   // collapsed_read_search is never static in prompt mode (matches shouldRenderStatically)
   if (prev.message.type === 'collapsed_read_search' && next.screen !== 'transcript') {

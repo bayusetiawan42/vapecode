@@ -209,7 +209,7 @@ type Props = {
   tools: Tools;
   commands: Command[];
   verbose: boolean;
-  /** Zen mode (default ON): group tool calls into summaries. OFF renders them individually without enabling verbose. */
+  /** Zen mode (default OFF): group tool calls into summaries. OFF renders them individually without enabling verbose. */
   zenMode?: boolean;
   toolJSX: {
     jsx: React.ReactNode | null;
@@ -345,7 +345,7 @@ const MessagesImpl = ({
   tools,
   commands,
   verbose,
-  zenMode = true,
+  zenMode = false,
   toolJSX,
   toolUseConfirmQueue,
   inProgressToolUseIDs,
@@ -517,7 +517,7 @@ const MessagesImpl = ({
     const briefFiltered = briefToolNames.length > 0 && !isTranscriptMode ? isBriefOnly ? filterForBriefTool(messagesToShowNotTruncated, briefToolNames) : dropTextToolNames.length > 0 ? dropTextInBriefTurns(messagesToShowNotTruncated, dropTextToolNames) : messagesToShowNotTruncated : messagesToShowNotTruncated;
     const messagesToShow = shouldTruncate ? briefFiltered.slice(-MAX_MESSAGES_TO_SHOW_IN_TRANSCRIPT_MODE) : briefFiltered;
     const hasTruncatedMessages = shouldTruncate && briefFiltered.length > MAX_MESSAGES_TO_SHOW_IN_TRANSCRIPT_MODE;
-    // Zen mode (default ON) groups tool calls into summaries. Turning it OFF
+    // Zen mode (default OFF) groups tool calls into summaries. Turning it OFF
     // skips grouping/collapse so tool calls render individually at their
     // normal positions — independent of the verbose setting.
     const groupedMessages = zenMode ? applyGrouping(messagesToShow, tools, verbose).messages : messagesToShow;
@@ -626,7 +626,7 @@ const MessagesImpl = ({
     // streaming instead of waiting for the block to finalize.
     const hasContentAfter = msg_8.type === 'collapsed_read_search' && (!!streamingText || hasContentAfterIndex(renderableMessages, index, tools, streamingToolUseIDs));
     const k_0 = messageKey(msg_8);
-    const row = <MessageRow key={k_0} message={msg_8} isUserContinuation={isUserContinuation} hasContentAfter={hasContentAfter} tools={tools} commands={commands} verbose={verbose || isItemExpanded(msg_8) || cursor?.expanded === true && index === selectedIdx} inProgressToolUseIDs={inProgressToolUseIDs} streamingToolUseIDs={streamingToolUseIDs} screen={screen} canAnimate={canAnimate} onOpenRateLimitOptions={onOpenRateLimitOptions} lastThinkingBlockId={lastThinkingBlockId} latestBashOutputUUID={latestBashOutputUUID} columns={columns} isLoading={isLoading} lookups={lookups_0} />;
+    const row = <MessageRow key={k_0} message={msg_8} isUserContinuation={isUserContinuation} hasContentAfter={hasContentAfter} tools={tools} commands={commands} verbose={verbose || isItemExpanded(msg_8) || cursor?.expanded === true && index === selectedIdx} zenMode={zenMode} inProgressToolUseIDs={inProgressToolUseIDs} streamingToolUseIDs={streamingToolUseIDs} screen={screen} canAnimate={canAnimate} onOpenRateLimitOptions={onOpenRateLimitOptions} lastThinkingBlockId={lastThinkingBlockId} latestBashOutputUUID={latestBashOutputUUID} columns={columns} isLoading={isLoading} lookups={lookups_0} />;
 
     // Per-row Provider — only 2 rows re-render on selection change.
     // Wrapped BEFORE divider branch so both return paths get it.

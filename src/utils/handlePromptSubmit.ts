@@ -247,7 +247,7 @@ export async function handlePromptSubmit(
 
     if (
       immediateCommand &&
-      immediateCommand.type === 'local-jsx' &&
+      (immediateCommand.type === 'local-jsx' || immediateCommand.type === 'local') &&
       (queryGuard.isActive || isExternalLoading)
     ) {
       logEvent('tengu_immediate_command_executed', {
@@ -294,7 +294,24 @@ export async function handlePromptSubmit(
       }
 
       const impl = await immediateCommand.load()
-      const jsx = await impl.call(onDone, context, commandArgs)
+      const jsx =
+        immediateCommand.type === 'local'
+          ? await (
+              impl as unknown as {
+                call: (
+                  args: string,
+                  ctx: unknown,
+                ) => Promise<{ type: string; value?: string }>
+              }
+            )
+              .call(commandArgs, context)
+              .then(result => {
+                if (result.type === 'text' && result.value) {
+                  onDone(result.value, { display: 'system' })
+                }
+                return null
+              })
+          : await impl.call(onDone, context, commandArgs)
 
       // Skip if onDone already fired — prevents stuck isLocalJSXCommand
       // (see processSlashCommand.tsx local-jsx case for full mechanism).

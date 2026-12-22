@@ -1,10 +1,24 @@
-import type { LocalCommandCall } from '../../types/command.js'
+import type { ToolUseContext } from '../../Tool.js'
+import type {
+  LocalJSXCommandCall,
+  LocalJSXCommandOnDone,
+} from '../../types/command.js'
 import { saveGlobalConfig } from '../../utils/config.js'
 
-export const call: LocalCommandCall = async (args, context) => {
-  const arg = args.trim().toLowerCase()
+export const call: LocalJSXCommandCall = async (
+  onDone: LocalJSXCommandOnDone,
+  context: ToolUseContext & {
+    getAppState: () => { zenMode: boolean }
+    setAppState: (
+      updater: (prev: { zenMode: boolean }) => { zenMode: boolean },
+    ) => void
+  },
+  args: string,
+) => {
+  const arg = (args ?? '').trim().toLowerCase()
   if (arg && arg !== 'on' && arg !== 'off' && arg !== 'toggle') {
-    return { type: 'text', value: 'Usage: /zen-mode [on|off]' }
+    onDone('Usage: /zen-mode [on|off]', { display: 'system' })
+    return null
   }
 
   const currentlyOn = context.getAppState().zenMode
@@ -19,10 +33,11 @@ export const call: LocalCommandCall = async (args, context) => {
     zenMode: wantOn,
   }))
 
-  return {
-    type: 'text',
-    value: wantOn
+  onDone(
+    wantOn
       ? 'Zen mode on — tool calls are grouped into summaries. Use /zen-mode off or toggle it in /config to show them normally.'
       : 'Zen mode off — tool calls are shown normally (not verbose). Use /zen-mode on or toggle it in /config to restore grouping.',
-  }
+    { display: 'system' },
+  )
+  return null
 }

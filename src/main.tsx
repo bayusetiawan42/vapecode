@@ -2927,7 +2927,7 @@ async function run(): Promise<CommanderCommand> {
       tasks: {},
       agentNameRegistry: new Map(),
       verbose: verbose ?? getGlobalConfig().verbose ?? false,
-      zenMode: getGlobalConfig().zenMode ?? true,
+      zenMode: getGlobalConfig().zenMode ?? false,
       openhopTurboMode: getGlobalConfig().openhopTurboMode ?? true,
       mainLoopModel: initialMainLoopModel,
       mainLoopModelForSession: null,

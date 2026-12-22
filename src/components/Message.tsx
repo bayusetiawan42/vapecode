@@ -611,6 +611,8 @@ export function areMessagePropsEqual(prev: Props, next: Props): boolean {
   }
   // Verbose toggle changes thinking block visibility/expansion
   if (prev.verbose !== next.verbose) return false;
+  // Zen-mode flips change grouping (grouped vs individual rendering).
+  if ((prev as Props & { zenMode?: boolean }).zenMode !== (next as Props & { zenMode?: boolean }).zenMode) return false;
   // Only re-render if this message's "is latest bash output" status changed,
   // not when the global latestBashOutputUUID changes to a different message
   const prevIsLatest = prev.latestBashOutputUUID === prev.message.uuid;

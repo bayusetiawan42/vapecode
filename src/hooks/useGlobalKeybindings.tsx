@@ -11,6 +11,7 @@ import { useKeybinding } from '../keybindings/useKeybinding.js';
 import type { Screen } from '../screens/REPL.js';
 import { getFeatureValue_CACHED_MAY_BE_STALE } from '../services/analytics/growthbook.js';
 import { type AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS, logEvent } from '../services/analytics/index.js';
+import { useNotifications } from '../context/notifications.js';
 import { useAppState, useSetAppState } from '../state/AppState.js';
 import { count } from '../utils/array.js';
 import { getTerminalPanel } from '../utils/terminalPanel.js';
@@ -46,6 +47,7 @@ export function GlobalKeybindingHandlers({
 }: Props): null {
   const expandedView = useAppState(s => s.expandedView);
   const setAppState = useSetAppState();
+  const { addNotification } = useNotifications();
 
   // Toggle todo list (ctrl+t) - cycles through views
   const handleToggleTodos = useCallback(() => {
@@ -153,6 +155,29 @@ export function GlobalKeybindingHandlers({
     }
   }, [setScreen, showAllInTranscript, setShowAllInTranscript, messageCount, onExitTranscript]);
 
+  // Toggle zen mode (ctrl+shift+z). Pure display toggle — safe to flip mid-turn.
+  const zenMode = useAppState(s_0 => s_0.zenMode);
+  const handleToggleZenMode = useCallback(() => {
+    const next = !zenMode;
+    logEvent('tengu_zen_mode_toggled' as never, {
+      enabled: next,
+      source: 'keybinding' as never
+    } as never);
+    setAppState(prev_0 => {
+      if (prev_0.zenMode === next) return prev_0;
+      return {
+        ...prev_0,
+        zenMode: next
+      };
+    });
+    addNotification({
+      key: 'zen-mode',
+      text: next ? 'Zen mode on' : 'Zen mode off',
+      priority: 'immediate',
+      timeoutMs: 2000
+    });
+  }, [zenMode, setAppState, addNotification]);
+
   // Toggle brief-only view (ctrl+shift+b). Pure display filter toggle —
   // does not touch opt-in state. Asymmetric gate (mirrors /brief): OFF
   // transition always allowed so the same key that got you in gets you
@@ -186,6 +211,9 @@ export function GlobalKeybindingHandlers({
     context: 'Global'
   });
   useKeybinding('app:toggleTranscript', handleToggleTranscript, {
+    context: 'Global'
+  });
+  useKeybinding('app:toggleZenMode', handleToggleZenMode, {
     context: 'Global'
   });
   if (feature('KAIROS') || feature('KAIROS_BRIEF')) {

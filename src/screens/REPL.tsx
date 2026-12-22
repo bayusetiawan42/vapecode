@@ -3174,7 +3174,7 @@ export function REPL({
         idleHintShownRef.current = false;
       }
       const shouldTreatAsImmediate = queryGuard.isActive && (matchingCommand?.immediate || options?.fromKeybinding);
-      if (matchingCommand && shouldTreatAsImmediate && matchingCommand.type === 'local-jsx') {
+      if (matchingCommand && shouldTreatAsImmediate && (matchingCommand.type === 'local-jsx' || matchingCommand.type === 'local')) {
         // Only clear input if the submitted text matches what's in the prompt.
         // When a command keybinding fires, input is "/<command>" but the actual
         // input value is the user's existing text - don't clear it in that case.
@@ -3254,7 +3254,7 @@ export function REPL({
           // pinning stale REPL render scopes in downstream closures.
           const context = getToolUseContext(messagesRef.current, [], createAbortController(), mainLoopModel);
           const mod = await matchingCommand.load();
-          const jsx = await mod.call(onDone, context, commandArgs);
+          const jsx = matchingCommand.type === 'local' ? await (mod as unknown as { call: (args: string, ctx: unknown) => Promise<{ type: string; value?: string }> }).call(commandArgs, context).then(r => { if (r.type === 'text' && r.value) onDone(r.value, { display: 'system' }); return null; }) : await mod.call(onDone, context, commandArgs);
 
           // Skip if onDone already fired — prevents stuck isLocalJSXCommand
           // (see processSlashCommand.tsx local-jsx case for full mechanism).

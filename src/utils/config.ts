@@ -592,7 +592,7 @@ function createDefaultGlobalConfig(): GlobalConfig {
     theme: 'dark',
     preferredNotifChannel: 'auto',
     verbose: false,
-    zenMode: true,
+    zenMode: false,
     openhopTurboMode: true,
     editorMode: 'normal',
     autoCompactEnabled: true,
