@@ -107,6 +107,7 @@ const settings = await import('../src/utils/settings/settings.ts')
 const settingsCache = await import('../src/utils/settings/settingsCache.ts')
 const growthbook = await import('../src/services/analytics/growthbook.ts')
 const Tool = await import('../src/Tool.ts')
+const modelUtil = await import('../src/utils/model/model.ts')
 const betas = await import('../src/utils/betas.ts')
 const messagesUtil = await import('../src/utils/messages.ts')
 
@@ -936,6 +937,87 @@ try {
     assert.equal(result.model, 'opencode/deepseek-v4.1-flash-free')
   }
   pass('classifier model env override')
+
+  // ===== 10b. Session-model threading (production path) =====
+  // The main loop resolves its model from AppState (mainLoopModelForSession ??
+  // mainLoopModel ?? default) and query.ts carries it as
+  // toolUseContext.options.mainLoopModel. The classifier must run on THAT
+  // model when threaded, not re-derive a stale default via getMainLoopModel().
+  resetAll()
+  {
+    // No bootstrap override / env / settings model is set (resetAll cleared
+    // them), so the default chain would yield deepseek-v4.1-flash-free.
+    assert.equal(state.getMainLoopModelOverride(), undefined)
+    const SESSION_MODEL = 'opencode/muse-ember-1.1-free'
+    respondWith = classifierResponse({ thinking: 'ok', shouldBlock: false, reason: 'ok' })
+    const result = await yolo.classifyYoloAction(
+      oneUserMessage,
+      yolo.formatActionForClassifier('Bash', { command: 'ls' }),
+      [bashTool],
+      autoCtx(),
+      signal,
+      SESSION_MODEL,
+    )
+    assert.equal(result.shouldBlock, false)
+    assert.equal(result.model, SESSION_MODEL, 'result.model is the threaded session model')
+    assert.equal(requests.length, 1)
+    // Cross-provider split strips the opencode/ prefix on the wire.
+    assert.equal(requests[0].body.model, 'muse-ember-1.1-free', 'wire model is the bare muse id')
+  }
+  pass('classifier uses threaded session model on wire')
+
+  resetAll()
+  {
+    // Env override still wins over the threaded session model.
+    process.env.CLAUDE_CODE_AUTO_MODE_MODEL = 'opencode/deepseek-v4.1-flash-free'
+    respondWith = classifierResponse({ thinking: 'ok', shouldBlock: false, reason: 'ok' })
+    const result = await yolo.classifyYoloAction(
+      oneUserMessage,
+      yolo.formatActionForClassifier('Bash', { command: 'ls' }),
+      [bashTool],
+      autoCtx(),
+      signal,
+      'opencode/muse-ember-1.1-free',
+    )
+    assert.equal(result.model, 'opencode/deepseek-v4.1-flash-free', 'env model beats session model')
+    assert.equal(requests.length, 1)
+    assert.equal(requests[0].body.model, 'deepseek-v4.1-flash-free')
+  }
+  pass('classifier env override beats threaded session model')
+
+  resetAll()
+  {
+    // No session model passed -> legacy getMainLoopModel() default chain.
+    respondWith = classifierResponse({ thinking: 'ok', shouldBlock: false, reason: 'ok' })
+    const result = await yolo.classifyYoloAction(
+      oneUserMessage,
+      yolo.formatActionForClassifier('Bash', { command: 'ls' }),
+      [bashTool],
+      autoCtx(),
+      signal,
+    )
+    assert.equal(result.model, modelUtil.getMainLoopModel(), 'falls back to getMainLoopModel() chain')
+    assert.equal(result.model, 'opencode/deepseek-v4.1-flash-free')
+  }
+  pass('classifier falls back to getMainLoopModel() without session model')
+
+  resetAll()
+  {
+    // Empty-action early return also reports the threaded session model.
+    const SESSION_MODEL = 'opencode/muse-ember-1.1-free'
+    const result = await yolo.classifyYoloAction(
+      oneUserMessage,
+      yolo.formatActionForClassifier('Bash', { command: '' }),
+      [bashTool],
+      autoCtx(),
+      signal,
+      SESSION_MODEL,
+    )
+    assert.equal(result.shouldBlock, false)
+    assert.equal(result.model, SESSION_MODEL, 'empty-action result carries the session model')
+    assert.equal(requests.length, 0)
+  }
+  pass('classifier empty-action return uses session model')
 
   // ===== 11. Ant-only child scenarios + two-stage XML =====
   {

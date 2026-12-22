@@ -111,6 +111,23 @@ export function onChangeAppState({
     setMainLoopModelOverride(newState.mainLoopModel)
   }
 
+  // mainLoopModelForSession: session-only model (plan-mode / REPL-bridge picks).
+  // Mirror it into the bootstrap override so non-React code paths that resolve
+  // via getMainLoopModel() (e.g. the auto-mode classifier) follow the session
+  // model instead of a stale default. Deliberately NOT persisted to settings:
+  // session picks must not leak into the saved config. The classifier itself
+  // also receives the resolved session model via classifyYoloAction's
+  // sessionModel param, so this is belt-and-braces for any other
+  // getMainLoopModel() consumers. Guarded on old/new change to avoid loops;
+  // when both fields change together (e.g. a persistent pick also clears the
+  // session slot), the earlier mainLoopModel branch already set the override
+  // and this branch re-derives the same effective value.
+  if (newState.mainLoopModelForSession !== oldState.mainLoopModelForSession) {
+    setMainLoopModelOverride(
+      newState.mainLoopModelForSession ?? newState.mainLoopModel ?? undefined,
+    )
+  }
+
   // expandedView → persist as showExpandedTodos + showSpinnerTree for backwards compat
   if (newState.expandedView !== oldState.expandedView) {
     const showExpandedTodos = newState.expandedView === 'tasks'

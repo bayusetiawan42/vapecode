@@ -696,6 +696,10 @@ export const hasPermissionsToUseTool: CanUseToolFn = async (
           context.options.tools,
           appState.toolPermissionContext,
           context.abortController.signal,
+          // Thread the already-resolved session model (AppState/query) so the
+          // classifier runs on the same model as the main loop — including
+          // session-only picks the getMainLoopModel() default chain cannot see.
+          context.options.mainLoopModel,
         )
       } finally {
         clearClassifierChecking(toolUseID)

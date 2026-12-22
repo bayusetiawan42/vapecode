@@ -393,6 +393,7 @@ export async function classifyHandoffIfNeeded({
   abortSignal,
   subagentType,
   totalToolUseCount,
+  sessionModel,
 }: {
   agentMessages: MessageType[]
   tools: Tools
@@ -400,6 +401,11 @@ export async function classifyHandoffIfNeeded({
   abortSignal: AbortSignal
   subagentType: string
   totalToolUseCount: number
+  /**
+   * Parent's already-resolved session model (ToolUseContext.options.mainLoopModel).
+   * Optional: omitted callers keep the legacy getMainLoopModel() default chain.
+   */
+  sessionModel?: string
 }): Promise<string | null> {
   if (feature('TRANSCRIPT_CLASSIFIER')) {
     if (toolPermissionContext.mode !== 'auto') return null
@@ -421,6 +427,7 @@ export async function classifyHandoffIfNeeded({
       tools,
       toolPermissionContext as ToolPermissionContext,
       abortSignal,
+      sessionModel,
     )
 
     const handoffDecision = classifierResult.unavailable
@@ -613,6 +620,7 @@ export async function runAsyncAgentLifecycle({
         abortSignal: abortController.signal,
         subagentType: metadata.agentType,
         totalToolUseCount: agentResult.totalToolUseCount,
+        sessionModel: toolUseContext.options.mainLoopModel,
       })
       if (handoffWarning) {
         finalMessage = `${handoffWarning}\n\n${finalMessage}`

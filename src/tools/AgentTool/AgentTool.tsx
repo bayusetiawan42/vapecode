@@ -966,7 +966,8 @@ export const AgentTool = buildTool({
                         toolPermissionContext: backgroundedAppState.toolPermissionContext,
                         abortSignal: task.abortController!.signal,
                         subagentType: selectedAgent.agentType,
-                        totalToolUseCount: agentResult.totalToolUseCount
+                        totalToolUseCount: agentResult.totalToolUseCount,
+                        sessionModel: toolUseContext.options.mainLoopModel
                       });
                       if (handoffWarning) {
                         finalMessage = `${handoffWarning}\n\n${finalMessage}`;
@@ -1241,7 +1242,8 @@ export const AgentTool = buildTool({
             toolPermissionContext: currentAppState.toolPermissionContext,
             abortSignal: toolUseContext.abortController.signal,
             subagentType: selectedAgent.agentType,
-            totalToolUseCount: agentResult.totalToolUseCount
+            totalToolUseCount: agentResult.totalToolUseCount,
+            sessionModel: toolUseContext.options.mainLoopModel
           });
           if (handoffWarning) {
             agentResult.content = [{

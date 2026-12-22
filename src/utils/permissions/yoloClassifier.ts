@@ -1033,6 +1033,11 @@ async function classifyYoloActionXml(
  * @param tools - Tool registry for encoding tool inputs via toAutoClassifierInput
  * @param context - Tool permission context for extracting Bash(prompt:) rules
  * @param signal - Abort signal
+ * @param sessionModel - Optional already-resolved session (main loop) model
+ *   from the caller's ToolUseContext. When provided, the classifier runs on
+ *   the same model the REPL is using instead of re-resolving it via
+ *   getMainLoopModel() (which misses session-only picker switches and drops
+ *   models rejected by the availableModels allowlist).
  */
 export async function classifyYoloAction(
   messages: Message[],
@@ -1040,7 +1045,14 @@ export async function classifyYoloAction(
   tools: Tools,
   context: ToolPermissionContext,
   signal: AbortSignal,
+  sessionModel?: string,
 ): Promise<YoloClassifierResult> {
+  // Resolve once: env override, then the threaded session model, else the
+  // legacy default chain. The threaded model is already resolved by the
+  // caller (AppState/query), so it bypasses the availableModels allowlist
+  // check inside getMainLoopModel() that would otherwise silently drop
+  // session-only picks such as opencode/* models.
+  const model = getClassifierModel(sessionModel)
   const lookup = buildToolLookup(tools)
   const actionCompact = toCompact(action, lookup)
   // '' = "no security relevance" (Tool.toAutoClassifierInput contract). Without
@@ -1049,7 +1061,7 @@ export async function classifyYoloAction(
     return {
       shouldBlock: false,
       reason: 'Tool declares no classifier-relevant input',
-      model: getClassifierModel(),
+      model,
     }
   }
 
@@ -1129,8 +1141,6 @@ export async function classifyYoloAction(
     text: actionCompact,
     cache_control: cacheControl,
   })
-
-  const model = getClassifierModel()
 
   // Dispatch to 2-stage XML classifier if enabled via GrowthBook
   if (isTwoStageClassifierEnabled()) {
@@ -1356,17 +1366,25 @@ type AutoModeConfig = {
 
 /**
  * Get the model for the classifier.
- * Env var takes precedence, then the current session (main loop) model.
+ * Env var takes precedence, then the threaded session (main loop) model,
+ * then the legacy getMainLoopModel() default chain (bootstrap override →
+ * env/settings → default, allowlist-gated).
  * Vapecode: GrowthBook's `tengu_auto_mode_config.model` (e.g.
  * `claude-opus-4-6[1m]`) is ignored — the classifier must use the model the
  * session is actually talking to, otherwise it points at an Anthropic model
  * that isn't reachable on the OpenCode backend.
+ *
+ * @param sessionModel - Already-resolved session model from the caller's
+ *   ToolUseContext (e.g. `context.options.mainLoopModel`). Wins over the
+ *   default chain so session-only picker switches (mainLoopModelForSession)
+ *   — and models the availableModels allowlist would drop — are honored.
  */
-function getClassifierModel(): string {
+function getClassifierModel(sessionModel?: string): string {
   // Vapecode: official Claude Code 2.1.302+ honors this override for all
   // users, not only Anthropic-internal ones.
   const envModel = process.env.CLAUDE_CODE_AUTO_MODE_MODEL
   if (envModel) return envModel
+  if (sessionModel) return sessionModel
   return getMainLoopModel()
 }
 
