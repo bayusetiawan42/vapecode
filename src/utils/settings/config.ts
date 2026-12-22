@@ -204,7 +204,7 @@ export type GlobalConfig = {
   changelogLastFetched?: number
   // Timestamp when fetches/announce.fetches was last fetched (cache: ~/.claude/cache/vapecode-announce.fetches)
   announceLastFetched?: number
-  // Per-announcement impression counts for the global announcement system (see src/utils/announcements.ts)
+  // Per-announcement impression counts for the global announcement system (see src/services/release/announcements.ts)
   announcementsSeen?: Record<string, { count: number; lastShownAt?: number }>
   // @deprecated - Migrated to ~/.claude/cache/changelog.md. Keep for migration support.
   cachedChangelog?: string
