@@ -9,6 +9,9 @@
 //  - spawn limits: concurrency default/defer (2.1.217/2.1.349), depth (2.1.219)
 //  - built-ins: Explore/Plan enabled + Explore inherits
 //  - summaries kill-switch (2.1.323), forward-subagent-text gate (2.1.211)
+//  - fork mode gate + env opt-out (2.1.232/2.1.302), /subtask registration
+//  - Tool(param:value) permission rules (2.1.178), Agent(fork) shorthand
+//  - permissions.denyInsteadOfPrompting (2.1.319)
 import assert from 'node:assert/strict'
 
 const ENV_KEYS = [
@@ -19,6 +22,8 @@ const ENV_KEYS = [
   'CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH',
   'CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES',
   'CLAUDE_CODE_FORWARD_SUBAGENT_TEXT',
+  'CLAUDE_CODE_FORK_SUBAGENT',
+  'CLAUDE_CODE_ENTRYPOINT',
 ] as const
 const savedEnv = new Map<string, string | undefined>()
 for (const k of ENV_KEYS) savedEnv.set(k, process.env[k])
@@ -382,6 +387,107 @@ check('autocompact: per-agent window only lowers (2.1.296/2.1.312)', () => {
   assert.equal(getEffectiveContextWindowSize('some-model', 'agent-y'), base)
   assert.equal(getEffectiveContextWindowSize('some-model'), base)
   setAgentAutoCompactWindow('agent-x', undefined)
+})
+
+// --- Fork mode gate (P3) ---------------------------------------------------
+// @ts-expect-error -- runtime module under src/
+const { isForkSubagentEnabled, buildForkedMessages } =
+  await import('../src/tools/AgentTool/forkSubagent.ts')
+
+check('fork: env opt-out and mcp-serve exclusion (2.1.232/2.1.302)', () => {
+  // Interactive by default in this harness (no session): explicit =1 wins.
+  process.env.CLAUDE_CODE_FORK_SUBAGENT = '1'
+  assert.equal(isForkSubagentEnabled(), true)
+  process.env.CLAUDE_CODE_FORK_SUBAGENT = '0'
+  assert.equal(isForkSubagentEnabled(), false)
+  delete process.env.CLAUDE_CODE_FORK_SUBAGENT
+  process.env.CLAUDE_CODE_ENTRYPOINT = 'mcp'
+  assert.equal(isForkSubagentEnabled(), false)
+  delete process.env.CLAUDE_CODE_ENTRYPOINT
+})
+
+check('fork: buildForkedMessages without seed assistant (subtask path)', () => {
+  const msgs = buildForkedMessages('draft tests', undefined)
+  assert.equal(msgs.length, 1)
+  const content = (msgs[0] as any).message.content
+  assert.ok(content[0].text.includes('<fork-boilerplate>'))
+  assert.ok(content[0].text.includes('Your directive: draft tests'))
+})
+
+check('subtask: command registered', async () => {
+  // Direct module check — getCommands() needs full app init (config
+  // reading is gated), so verify the command definition + lazy load here.
+  process.env.NODE_ENV = 'test'
+  // @ts-expect-error -- runtime module under src/
+  const mod = await import('../src/commands/subtask/index.ts')
+  const subtaskCmd = (mod as any).default
+  assert.ok(subtaskCmd, 'subtask default export missing')
+  assert.equal(subtaskCmd.name, 'subtask')
+  assert.equal(subtaskCmd.type, 'local')
+  const loaded = await subtaskCmd.load()
+  assert.equal(typeof loaded.call, 'function')
+})
+
+// --- Tool(param:value) rules (P3, 2.1.178) ---------------------------------
+// @ts-expect-error -- runtime module under src/
+const {
+  parseToolParamRule,
+  toolInputMatchesRuleContent,
+  isForkParamRule,
+} = await import('../src/utils/permissions/toolParamRules.ts')
+
+check('param rules: parse and match', () => {
+  assert.deepEqual(parseToolParamRule('model:opus'), { param: 'model', value: 'opus' })
+  assert.equal(parseToolParamRule('Explore'), undefined)
+  assert.equal(parseToolParamRule(undefined), undefined)
+  assert.equal(toolInputMatchesRuleContent('Agent', 'model:opus', { model: 'opus' }), true)
+  assert.equal(toolInputMatchesRuleContent('Agent', 'model:opus', { model: 'haiku' }), false)
+  assert.equal(toolInputMatchesRuleContent('Agent', 'model:*', {}), true)
+  assert.equal(toolInputMatchesRuleContent('Agent', 'model:opus', {}), false)
+})
+
+check('param rules: Agent(fork) shorthand matches fork calls only', () => {
+  assert.equal(isForkParamRule('Agent', 'fork'), true)
+  assert.equal(isForkParamRule('Bash', 'fork'), false)
+  assert.equal(toolInputMatchesRuleContent('Agent', 'fork', {}), true)
+  assert.equal(toolInputMatchesRuleContent('Agent', 'fork', { subagent_type: 'Explore' }), false)
+  assert.equal(toolInputMatchesRuleContent('Agent', 'Explore', {}), false)
+})
+
+// --- denyInsteadOfPrompting (P3, 2.1.319) ----------------------------------
+check('denyInsteadOfPrompting: converts ask to deny', async () => {
+  // @ts-expect-error -- runtime module under src/
+  const { hasPermissionsToUseTool } = await import('../src/utils/permissions/permissions.ts')
+  // @ts-expect-error -- runtime module under src/
+  const { getEmptyToolPermissionContext } = await import('../src/Tool.ts')
+  const tool: any = {
+    name: 'Bash',
+    aliases: [],
+    inputSchema: { parse: (x: any) => x },
+    checkPermissions: async () => ({ behavior: 'ask', message: 'needs approval' }),
+    mcpInfo: undefined,
+  }
+  const permissionContext: any = {
+    ...getEmptyToolPermissionContext(),
+    mode: 'default',
+    denyInsteadOfPrompting: true,
+  }
+  const context: any = {
+    getAppState: () => ({ toolPermissionContext: permissionContext, denialTracking: undefined }),
+    abortController: new AbortController(),
+    options: { tools: [tool], isNonInteractiveSession: false },
+    messages: [],
+    localDenialTracking: undefined,
+    setAppState: () => {},
+  }
+  const assistantMessage: any = { message: { id: 'x', content: [] } }
+  const denied = await hasPermissionsToUseTool(tool, { command: 'ls' }, context, assistantMessage, 'tu-1')
+  assert.equal(denied.behavior, 'deny')
+  assert.ok(String((denied as any).message ?? '').includes('denyInsteadOfPrompting'))
+  // Without the setting the same call stays 'ask'.
+  permissionContext.denyInsteadOfPrompting = false
+  const asked = await hasPermissionsToUseTool(tool, { command: 'ls' }, context, assistantMessage, 'tu-2')
+  assert.equal(asked.behavior, 'ask')
 })
 
 await checkChain

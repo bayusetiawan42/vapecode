@@ -80,6 +80,13 @@ export const PermissionsSchema = lazySchema(() =>
         .array(z.string())
         .optional()
         .describe('Additional directories to include in the permission scope'),
+      denyInsteadOfPrompting: z
+        .boolean()
+        .optional()
+        .catch(undefined)
+        .describe(
+          'When true, a tool call that would wait on a permission prompt is denied and the turn continues, instead of prompting (official 2.1.319; terminal sessions, subagents and teammates).',
+        ),
     })
     .passthrough(),
 )

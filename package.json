@@ -6,8 +6,8 @@
   "description": "Claude Code with an OpenCode model backend",
   "license": "MIT",
   "scripts": {
-    "dev": "bun --feature=TRANSCRIPT_CLASSIFIER --feature=BUILTIN_EXPLORE_PLAN_AGENTS src/entrypoints/cli.tsx",
-    "start": "bun --feature=TRANSCRIPT_CLASSIFIER --feature=BUILTIN_EXPLORE_PLAN_AGENTS src/entrypoints/cli.tsx",
+    "dev": "bun --feature=TRANSCRIPT_CLASSIFIER --feature=BUILTIN_EXPLORE_PLAN_AGENTS --feature=FORK_SUBAGENT src/entrypoints/cli.tsx",
+    "start": "bun --feature=TRANSCRIPT_CLASSIFIER --feature=BUILTIN_EXPLORE_PLAN_AGENTS --feature=FORK_SUBAGENT src/entrypoints/cli.tsx",
     "scan": "bun scripts/scan-imports.mjs src",
     "typecheck": "tsc --noEmit",
     "build:standalone": "bun scripts/build-standalone.mjs --out dist/vapecode.mjs",
@@ -19,7 +19,7 @@
     "test:quota": "bun scripts/test-free-quota.mts",
     "test:e2e": "bun scripts/test-cli-mock.mjs",
     "test:auto": "bun --feature=TRANSCRIPT_CLASSIFIER scripts/test-auto-mode.mts",
-    "test:subagents": "bun --feature=TRANSCRIPT_CLASSIFIER --feature=BUILTIN_EXPLORE_PLAN_AGENTS scripts/test-subagents.mts",
+    "test:subagents": "bun --feature=TRANSCRIPT_CLASSIFIER --feature=BUILTIN_EXPLORE_PLAN_AGENTS --feature=FORK_SUBAGENT scripts/test-subagents.mts",
     "test:catalog": "bun scripts/test-catalog.mts",
     "test:providers": "bun scripts/test-providers.mts",
     "catalog:parity": "bun scripts/check-catalog-parity.mts"

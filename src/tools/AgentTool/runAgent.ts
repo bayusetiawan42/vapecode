@@ -442,16 +442,24 @@ export async function* runAgent({
       }
     }
 
-    // Set flag to auto-deny prompts for agents that can't show UI
+    // Set flag to auto-deny prompts for agents that can't show UI.
+    // Official behavior (2.1.186): background subagents surface permission
+    // prompts in the main session (naming the asking agent) instead of
+    // auto-denying — Esc denies just that tool call. So an async agent in
+    // an interactive session CAN show prompts (via the parent's dialog
+    // queue); only non-interactive sessions auto-deny.
     // Use explicit canShowPermissionPrompts if provided, otherwise:
     //   - bubble mode: always show prompts (bubbles to parent terminal)
-    //   - default: !isAsync (sync agents show prompts, async agents don't)
+    //   - interactive async: show prompts in the parent session
+    //   - non-interactive async: auto-deny (hasPermissionsToUseTool still
+    //     runs PermissionRequest hooks / auto-mode classifier first)
+    const parentIsInteractive = !toolUseContext.options.isNonInteractiveSession
     const shouldAvoidPrompts =
       canShowPermissionPrompts !== undefined
         ? !canShowPermissionPrompts
         : agentPermissionMode === 'bubble'
           ? false
-          : isAsync
+          : isAsync && !parentIsInteractive
     if (shouldAvoidPrompts) {
       toolPermissionContext = {
         ...toolPermissionContext,

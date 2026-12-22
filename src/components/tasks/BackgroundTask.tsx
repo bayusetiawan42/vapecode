@@ -114,11 +114,16 @@ export function BackgroundTask(t0) {
       }
     case "local_agent":
       {
+        // Official 2.1.243: /tasks rows name the model (and effort level,
+        // when set) each subagent ran on.
+        const modelSuffix = task.model ? ` · ${task.model}` : "";
+        const effortSuffix = task.effort ? ` · effort ${task.effort}` : "";
+        const label = `${task.description}${modelSuffix}${effortSuffix}`;
         let t1;
-        if ($[22] !== activityLimit || $[23] !== task.description) {
-          t1 = truncate(task.description, activityLimit, true);
+        if ($[22] !== activityLimit || $[23] !== label) {
+          t1 = truncate(label, activityLimit, true);
           $[22] = activityLimit;
-          $[23] = task.description;
+          $[23] = label;
           $[24] = t1;
         } else {
           t1 = $[24];

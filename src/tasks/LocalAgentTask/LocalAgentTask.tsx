@@ -135,6 +135,8 @@ export type LocalAgentTaskState = TaskStateBase & {
   selectedAgent?: AgentDefinition;
   agentType: string;
   model?: string;
+  /** Resolved effort level (official 2.1.243 /tasks rows) */
+  effort?: string;
   abortController?: AbortController;
   unregisterCleanup?: () => void;
   error?: string;
@@ -485,7 +487,9 @@ export function registerAsyncAgent({
   selectedAgent,
   setAppState,
   parentAbortController,
-  toolUseId
+  toolUseId,
+  model,
+  effort
 }: {
   agentId: string;
   description: string;
@@ -494,6 +498,10 @@ export function registerAsyncAgent({
   setAppState: SetAppState;
   parentAbortController?: AbortController;
   toolUseId?: string;
+  /** Resolved model the agent runs on (official 2.1.243: /tasks rows name it) */
+  model?: string;
+  /** Resolved effort level the agent runs at, when set (2.1.243) */
+  effort?: string;
 }): LocalAgentTaskState {
   void initTaskOutputAsSymlink(agentId, getAgentTranscriptPath(asAgentId(agentId)));
 
@@ -507,6 +515,8 @@ export function registerAsyncAgent({
     prompt,
     selectedAgent,
     agentType: selectedAgent.agentType ?? 'general-purpose',
+    model,
+    effort,
     abortController,
     retrieved: false,
     lastReportedToolCount: 0,
@@ -545,7 +555,9 @@ export function registerAgentForeground({
   selectedAgent,
   setAppState,
   autoBackgroundMs,
-  toolUseId
+  toolUseId,
+  model,
+  effort
 }: {
   agentId: string;
   description: string;
@@ -554,6 +566,8 @@ export function registerAgentForeground({
   setAppState: SetAppState;
   autoBackgroundMs?: number;
   toolUseId?: string;
+  model?: string;
+  effort?: string;
 }): {
   taskId: string;
   backgroundSignal: Promise<void>;
@@ -572,6 +586,8 @@ export function registerAgentForeground({
     prompt,
     selectedAgent,
     agentType: selectedAgent.agentType ?? 'general-purpose',
+    model,
+    effort,
     abortController,
     unregisterCleanup,
     retrieved: false,

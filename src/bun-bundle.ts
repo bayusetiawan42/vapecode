@@ -5,6 +5,7 @@
 const ENABLED_FEATURES = new Set<string>([
   'TRANSCRIPT_CLASSIFIER',
   'BUILTIN_EXPLORE_PLAN_AGENTS',
+  'FORK_SUBAGENT',
 ]);
 
 export function feature(name: string): boolean {

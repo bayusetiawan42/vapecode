@@ -135,6 +135,9 @@ export type ToolPermissionContext = DeepImmutable<{
   awaitAutomatedChecksBeforeDialog?: boolean
   /** Stores the permission mode before model-initiated plan mode entry, so it can be restored on exit */
   prePlanMode?: PermissionMode
+  /** When true, a tool call that would wait on a permission prompt is
+   * denied and the turn continues (official permissions.denyInsteadOfPrompting, 2.1.319) */
+  denyInsteadOfPrompting?: boolean
 }>
 
 export const getEmptyToolPermissionContext: () => ToolPermissionContext =

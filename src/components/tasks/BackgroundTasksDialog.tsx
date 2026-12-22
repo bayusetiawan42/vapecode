@@ -36,6 +36,8 @@ import { Dialog } from '../design-system/Dialog.js';
 import { KeyboardShortcutHint } from '../design-system/KeyboardShortcutHint.js';
 import { AsyncAgentDetailDialog } from './AsyncAgentDetailDialog.js';
 import { BackgroundTask as BackgroundTaskComponent } from './BackgroundTask.js';
+import { resumeAgentBackground } from '../../tools/AgentTool/resumeAgent.js';
+import { hasPermissionsToUseTool } from '../../utils/permissions/permissions.js';
 import { DreamDetailDialog } from './DreamDetailDialog.js';
 import { InProcessTeammateDetailDialog } from './InProcessTeammateDetailDialog.js';
 import { RemoteSessionDetailDialog } from './RemoteSessionDetailDialog.js';
@@ -176,6 +178,7 @@ export function BackgroundTasksDialog({
     workflowTasks,
     mcpMonitors,
     dreamTasks: dreamTasks_0,
+    finishedAgents,
     allSelectableItems
   } = useMemo(() => {
     // Filter to only show running/pending background tasks, matching the status bar count
@@ -195,6 +198,24 @@ export function BackgroundTasksDialog({
     // Exclude foregrounded task - it's being viewed in the main UI, not a background task
     const agent = sorted.filter(item_1 => item_1.type === 'local_agent' && item_1.id !== foregroundedTaskId);
     const workflows = sorted.filter(item_2 => item_2.type === 'local_workflow');
+    // Official 2.1.319: finished subagents stay listed under "Earlier in
+    // this session" so they can be reopened/messaged after leaving the
+    // running list. Terminal local_agent tasks still in AppState
+    // (completed/failed/killed, not yet evicted) are shown there.
+    const finishedAgents = Object.values(typedTasks ?? {})
+      .filter(
+        t =>
+          t.type === 'local_agent' &&
+          t.status !== 'running' &&
+          t.status !== 'pending' &&
+          t.id !== foregroundedTaskId,
+      )
+      .map(t => toListItem(t as BackgroundTaskState))
+      .sort(
+        (a, b) =>
+          ('task' in b ? b.task.startTime : 0) -
+          ('task' in a ? a.task.startTime : 0),
+      );
     const monitorMcp = sorted.filter(item_3 => item_3.type === 'monitor_mcp');
     const dreamTasks = sorted.filter(item_4 => item_4.type === 'dream');
     // In spinner-tree mode, exclude teammates from the dialog (they appear in the tree)
@@ -214,10 +235,11 @@ export function BackgroundTasksDialog({
       mcpMonitors: monitorMcp,
       dreamTasks,
       teammateTasks: [...leaderItem, ...teammates],
+      finishedAgents,
       // Order MUST match JSX render order (teammates \u2192 bash \u2192 monitorMcp \u2192
       // remote \u2192 agent \u2192 workflows \u2192 dream) so \u2193/\u2191 navigation moves the cursor
       // visually downward.
-      allSelectableItems: [...leaderItem, ...teammates, ...bash, ...monitorMcp, ...remote, ...agent, ...workflows, ...dreamTasks]
+      allSelectableItems: [...leaderItem, ...teammates, ...bash, ...monitorMcp, ...remote, ...agent, ...finishedAgents, ...workflows, ...dreamTasks]
     };
   }, [typedTasks, foregroundedTaskId, showSpinnerTree]);
   const currentSelection = allSelectableItems[selectedIndex] ?? null;
@@ -235,6 +257,14 @@ export function BackgroundTasksDialog({
           onDone('Viewing leader', {
             display: 'system'
           });
+        } else if (
+          current.type === 'local_agent' &&
+          current.status !== 'running' &&
+          current.status !== 'pending'
+        ) {
+          // Finished subagent (Earlier in this session): reopen by
+          // resuming it in the background (official 2.1.319).
+          void resumeFinishedAgent(current.id, '');
         } else {
           setViewState({
             mode: 'detail',
@@ -308,6 +338,26 @@ export function BackgroundTasksDialog({
   }
   async function killAgentTask(taskId_0: string): Promise<void> {
     await LocalAgentTask.kill(taskId_0, setAppState);
+  }
+  // Official 2.1.319: a finished subagent can be reopened and messaged
+  // even after it leaves the running list. Resume runs it in the
+  // background with the follow-up prompt (empty prompt = continue).
+  async function resumeFinishedAgent(taskId: string, prompt: string): Promise<void> {
+    try {
+      const result = await resumeAgentBackground({
+        agentId: taskId as never,
+        prompt,
+        toolUseContext,
+        canUseTool: hasPermissionsToUseTool,
+      });
+      onDone(`Resumed subagent ${result.agentId} in the background (${result.description})`, {
+        display: 'system'
+      });
+    } catch (err) {
+      onDone(`Could not resume subagent: ${err instanceof Error ? err.message : String(err)}`, {
+        display: 'system'
+      });
+    }
   }
   async function killTeammateTask(taskId_1: string): Promise<void> {
     await InProcessTeammateTask.kill(taskId_1, setAppState);
@@ -411,7 +461,7 @@ export function BackgroundTasksDialog({
               {runningAgentCount}{' '}
               {runningAgentCount !== 1 ? 'active agents' : 'active agent'}
             </Text>] : [])], index => <Text key={`separator-${index}`}> · </Text>);
-  const actions = [<KeyboardShortcutHint key="upDown" shortcut="↑/↓" action="select" />, <KeyboardShortcutHint key="enter" shortcut="Enter" action="view" />, ...(currentSelection?.type === 'in_process_teammate' && currentSelection.status === 'running' ? [<KeyboardShortcutHint key="foreground" shortcut="f" action="foreground" />] : []), ...((currentSelection?.type === 'local_bash' || currentSelection?.type === 'local_agent' || currentSelection?.type === 'in_process_teammate' || currentSelection?.type === 'local_workflow' || currentSelection?.type === 'monitor_mcp' || currentSelection?.type === 'dream' || currentSelection?.type === 'remote_agent') && currentSelection.status === 'running' ? [<KeyboardShortcutHint key="kill" shortcut="x" action="stop" />] : []), ...(agentTasks.some(t => t.status === 'running') ? [<KeyboardShortcutHint key="kill-all" shortcut={killAgentsShortcut} action="stop all agents" />] : []), <KeyboardShortcutHint key="esc" shortcut="←/Esc" action="close" />];
+  const actions = [<KeyboardShortcutHint key="upDown" shortcut="↑/↓" action="select" />, <KeyboardShortcutHint key="enter" shortcut="Enter" action="view" />, ...(currentSelection?.type === 'local_agent' && currentSelection.status !== 'running' && currentSelection.status !== 'pending' ? [<KeyboardShortcutHint key="resume" shortcut="Enter" action="resume" />] : []), ...(currentSelection?.type === 'in_process_teammate' && currentSelection.status === 'running' ? [<KeyboardShortcutHint key="foreground" shortcut="f" action="foreground" />] : []), ...((currentSelection?.type === 'local_bash' || currentSelection?.type === 'local_agent' || currentSelection?.type === 'in_process_teammate' || currentSelection?.type === 'local_workflow' || currentSelection?.type === 'monitor_mcp' || currentSelection?.type === 'dream' || currentSelection?.type === 'remote_agent') && currentSelection.status === 'running' ? [<KeyboardShortcutHint key="kill" shortcut="x" action="stop" />] : []), ...(agentTasks.some(t => t.status === 'running') ? [<KeyboardShortcutHint key="kill-all" shortcut={killAgentsShortcut} action="stop all agents" />] : []), <KeyboardShortcutHint key="esc" shortcut="←/Esc" action="close" />];
   const handleCancel = () => onDone('Background tasks dialog dismissed', {
     display: 'system'
   });
@@ -471,7 +521,16 @@ export function BackgroundTasksDialog({
                 </Box>
               </Box>}
 
-            {workflowTasks.length > 0 && <Box flexDirection="column" marginTop={teammateTasks.length > 0 || bashTasks.length > 0 || mcpMonitors.length > 0 || remoteSessions.length > 0 || agentTasks.length > 0 ? 1 : 0}>
+            {finishedAgents.length > 0 && <Box flexDirection="column" marginTop={teammateTasks.length > 0 || bashTasks.length > 0 || mcpMonitors.length > 0 || remoteSessions.length > 0 || agentTasks.length > 0 ? 1 : 0}>
+                <Text dimColor>
+                  <Text bold>{'  '}Earlier in this session</Text> ({finishedAgents.length})
+                </Text>
+                <Box flexDirection="column">
+                  {finishedAgents.map(item_9b => <Item key={item_9b.id} item={item_9b} isSelected={item_9b.id === currentSelection?.id} />)}
+                </Box>
+              </Box>}
+
+            {workflowTasks.length > 0 && <Box flexDirection="column" marginTop={teammateTasks.length > 0 || bashTasks.length > 0 || mcpMonitors.length > 0 || remoteSessions.length > 0 || agentTasks.length > 0 || finishedAgents.length > 0 ? 1 : 0}>
                 <Text dimColor>
                   <Text bold>{'  '}Workflows</Text> ({workflowTasks.length})
                 </Text>

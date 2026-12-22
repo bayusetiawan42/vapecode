@@ -205,6 +205,11 @@ export async function resumeAgentBackground({
     selectedAgent,
     setAppState: rootSetAppState,
     toolUseId: toolUseContext.toolUseId,
+    model: resolvedAgentModel,
+    effort:
+      selectedAgent.effort !== undefined
+        ? String(selectedAgent.effort)
+        : undefined,
   })
 
   const metadata = {

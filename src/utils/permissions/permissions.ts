@@ -54,6 +54,7 @@ import {
   type PermissionRuleFromEditableSettings,
   shouldAllowManagedPermissionRulesOnly,
 } from './permissionsLoader.js'
+import { toolInputMatchesRuleContent } from './toolParamRules.js'
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const classifierDecisionModule = feature('TRANSCRIPT_CLASSIFIER')
@@ -302,6 +303,35 @@ export function getAskRuleForTool(
 }
 
 /**
+ * Find a `Tool(param:value)` rule (official 2.1.178) matching this call's
+ * input — e.g. Agent(model:opus), Agent(fork). Returns the first rule in
+ * the given behavior list whose tool name matches and whose param content
+ * matches the input. `*` in the value matches any input (including the
+ * parameter being absent, via the fork shorthand / wildcard).
+ */
+export function getParamRuleForTool(
+  context: ToolPermissionContext,
+  tool: Pick<Tool, 'name' | 'mcpInfo'>,
+  input: Record<string, unknown>,
+  behavior: PermissionBehavior,
+): PermissionRule | null {
+  const rules =
+    behavior === 'deny'
+      ? getDenyRules(context)
+      : behavior === 'ask'
+        ? getAskRules(context)
+        : getAllowRules(context)
+  const toolName = getToolNameForPermissionCheck(tool)
+  return (
+    rules.find(
+      rule =>
+        rule.ruleValue.toolName === toolName &&
+        toolInputMatchesRuleContent(toolName, rule.ruleValue.ruleContent, input),
+    ) || null
+  )
+}
+
+/**
  * Check if a specific agent is denied via Agent(agentType) syntax.
  * For example, Agent(Explore) would deny the Explore agent.
  */
@@ -513,6 +543,22 @@ export const hasPermissionsToUseTool: CanUseToolFn = async (
           mode: 'dontAsk',
         },
         message: DONT_ASK_REJECT_MESSAGE(tool.name),
+      }
+    }
+    // permissions.denyInsteadOfPrompting (official 2.1.319): a tool call
+    // that would wait on a permission prompt is denied and the turn
+    // continues. Applies to the main session, subagents, and teammates —
+    // i.e. whenever an interactive dialog would otherwise be shown.
+    // bypassPermissions/auto modes never reach here with 'ask' from
+    // bypass (they allow/classify earlier); dontAsk handled above.
+    if (appState.toolPermissionContext.denyInsteadOfPrompting) {
+      return {
+        behavior: 'deny',
+        decisionReason: {
+          type: 'mode',
+          mode: appState.toolPermissionContext.mode,
+        },
+        message: `Permission prompt denied by permissions.denyInsteadOfPrompting — ${tool.name} was not run. Continue without it or ask the user to adjust permissions.`,
       }
     }
     // Apply auto mode: use AI classifier instead of prompting user
@@ -1182,6 +1228,25 @@ async function hasPermissionsToUseToolInner(
       decisionReason: {
         type: 'rule',
         rule: denyRule,
+      },
+      message: `Permission to use ${tool.name} has been denied.`,
+    }
+  }
+
+  // 1a2. Param-specific deny rules: Tool(param:value) (official 2.1.178),
+  // e.g. Agent(model:opus) blocks Opus subagents, Agent(fork) blocks forks.
+  const denyParamRule = getParamRuleForTool(
+    appState.toolPermissionContext,
+    tool,
+    input,
+    'deny',
+  )
+  if (denyParamRule) {
+    return {
+      behavior: 'deny',
+      decisionReason: {
+        type: 'rule',
+        rule: denyParamRule,
       },
       message: `Permission to use ${tool.name} has been denied.`,
     }

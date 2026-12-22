@@ -30,6 +30,28 @@ import type { PermissionUpdate } from '../../../utils/permissions/PermissionUpda
 import { hasPermissionsToUseTool } from '../../../utils/permissions/permissions.js'
 import type { PermissionContext } from '../PermissionContext.js'
 import { createResolveOnce } from '../PermissionContext.js'
+import { getAgentColor } from '../../../tools/AgentTool/agentColorManager.js'
+import { getAgentContext, isSubagentContext } from '../../../utils/agentContext.js'
+
+/**
+ * Worker badge for a subagent's permission prompt (official 2.1.186):
+ * background subagent prompts surface in the main session naming the
+ * asking agent. Name = subagent type from the tool-use context / ALS
+ * agent context; color = the agent-type color when one is assigned.
+ */
+function getSubagentWorkerBadge(
+  toolUseContext: PermissionContext['toolUseContext'],
+): { name: string; color: string } | undefined {
+  const agentType =
+    toolUseContext.agentType ??
+    (isSubagentContext(getAgentContext())
+      ? getAgentContext()?.subagentName
+      : undefined)
+  if (!agentType && !toolUseContext.agentId) return undefined
+  const name = agentType ?? 'subagent'
+  const themeColor = getAgentColor(name)
+  return { name, color: themeColor ?? 'cyan' }
+}
 
 type InteractivePermissionParams = {
   ctx: PermissionContext
@@ -98,6 +120,7 @@ function handleInteractivePermission(
     toolUseID: ctx.toolUseID,
     permissionResult: result,
     permissionPromptStartTimeMs,
+    workerBadge: getSubagentWorkerBadge(ctx.toolUseContext),
     ...(feature('BASH_CLASSIFIER')
       ? {
           classifierCheckInProgress:

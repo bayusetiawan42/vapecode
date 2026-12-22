@@ -30,7 +30,7 @@ const result = await Bun.build({
   // bun:bundle feature() gates enabled in vapecode (mirrors src/bun-bundle.ts
   // and the `dev` script's --feature flags). Without these, Bun inlines
   // feature('...') as false and the shim's Set is never consulted.
-  features: ["TRANSCRIPT_CLASSIFIER", "BUILTIN_EXPLORE_PLAN_AGENTS"],
+  features: ["TRANSCRIPT_CLASSIFIER", "BUILTIN_EXPLORE_PLAN_AGENTS", "FORK_SUBAGENT"],
   plugins: [
     {
       name: "vapecode-bundle-aliases-and-text",

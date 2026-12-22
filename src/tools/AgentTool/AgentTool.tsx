@@ -24,7 +24,7 @@ import { AbortError, errorMessage, toError } from '../../utils/errors.js';
 import type { CacheSafeParams } from '../../utils/forkedAgent.js';
 import { lazySchema } from '../../utils/lazySchema.js';
 import { createUserMessage, extractTextContent, isSyntheticMessage, normalizeMessages } from '../../utils/messages.js';
-import { EFFORT_LEVELS } from '../../utils/effort.js';
+import { EFFORT_LEVELS, resolveSubagentEffort } from '../../utils/effort.js';
 import { getAgentModel } from '../../utils/model/agent.js';
 import { permissionModeSchema } from '../../utils/permissions/PermissionMode.js';
 import type { PermissionResult } from '../../utils/permissions/PermissionResult.js';
@@ -420,6 +420,15 @@ export const AgentTool = buildTool({
 
     // Resolve agent params for logging (these are already resolved in runAgent)
     const resolvedAgentModel = getAgentModel(selectedAgent.model, toolUseContext.options.mainLoopModel, isForkPath ? undefined : model, permissionMode);
+    // Resolved effort for /tasks rows (official 2.1.243): same precedence
+    // runAgent applies — param > definition > SUBAGENT_EFFORT > session.
+    const resolvedAgentEffort = resolveSubagentEffort({
+      invocationEffort: isForkPath ? undefined : effortParam,
+      definitionEffort: selectedAgent.effort,
+      sessionEffort: appState.effortValue,
+      subagentModel: resolvedAgentModel,
+      sessionModel: toolUseContext.options.mainLoopModel,
+    });
     logEvent('tengu_agent_tool_selected', {
       agent_type: selectedAgent.agentType as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
       model: resolvedAgentModel as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
@@ -722,7 +731,9 @@ export const AgentTool = buildTool({
         // Don't link to parent's abort controller -- background agents should
         // survive when the user presses ESC to cancel the main thread.
         // They are killed explicitly via chat:killAgents.
-        toolUseId: toolUseContext.toolUseId
+        toolUseId: toolUseContext.toolUseId,
+        model: resolvedAgentModel,
+        effort: resolvedAgentEffort !== undefined ? String(resolvedAgentEffort) : undefined
       });
 
       // Register name → agentId for SendMessage routing. Post-registerAsyncAgent
@@ -860,7 +871,9 @@ export const AgentTool = buildTool({
             selectedAgent,
             setAppState: rootSetAppState,
             toolUseId: toolUseContext.toolUseId,
-            autoBackgroundMs: getAutoBackgroundMs() || undefined
+            autoBackgroundMs: getAutoBackgroundMs() || undefined,
+            model: resolvedAgentModel,
+            effort: resolvedAgentEffort !== undefined ? String(resolvedAgentEffort) : undefined
           });
           foregroundTaskId = registration.taskId;
           backgroundPromise = registration.backgroundSignal.then(() => ({

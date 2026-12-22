@@ -30,12 +30,22 @@ import type { BuiltInAgentDefinition } from './loadAgentsDir.js'
  * orchestration role and has its own delegation model.
  */
 export function isForkSubagentEnabled(): boolean {
-  if (feature('FORK_SUBAGENT')) {
-    if (isCoordinatorMode()) return false
-    if (getIsNonInteractiveSession()) return false
-    return true
+  if (!feature('FORK_SUBAGENT')) return false
+  // Official opt-out (docs "Turn fork mode off", on by default since
+  // 2.1.232 interactive / 2.1.302 everywhere ex-mcp-serve):
+  // CLAUDE_CODE_FORK_SUBAGENT=0 turns fork mode off — Claude may then wait
+  // for foreground subagents instead of backgrounding every spawn.
+  const env = process.env.CLAUDE_CODE_FORK_SUBAGENT
+  if (env !== undefined) {
+    const lower = env.toLowerCase()
+    if (lower === '0' || lower === 'false') return false
+    if (lower === '1' || lower === 'true') return true
   }
-  return false
+  if (isCoordinatorMode()) return false
+  // `claude mcp serve` never offers forks (official 2.1.302).
+  if (process.env.CLAUDE_CODE_ENTRYPOINT === 'mcp') return false
+  if (getIsNonInteractiveSession()) return false
+  return true
 }
 
 /** Synthetic agent type name used for analytics when the fork path fires. */
@@ -106,8 +116,20 @@ const FORK_PLACEHOLDER_RESULT = 'Fork started — processing in background'
  */
 export function buildForkedMessages(
   directive: string,
-  assistantMessage: AssistantMessage,
+  assistantMessage: AssistantMessage | undefined,
 ): MessageType[] {
+  // No seed assistant message (e.g. /subtask command launch, which is not a
+  // tool call): directive-only message; runAgent prepends the full parent
+  // history via forkContextMessages.
+  if (!assistantMessage) {
+    return [
+      createUserMessage({
+        content: [
+          { type: 'text' as const, text: buildChildMessage(directive) },
+        ],
+      }),
+    ]
+  }
   // Clone the assistant message to avoid mutating the original, keeping all
   // content blocks (thinking, text, and every tool_use)
   const fullAssistantMessage: AssistantMessage = {
