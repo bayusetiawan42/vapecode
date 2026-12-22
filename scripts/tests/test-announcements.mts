@@ -10,7 +10,7 @@ import { join } from 'node:path'
 
 // @ts-expect-error -- runtime module under src/
 const { parseAnnouncements, selectAnnouncements } = await import(
-  '../src/services/release/announcements.ts'
+  '../../src/services/release/announcements.ts'
 )
 
 let passed = 0
@@ -114,7 +114,7 @@ check('select: priority order and max-shows/once seen gating', () => {
 })
 
 check('repo file: fetches/announce.fetches parses; example stays future-gated', () => {
-  const content = readFileSync(join(import.meta.dir, '../fetches/announce.fetches'), 'utf8')
+  const content = readFileSync(join(import.meta.dir, '../../fetches/announce.fetches'), 'utf8')
   const all = parseAnnouncements(content)
   assert.ok(all.length >= 2, `expected >=2 announcements, got ${all.length}`)
   assert.ok(all.some(a => a.id === 'welcome-0.5.5'))

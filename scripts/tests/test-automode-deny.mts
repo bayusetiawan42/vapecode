@@ -11,11 +11,11 @@ import { join } from 'node:path'
 
 // @ts-expect-error -- runtime module under src/
 const { shouldPromptOnClassifierDeny } = await import(
-  '../src/utils/permissions/permissions.ts'
+  '../../src/utils/permissions/permissions.ts'
 )
 // @ts-expect-error -- runtime module under src/
 const { buildYoloRejectionMessage, buildClassifierUnavailableMessage } =
-  await import('../src/utils/messages.ts')
+  await import('../../src/utils/messages.ts')
 
 let passed = 0
 let checkChain: Promise<void> = Promise.resolve()
@@ -83,7 +83,7 @@ check('messages: classifier-unavailable guidance mentions quota/model', () => {
 
 check('source: blocked interactive path prompts with reason, headless denies', () => {
   const src = readFileSync(
-    join(import.meta.dir, '../src/utils/permissions/permissions.ts'),
+    join(import.meta.dir, '../../src/utils/permissions/permissions.ts'),
     'utf8',
   )
   assert.ok(src.includes('buildClassifierDenyPromptDecision'))
@@ -96,7 +96,7 @@ check('source: blocked interactive path prompts with reason, headless denies', (
 
 check('source: unavailable fail-closed prompts interactively before deny', () => {
   const src = readFileSync(
-    join(import.meta.dir, '../src/utils/permissions/permissions.ts'),
+    join(import.meta.dir, '../../src/utils/permissions/permissions.ts'),
     'utf8',
   )
   const failClosedIdx = src.indexOf('denying with retry guidance (fail closed)')

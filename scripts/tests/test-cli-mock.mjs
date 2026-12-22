@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 
-const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const requests = [];
 let turn = 0;
 
@@ -109,7 +109,7 @@ delete env.VAPECODE_MODELS_URL;
 
 const args = [
   "--preload",
-  "./scripts/bun-preload.mjs",
+  "./scripts/dev/bun-preload.mjs",
   "--feature=TRANSCRIPT_CLASSIFIER",
   "src/entrypoints/cli.tsx",
   "-p",

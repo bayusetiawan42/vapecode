@@ -42,16 +42,16 @@ clearEnv()
 
 // @ts-expect-error -- runtime module under src/
 const { scanSubagentOutput, wrapSubagentOutput, SUBAGENT_OUTPUT_HEADER } =
-  await import('../src/tools/AgentTool/outputScanning.ts')
+  await import('../../src/tools/AgentTool/outputScanning.ts')
 // @ts-expect-error -- runtime module under src/
 const { getAgentModel, isSubagentModelForced } =
-  await import('../src/utils/model/agent.ts')
+  await import('../../src/utils/model/agent.ts')
 // @ts-expect-error -- runtime module under src/
 const { resolveSubagentEffort, getSubagentEffortEnv } =
-  await import('../src/utils/model/effort.ts')
+  await import('../../src/utils/model/effort.ts')
 // @ts-expect-error -- runtime module under src/
 const { parseAgentFromMarkdown, parseAgentFromJson } =
-  await import('../src/tools/AgentTool/loadAgentsDir.ts')
+  await import('../../src/tools/AgentTool/loadAgentsDir.ts')
 // @ts-expect-error -- runtime module under src/
 const {
   acquireSubagentSlot,
@@ -60,22 +60,22 @@ const {
   getMaxSubagentSpawnDepth,
   getSpawnDepthForCaller,
   resetSpawnLimitsForTests,
-} = await import('../src/tools/AgentTool/spawnLimits.ts')
+} = await import('../../src/tools/AgentTool/spawnLimits.ts')
 // @ts-expect-error -- runtime module under src/
-const { getBuiltInAgents } = await import('../src/tools/AgentTool/builtInAgents.ts')
+const { getBuiltInAgents } = await import('../../src/tools/AgentTool/builtInAgents.ts')
 // @ts-expect-error -- runtime module under src/
-const { EXPLORE_AGENT } = await import('../src/tools/AgentTool/built-in/exploreAgent.ts')
+const { EXPLORE_AGENT } = await import('../../src/tools/AgentTool/built-in/exploreAgent.ts')
 // @ts-expect-error -- runtime module under src/
-const { PLAN_AGENT } = await import('../src/tools/AgentTool/built-in/planAgent.ts')
+const { PLAN_AGENT } = await import('../../src/tools/AgentTool/built-in/planAgent.ts')
 // @ts-expect-error -- runtime module under src/
 const { isAgentProgressSummariesEnabled, getSdkAgentProgressSummariesEnabled } =
-  await import('../src/bootstrap/state.ts')
+  await import('../../src/bootstrap/state.ts')
 // @ts-expect-error -- runtime module under src/
 const { isForwardSubagentTextEnabled } =
-  await import('../src/utils/queryHelpers.ts')
+  await import('../../src/utils/queryHelpers.ts')
 // @ts-expect-error -- runtime module under src/
 const { setAgentAutoCompactWindow, getEffectiveContextWindowSize } =
-  await import('../src/services/compact/autoCompact.ts')
+  await import('../../src/services/compact/autoCompact.ts')
 
 let passed = 0
 let checkChain: Promise<void> = Promise.resolve()
@@ -392,7 +392,7 @@ check('autocompact: per-agent window only lowers (2.1.296/2.1.312)', () => {
 // --- Fork mode gate (P3) ---------------------------------------------------
 // @ts-expect-error -- runtime module under src/
 const { isForkSubagentEnabled, buildForkedMessages } =
-  await import('../src/tools/AgentTool/forkSubagent.ts')
+  await import('../../src/tools/AgentTool/forkSubagent.ts')
 
 check('fork: env opt-out and mcp-serve exclusion (2.1.232/2.1.302)', () => {
   // Interactive by default in this harness (no session): explicit =1 wins.
@@ -419,7 +419,7 @@ check('subtask: command registered', async () => {
   // reading is gated), so verify the command definition + lazy load here.
   process.env.NODE_ENV = 'test'
   // @ts-expect-error -- runtime module under src/
-  const mod = await import('../src/commands/subtask/index.ts')
+  const mod = await import('../../src/commands/subtask/index.ts')
   const subtaskCmd = (mod as any).default
   assert.ok(subtaskCmd, 'subtask default export missing')
   assert.equal(subtaskCmd.name, 'subtask')
@@ -434,7 +434,7 @@ const {
   parseToolParamRule,
   toolInputMatchesRuleContent,
   isForkParamRule,
-} = await import('../src/utils/permissions/toolParamRules.ts')
+} = await import('../../src/utils/permissions/toolParamRules.ts')
 
 check('param rules: parse and match', () => {
   assert.deepEqual(parseToolParamRule('model:opus'), { param: 'model', value: 'opus' })
@@ -457,9 +457,9 @@ check('param rules: Agent(fork) shorthand matches fork calls only', () => {
 // --- denyInsteadOfPrompting (P3, 2.1.319) ----------------------------------
 check('denyInsteadOfPrompting: converts ask to deny', async () => {
   // @ts-expect-error -- runtime module under src/
-  const { hasPermissionsToUseTool } = await import('../src/utils/permissions/permissions.ts')
+  const { hasPermissionsToUseTool } = await import('../../src/utils/permissions/permissions.ts')
   // @ts-expect-error -- runtime module under src/
-  const { getEmptyToolPermissionContext } = await import('../src/tools/Tool.ts')
+  const { getEmptyToolPermissionContext } = await import('../../src/tools/Tool.ts')
   const tool: any = {
     name: 'Bash',
     aliases: [],

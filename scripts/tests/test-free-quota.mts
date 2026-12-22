@@ -260,8 +260,8 @@ try {
   delete process.env.VAPECODE_OPENHOP_HOP_TRIES
   delete process.env.VAPECODE_OPENHOP_ROTATION_BUDGET_MS
 
-  const egress = await import('../src/services/openhop/egress.ts')
-  const identity = await import('../src/services/openhop/identity.ts')
+  const egress = await import('../../src/services/openhop/egress.ts')
+  const identity = await import('../../src/services/openhop/identity.ts')
 
   const directUrl = `http://127.0.0.1:${upstreamPort}/openai/v1/chat/completions`
   const post = (message: string) =>
@@ -488,8 +488,8 @@ try {
 
   // 11. /openhop-turbo command toggles AppState and (under NODE_ENV=test)
   //     only the in-memory TEST_GLOBAL_CONFIG_FOR_TESTING.
-  const configModule = await import('../src/utils/settings/config.ts')
-  const turboCommand = await import('../src/commands/openhop-turbo/openhopTurbo.ts')
+  const configModule = await import('../../src/utils/settings/config.ts')
+  const turboCommand = await import('../../src/commands/openhop-turbo/openhopTurbo.ts')
   const commandNodeEnv = process.env.NODE_ENV
   process.env.NODE_ENV = 'test'
   try {
@@ -531,7 +531,7 @@ try {
     process.env.VAPECODE_OPENHOP_ROTATION = process.env.VAPECODE_OPENHOP_ROTATION || 'warp'
     const baseUrl = process.env.OPENCODE_BASE_URL || 'https://opencode.ai/inference'
     const model = process.env.OPENCODE_MODEL || 'opencode/deepseek-v4.1-flash-free'
-    const authModule = await import('../src/services/provider/auth.ts')
+    const authModule = await import('../../src/services/provider/auth.ts')
     const credential = await authModule.resolveOpenCodeCredential({
       providerID: 'opencode',
       provider: undefined,

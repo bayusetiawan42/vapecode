@@ -3,7 +3,7 @@
 import { readFileSync } from "node:fs";
 import { resolve as resolvePath } from "node:path";
 import { fileURLToPath } from "node:url";
-import "../src/macro.ts";
+import "../../src/macro.ts";
 
 const TEXT_EXTENSIONS = [".md", ".txt"];
 

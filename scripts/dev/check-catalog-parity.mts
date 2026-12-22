@@ -5,7 +5,7 @@
 // Defaults to scripts/fixtures/models-catalog.json (no network needed).
 import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { normalizeCatalog } from '../src/services/provider/catalogSync.ts'
+import { normalizeCatalog } from '../../src/services/provider/catalogSync.ts'
 
 const REFERENCE_DIR = join(
   process.cwd(),

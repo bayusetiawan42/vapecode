@@ -4,8 +4,8 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { createOpenCodeFetch } from '../src/services/provider/bridge.ts'
-import { applyOpenAIChatReasoning } from '../src/services/provider/protocols/openai-chat.ts'
+import { createOpenCodeFetch } from '../../src/services/provider/bridge.ts'
+import { applyOpenAIChatReasoning } from '../../src/services/provider/protocols/openai-chat.ts'
 
 // Test fixtures: isolate config/data dirs and use the local catalog fixture.
 const testConfigDir = mkdtempSync(join(tmpdir(), 'vapecode-bridge-config-'))
@@ -17,7 +17,7 @@ delete process.env.VAPECODE_SKIP_MODELS_SYNC
 delete process.env.VAPECODE_MODELS_URL
 process.env.VAPECODE_MODELS_PATH = resolve(
   dirname(fileURLToPath(import.meta.url)),
-  'fixtures/models-catalog.json',
+  '../fixtures/models-catalog.json',
 )
 process.env.VAPECODE_OPENHOP_DISABLE = '1'
 

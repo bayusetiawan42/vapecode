@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 
 const here = dirname(fileURLToPath(import.meta.url))
-const fixtureCatalog = resolve(here, 'fixtures/models-catalog.json')
+const fixtureCatalog = resolve(here, '../fixtures/models-catalog.json')
 const scratch = mkdtempSync(join(tmpdir(), 'vapecode-auto-mode-'))
 const configDir = join(scratch, 'config')
 const tempDir = join(scratch, 'tmp')
@@ -98,18 +98,18 @@ function classifierResponse(args: { thinking: string; shouldBlock: boolean; reas
 }
 
 // ---- Imports (after env is set) ----
-const state = await import('../src/bootstrap/state.ts')
-const permissionSetup = await import('../src/utils/permissions/permissionSetup.ts')
-const autoModeState = await import('../src/utils/permissions/autoModeState.ts')
-const nextMode = await import('../src/utils/permissions/getNextPermissionMode.ts')
-const yolo = await import('../src/utils/permissions/yoloClassifier.ts')
-const settings = await import('../src/utils/settings/settings.ts')
-const settingsCache = await import('../src/utils/settings/settingsCache.ts')
-const growthbook = await import('../src/services/analytics/growthbook.ts')
-const Tool = await import('../src/tools/Tool.ts')
-const modelUtil = await import('../src/utils/model/model.ts')
-const betas = await import('../src/utils/model/betas.ts')
-const messagesUtil = await import('../src/utils/messages.ts')
+const state = await import('../../src/bootstrap/state.ts')
+const permissionSetup = await import('../../src/utils/permissions/permissionSetup.ts')
+const autoModeState = await import('../../src/utils/permissions/autoModeState.ts')
+const nextMode = await import('../../src/utils/permissions/getNextPermissionMode.ts')
+const yolo = await import('../../src/utils/permissions/yoloClassifier.ts')
+const settings = await import('../../src/utils/settings/settings.ts')
+const settingsCache = await import('../../src/utils/settings/settingsCache.ts')
+const growthbook = await import('../../src/services/analytics/growthbook.ts')
+const Tool = await import('../../src/tools/Tool.ts')
+const modelUtil = await import('../../src/utils/model/model.ts')
+const betas = await import('../../src/utils/model/betas.ts')
+const messagesUtil = await import('../../src/utils/messages.ts')
 
 function resetAll() {
   state.resetStateForTests()
@@ -1079,14 +1079,14 @@ await new Promise(r => server.listen(0, '127.0.0.1', r))
 process.env.OPENCODE_BASE_URL = 'http://127.0.0.1:' + server.address().port + '/inference'
 process.env.OPENCODE_API_KEY = 'test-key'
 
-const state = await import(here + '/../src/bootstrap/state.ts')
-const permissionSetup = await import(here + '/../src/utils/permissions/permissionSetup.ts')
-const autoModeState = await import(here + '/../src/utils/permissions/autoModeState.ts')
-const yolo = await import(here + '/../src/utils/permissions/yoloClassifier.ts')
-const settings = await import(here + '/../src/utils/settings/settings.ts')
-const settingsCache = await import(here + '/../src/utils/settings/settingsCache.ts')
-const growthbook = await import(here + '/../src/services/analytics/growthbook.ts')
-const Tool = await import(here + '/../src/tools/Tool.ts')
+const state = await import(here + '/../../src/bootstrap/state.ts')
+const permissionSetup = await import(here + '/../../src/utils/permissions/permissionSetup.ts')
+const autoModeState = await import(here + '/../../src/utils/permissions/autoModeState.ts')
+const yolo = await import(here + '/../../src/utils/permissions/yoloClassifier.ts')
+const settings = await import(here + '/../../src/utils/settings/settings.ts')
+const settingsCache = await import(here + '/../../src/utils/settings/settingsCache.ts')
+const growthbook = await import(here + '/../../src/services/analytics/growthbook.ts')
+const Tool = await import(here + '/../../src/tools/Tool.ts')
 
 function reset() {
   state.resetStateForTests()
@@ -1313,7 +1313,7 @@ console.log('ANT_OK')
 `,
     )
     const res = spawnSync(process.execPath, ['--feature=TRANSCRIPT_CLASSIFIER', child], {
-      cwd: resolve(here, '..'),
+      cwd: resolve(here, '../..'),
       env: { ...process.env, USER_TYPE: 'ant' },
       encoding: 'utf8',
     })

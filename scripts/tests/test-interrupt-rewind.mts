@@ -15,14 +15,14 @@ const {
   createAssistantMessage,
   createAssistantAPIErrorMessage,
   createUserInterruptionMessage,
-} = await import('../src/utils/messages.ts')
+} = await import('../../src/utils/messages.ts')
 // @ts-expect-error -- runtime module under src/
 const { messagesAfterAreOnlySynthetic } = await import(
-  '../src/components/MessageSelector.tsx'
+  '../../src/components/MessageSelector.tsx'
 )
 // @ts-expect-error -- runtime module under src/
 const { getAssistantMessageFromError } = await import(
-  '../src/services/api/errors.ts'
+  '../../src/services/api/errors.ts'
 )
 // @ts-expect-error -- runtime module under src/
 const { APIError, APIUserAbortError } = await import('@anthropic-ai/sdk')
@@ -125,10 +125,10 @@ check('errors: ordinary APIError still becomes an assistant message', () => {
 check('bridge: aborted postProtocolRequest throws AbortError (no 499 response)', async () => {
   // @ts-expect-error -- runtime module under src/
   const { postProtocolRequest, resolveOpenCodeModel } = await import(
-    '../src/services/provider/route/transport.ts'
+    '../../src/services/provider/route/transport.ts'
   ).catch(async () => {
-    const transport = await import('../src/services/provider/route/transport.ts')
-    const config = await import('../src/services/provider/config.ts')
+    const transport = await import('../../src/services/provider/route/transport.ts')
+    const config = await import('../../src/services/provider/config.ts')
     return { postProtocolRequest: transport.postProtocolRequest, resolveOpenCodeModel: config.resolveOpenCodeModel }
   })
   const resolved: any =
@@ -156,7 +156,7 @@ check('source: protocol handlers rethrow aborts instead of returning 499', async
   ]
   for (const f of files) {
     const src = readFileSync(
-      join(import.meta.dir, `../src/services/provider/protocols/${f}`),
+      join(import.meta.dir, `../../src/services/provider/protocols/${f}`),
       'utf8',
     )
     assert.ok(src.includes('isAbortError'), `${f} must use isAbortError`)
@@ -169,7 +169,7 @@ check('source: withRetry rethrows APIUserAbortError immediately', async () => {
   const { readFileSync } = await import('node:fs')
   const { join } = await import('node:path')
   const src = readFileSync(
-    join(import.meta.dir, '../src/services/api/withRetry.ts'),
+    join(import.meta.dir, '../../src/services/api/withRetry.ts'),
     'utf8',
   )
   assert.ok(src.includes('if (error instanceof APIUserAbortError)'))

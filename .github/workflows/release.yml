@@ -138,7 +138,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          bun scripts/compress-release.mjs gzip "${{ matrix.asset }}"
+          bun scripts/release/compress-release.mjs gzip "${{ matrix.asset }}"
           rm -f "${{ matrix.asset }}"
 
       - uses: actions/upload-artifact@v4
@@ -169,25 +169,25 @@ jobs:
         run: |
           set -euo pipefail
           bun run build:standalone
-          bun scripts/compress-release.mjs gzip dist/vapecode.mjs
+          bun scripts/release/compress-release.mjs gzip dist/vapecode.mjs
           cp dist/vapecode.mjs.gz artifacts/vapecode.mjs.gz
           cp install.sh artifacts/install.sh
           cp install.ps1 artifacts/install.ps1
-          cp scripts/update.sh artifacts/update.sh
-          cp scripts/update.ps1 artifacts/update.ps1
+          cp scripts/release/update.sh artifacts/update.sh
+          cp scripts/release/update.ps1 artifacts/update.ps1
 
       - name: Validate installer and updater scripts
         shell: bash
         run: |
           set -euo pipefail
           sh -n install.sh
-          sh -n scripts/update.sh
+          sh -n scripts/release/update.sh
           if command -v dash >/dev/null 2>&1; then
             dash -n install.sh
-            dash -n scripts/update.sh
+            dash -n scripts/release/update.sh
           fi
           if command -v pwsh >/dev/null 2>&1; then
-            pwsh -NoProfile -Command '$e = $null; $t = $null; foreach ($f in @("install.ps1", "scripts/update.ps1")) { [void][System.Management.Automation.Language.Parser]::ParseFile($f, [ref]$t, [ref]$e); if ($e -and $e.Count) { $e | ForEach-Object { Write-Error $_.Message }; exit 1 } }'
+            pwsh -NoProfile -Command '$e = $null; $t = $null; foreach ($f in @("install.ps1", "scripts/release/update.ps1")) { [void][System.Management.Automation.Language.Parser]::ParseFile($f, [ref]$t, [ref]$e); if ($e -and $e.Count) { $e | ForEach-Object { Write-Error $_.Message }; exit 1 } }'
           fi
 
       - name: Clean raw artifacts and generate checksums
@@ -199,15 +199,15 @@ jobs:
                 artifacts/vapecode-darwin-x64 \
                 artifacts/vapecode-windows-x64.exe \
                 artifacts/vapecode.mjs
-          bun scripts/compress-release.mjs sums artifacts
-          bun scripts/check-release-assets.mjs artifacts
+          bun scripts/release/compress-release.mjs sums artifacts
+          bun scripts/release/check-release-assets.mjs artifacts
           ls -lh artifacts
           cat artifacts/SHA256SUMS
 
       - name: Extract release notes from CHANGELOG
         run: |
           set -euo pipefail
-          VERSION="${GITHUB_REF_NAME#v}" bun scripts/extract-release-notes.mjs
+          VERSION="${GITHUB_REF_NAME#v}" bun scripts/release/extract-release-notes.mjs
 
       - name: Publish release
         uses: softprops/action-gh-release@v2

@@ -17,7 +17,7 @@ delete process.env.VAPECODE_SKIP_MODELS_SYNC
 delete process.env.VAPECODE_MODELS_URL
 process.env.VAPECODE_MODELS_PATH = resolve(
   dirname(fileURLToPath(import.meta.url)),
-  'fixtures/models-catalog.json',
+  '../fixtures/models-catalog.json',
 )
 delete process.env.OPENCODE_API_KEY
 delete process.env.OPENCODE_CONSOLE_URL
@@ -317,13 +317,13 @@ try {
   const baseUrl = `http://127.0.0.1:${address.port}`
   process.env.OPENCODE_CONSOLE_URL = baseUrl
 
-  const connect = await import('../src/services/provider/connect.ts')
-  const auth = await import('../src/services/provider/auth.ts')
-  const plan = await import('../src/services/provider/plan.ts')
-  const modelOptions = await import('../src/utils/model/modelOptions.ts')
-  const catalog = await import('../src/services/provider/catalogSync.ts')
-  const config = await import('../src/services/provider/config.ts')
-  const bridge = await import('../src/services/provider/bridge.ts')
+  const connect = await import('../../src/services/provider/connect.ts')
+  const auth = await import('../../src/services/provider/auth.ts')
+  const plan = await import('../../src/services/provider/plan.ts')
+  const modelOptions = await import('../../src/utils/model/modelOptions.ts')
+  const catalog = await import('../../src/services/provider/catalogSync.ts')
+  const config = await import('../../src/services/provider/config.ts')
+  const bridge = await import('../../src/services/provider/bridge.ts')
   const bridgeFetch = bridge.createOpenCodeFetch()
 
   await plan.getOpenCodePlanStatus().then(status => assert.equal(status, 'unknown'))
@@ -575,7 +575,7 @@ try {
   const dbPath = join(dataDir, 'opencode.db')
   mkdirSync(dataDir, { recursive: true })
   {
-    const { DatabaseSync } = await import('../src/utils/sqlite.ts')
+    const { DatabaseSync } = await import('../../src/utils/sqlite.ts')
     const db = new DatabaseSync(dbPath)
     db.exec(
       'CREATE TABLE IF NOT EXISTS credential (id TEXT PRIMARY KEY, integration_id TEXT, value TEXT, active INTEGER, time_created INTEGER, time_updated INTEGER)',

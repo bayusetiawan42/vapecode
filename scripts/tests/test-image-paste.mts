@@ -17,16 +17,16 @@ import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 
 // @ts-expect-error -- runtime module under src/
-const { parseMultipleKeypresses, INITIAL_STATE } = await import('../src/ink/parse-keypress.ts')
+const { parseMultipleKeypresses, INITIAL_STATE } = await import('../../src/ink/parse-keypress.ts')
 // @ts-expect-error -- runtime module under src/
-const { DEFAULT_BINDINGS } = await import('../src/keybindings/defaultBindings.ts')
+const { DEFAULT_BINDINGS } = await import('../../src/keybindings/defaultBindings.ts')
 // @ts-expect-error -- runtime module under src/
-const { parseBindings } = await import('../src/keybindings/parser.ts')
+const { parseBindings } = await import('../../src/keybindings/parser.ts')
 // @ts-expect-error -- runtime module under src/
-const { resolveKey } = await import('../src/keybindings/resolver.ts')
+const { resolveKey } = await import('../../src/keybindings/resolver.ts')
 // @ts-expect-error -- runtime module under src/
 const { hasImageInClipboard, getImageFromClipboard, getClipboardText } =
-  await import('../src/utils/ui/images/imagePaste.ts')
+  await import('../../src/utils/ui/images/imagePaste.ts')
 
 let passed = 0
 let checkChain: Promise<void> = Promise.resolve()
@@ -157,13 +157,13 @@ if (process.platform === 'win32' || process.platform === 'linux') {
 
 // --- Source guards -----------------------------------------------------------
 check('source: usePasteHandler empty-paste path is not macOS-gated', () => {
-  const src = readFileSync(join(import.meta.dir, '../src/hooks/usePasteHandler.ts'), 'utf8')
+  const src = readFileSync(join(import.meta.dir, '../../src/hooks/usePasteHandler.ts'), 'utf8')
   assert.ok(!src.includes('isFromPaste && input.length === 0 && isMacOS'))
   assert.ok(!src.includes('isMacOS && onImagePaste && pastedText.length === 0'))
 })
 
 check('source: hasImageInClipboard has no non-darwin hard false', () => {
-  const src = readFileSync(join(import.meta.dir, '../src/utils/ui/images/imagePaste.ts'), 'utf8')
+  const src = readFileSync(join(import.meta.dir, '../../src/utils/ui/images/imagePaste.ts'), 'utf8')
   const fn = src.slice(src.indexOf('export async function hasImageInClipboard'))
   const body = fn.slice(0, fn.indexOf('\n}\n'))
   assert.ok(

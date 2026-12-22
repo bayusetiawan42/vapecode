@@ -1,11 +1,11 @@
 // Builds a single-file standalone Vapecode CLI bundle using Bun.build.
-// Usage: bun scripts/build-standalone.mjs [--out dist/vapecode.mjs]
+// Usage: bun scripts/build/build-standalone.mjs [--out dist/vapecode.mjs]
 import { readFileSync } from "node:fs";
 import { mkdir, stat, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const outArgIndex = process.argv.indexOf("--out");
 const outFile = resolve(
   root,

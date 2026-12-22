@@ -393,7 +393,7 @@ try {
   delete process.env.VAPECODE_SKIP_MODELS_SYNC
   process.env.VAPECODE_MODELS_PATH = resolve(
     dirname(fileURLToPath(import.meta.url)),
-    'fixtures/models-catalog.json',
+    '../fixtures/models-catalog.json',
   )
   process.env.OPENCODE_DATA_DIR = join(tempRoot, 'data')
   process.env.OPENCODE_CONFIG_DIR = join(tempRoot, 'config')
@@ -430,11 +430,11 @@ try {
     delete process.env[key]
   }
 
-  const { createOpenCodeFetch } = await import('../src/services/provider/bridge.ts')
-  const connect = await import('../src/services/provider/connect.ts')
-  const catalog = await import('../src/services/provider/catalogSync.ts')
-  const egress = await import('../src/services/openhop/egress.ts')
-  const identity = await import('../src/services/openhop/identity.ts')
+  const { createOpenCodeFetch } = await import('../../src/services/provider/bridge.ts')
+  const connect = await import('../../src/services/provider/connect.ts')
+  const catalog = await import('../../src/services/provider/catalogSync.ts')
+  const egress = await import('../../src/services/openhop/egress.ts')
+  const identity = await import('../../src/services/openhop/identity.ts')
 
   // 0a0. Turbo resolution: with no env override and an unreadable global
   //      config (standalone tests never enableConfigs), turbo defaults ON
@@ -594,7 +594,7 @@ try {
   assert.equal(response.status, 200)
   assert.equal(upstreamRequests.length, upstreamBeforeFreeConnect + 1)
   assert.equal(upstreamRequests[upstreamBeforeFreeConnect].authorization, 'Bearer public')
-  const { openCodeProjectId } = await import('../src/services/provider/route/headers.ts')
+  const { openCodeProjectId } = await import('../../src/services/provider/route/headers.ts')
   assert.equal(
     openCodeProjectId(String.raw`C:\Users\bayus\AppData\Local\openhop\guard\ip-test`),
     'd2123ffdb03ac00bc0d53ca2c1201cf788ecd47b',
@@ -782,7 +782,7 @@ try {
   }
 
   // 9. Shared host/port parser handles bracketed and bare IPv6 literals.
-  const torModule = await import('../src/services/openhop/tor.ts')
+  const torModule = await import('../../src/services/openhop/tor.ts')
   const parseHostPort = (torModule as any).parseHostPort as
     | ((value: string, fallbackPort: number) => { host: string; port: number })
     | undefined
@@ -1158,7 +1158,7 @@ try {
   console.log('PASS OpenCode hosts fail closed without a usable egress proxy')
 
   // 17. WARP command timeout kills the whole process tree and resolves with bounded wait.
-  const warpModule = await import('../src/services/openhop/warp.ts')
+  const warpModule = await import('../../src/services/openhop/warp.ts')
   const runCommand = (warpModule as any).runCommand as
     | ((
         file: string,

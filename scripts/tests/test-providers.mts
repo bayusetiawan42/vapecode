@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { resetCatalogState } from '../src/services/provider/catalogSync.ts'
+import { resetCatalogState } from '../../src/services/provider/catalogSync.ts'
 
 const tempRoot = mkdtempSync(join(tmpdir(), 'vapecode-providers-'))
 const dataDir = join(tempRoot, 'data')
@@ -25,11 +25,11 @@ delete process.env.GEMINI_API_KEY
 delete process.env.GOOGLE_GENERATIVE_AI_API_KEY
 delete process.env.OPENROUTER_API_KEY
 
-const catalog = await import('../src/services/provider/catalogSync.ts')
-const config = await import('../src/services/provider/config.ts')
-const bridge = await import('../src/services/provider/bridge.ts')
-const auth = await import('../src/services/provider/auth.ts')
-const modelOptions = await import('../src/utils/model/modelOptions.ts')
+const catalog = await import('../../src/services/provider/catalogSync.ts')
+const config = await import('../../src/services/provider/config.ts')
+const bridge = await import('../../src/services/provider/bridge.ts')
+const auth = await import('../../src/services/provider/auth.ts')
+const modelOptions = await import('../../src/utils/model/modelOptions.ts')
 
 resetCatalogState()
 

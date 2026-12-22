@@ -18,7 +18,7 @@ await mkdir(resolve(root, "dist"), { recursive: true });
 try {
   await stat(bundlePath);
 } catch {
-  execFileSync(process.execPath, [resolve(root, "scripts/build-standalone.mjs"), "--out", "dist/vapecode.mjs"], {
+  execFileSync(process.execPath, [resolve(root, "scripts/build/build-standalone.mjs"), "--out", "dist/vapecode.mjs"], {
     stdio: "inherit",
     cwd: root,
   });
