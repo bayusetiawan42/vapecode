@@ -2,8 +2,8 @@ import { randomUUID } from 'crypto'
 import { basename } from 'path'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { logEvent } from 'src/services/analytics/index.js'
-import { readFileSync } from 'src/utils/fileRead.js'
-import { expandPath } from 'src/utils/path.js'
+import { readFileSync } from 'src/utils/filePersistence/fileRead.js'
+import { expandPath } from 'src/utils/filePersistence/path.js'
 import type { PermissionOption } from '../components/permissions/FilePermissionDialog/permissionOptions.js'
 import type {
   MCPServerConnection,
@@ -16,17 +16,17 @@ import {
   getEditsForPatch,
   getPatchForEdits,
 } from '../tools/FileEditTool/utils.js'
-import { getGlobalConfig } from '../utils/config.js'
-import { getPatchFromContents } from '../utils/diff.js'
-import { isENOENT } from '../utils/errors.js'
+import { getGlobalConfig } from '../utils/settings/config.js'
+import { getPatchFromContents } from '../utils/filePersistence/diff.js'
+import { isENOENT } from '../utils/telemetry/errors.js'
 import {
   callIdeRpc,
   getConnectedIdeClient,
   getConnectedIdeName,
   hasAccessToIDEExtensionDiffFeature,
-} from '../utils/ide.js'
-import { WindowsToWSLConverter } from '../utils/idePathConversion.js'
-import { logError } from '../utils/log.js'
+} from '../utils/editor/ide.js'
+import { WindowsToWSLConverter } from '../utils/editor/idePathConversion.js'
+import { logError } from '../utils/telemetry/log.js'
 import { getPlatform } from '../utils/platform.js'
 
 type Props = {

@@ -34,19 +34,19 @@ import {
   type AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
   logEvent,
 } from 'src/services/analytics/index.js'
-import { getMaxVersion, shouldSkipVersion } from '../autoUpdater.js'
+import { getMaxVersion, shouldSkipVersion } from '../../services/release/autoUpdater.js'
 import { registerCleanup } from '../cleanupRegistry.js'
-import { getGlobalConfig, saveGlobalConfig } from '../config.js'
-import { logForDebugging } from '../debug.js'
-import { getCurrentInstallationType } from '../doctorDiagnostic.js'
-import { env } from '../env.js'
-import { envDynamic } from '../envDynamic.js'
-import { isEnvTruthy } from '../envUtils.js'
-import { errorMessage, getErrnoCode, isENOENT, toError } from '../errors.js'
+import { getGlobalConfig, saveGlobalConfig } from '../settings/config.js'
+import { logForDebugging } from '../telemetry/debug.js'
+import { getCurrentInstallationType } from '../telemetry/doctorDiagnostic.js'
+import { env } from '../settings/env.js'
+import { envDynamic } from '../settings/envDynamic.js'
+import { isEnvTruthy } from '../settings/envUtils.js'
+import { errorMessage, getErrnoCode, isENOENT, toError } from '../telemetry/errors.js'
 import { execFileNoThrowWithCwd } from '../shell/execFileNoThrow.js'
-import { getShellType } from '../localInstaller.js'
-import * as lockfile from '../lockfile.js'
-import { logError } from '../log.js'
+import { getShellType } from '../../services/release/localInstaller.js'
+import * as lockfile from '../filePersistence/lockfile.js'
+import { logError } from '../telemetry/log.js'
 import { gt, gte } from '../semver.js'
 import {
   filterClaudeAliases,
@@ -60,7 +60,7 @@ import {
   getXDGCacheHome,
   getXDGDataHome,
   getXDGStateHome,
-} from '../xdg.js'
+} from '../settings/xdg.js'
 import { downloadVersion, getLatestVersion } from './download.js'
 import {
   acquireProcessLifetimeLock,

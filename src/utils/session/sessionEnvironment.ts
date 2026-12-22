@@ -1,9 +1,9 @@
 import { mkdir, readdir, readFile, writeFile } from 'fs/promises'
 import { join } from 'path'
 import { getSessionId } from '../../bootstrap/state.js'
-import { logForDebugging } from '../debug.js'
-import { getClaudeConfigHomeDir } from '../envUtils.js'
-import { errorMessage, getErrnoCode } from '../errors.js'
+import { logForDebugging } from '../telemetry/debug.js'
+import { getClaudeConfigHomeDir } from '../settings/envUtils.js'
+import { errorMessage, getErrnoCode } from '../telemetry/errors.js'
 import { getPlatform } from '../platform.js'
 
 // Cache states:

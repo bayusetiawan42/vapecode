@@ -7,10 +7,10 @@ import {
   parseArgumentNames,
   substituteArguments,
 } from '../argumentSubstitution.js'
-import { logForDebugging } from '../debug.js'
+import { logForDebugging } from '../telemetry/debug.js'
 import { EFFORT_LEVELS, parseEffortValue } from '../model/effort.js'
-import { isBareMode } from '../envUtils.js'
-import { isENOENT } from '../errors.js'
+import { isBareMode } from '../settings/envUtils.js'
+import { isENOENT } from '../telemetry/errors.js'
 import {
   coerceDescriptionToString,
   type FrontmatterData,
@@ -18,7 +18,7 @@ import {
   parseFrontmatter,
   parseShellFrontmatter,
 } from '../frontmatterParser.js'
-import { getFsImplementation, isDuplicatePath } from '../fsOperations.js'
+import { getFsImplementation, isDuplicatePath } from '../filePersistence/fsOperations.js'
 import {
   extractDescriptionFromMarkdown,
   parseSlashCommandToolsFromFrontmatter,

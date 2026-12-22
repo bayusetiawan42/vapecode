@@ -4,10 +4,10 @@ import type {
   StdoutMessage,
 } from 'src/entrypoints/sdk/controlTypes.js'
 import { decodeJwtExpiry } from '../../bridge/jwtUtils.js'
-import { logForDebugging } from '../../utils/debug.js'
-import { logForDiagnosticsNoPII } from '../../utils/diagLogs.js'
-import { errorMessage, getErrnoCode } from '../../utils/errors.js'
-import { createAxiosInstance } from '../../utils/proxy.js'
+import { logForDebugging } from '../../utils/telemetry/debug.js'
+import { logForDiagnosticsNoPII } from '../../utils/telemetry/diagLogs.js'
+import { errorMessage, getErrnoCode } from '../../utils/telemetry/errors.js'
+import { createAxiosInstance } from '../../utils/settings/proxy.js'
 import {
   registerSessionActivityCallback,
   unregisterSessionActivityCallback,

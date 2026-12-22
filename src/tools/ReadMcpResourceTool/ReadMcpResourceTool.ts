@@ -9,8 +9,8 @@ import { lazySchema } from '../../utils/lazySchema.js'
 import {
   getBinaryBlobSavedMessage,
   persistBinaryContent,
-} from '../../utils/mcpOutputStorage.js'
-import { jsonStringify } from '../../utils/slowOperations.js'
+} from '../../utils/mcp/mcpOutputStorage.js'
+import { jsonStringify } from '../../utils/telemetry/slowOperations.js'
 import { isOutputLineTruncated } from '../../utils/ui/terminal.js'
 import { DESCRIPTION, PROMPT } from './prompt.js'
 import {

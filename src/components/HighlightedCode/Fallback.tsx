@@ -3,9 +3,9 @@ import { extname } from 'path';
 import React, { Suspense, use, useMemo } from 'react';
 import { Ansi, Text } from '../../ink.js';
 import { getCliHighlightPromise } from '../../utils/ui/cliHighlight.js';
-import { logForDebugging } from '../../utils/debug.js';
-import { convertLeadingTabsToSpaces } from '../../utils/file.js';
-import { hashPair } from '../../utils/hash.js';
+import { logForDebugging } from '../../utils/telemetry/debug.js';
+import { convertLeadingTabsToSpaces } from '../../utils/filePersistence/file.js';
+import { hashPair } from '../../utils/telemetry/hash.js';
 type Props = {
   code: string;
   filePath: string;

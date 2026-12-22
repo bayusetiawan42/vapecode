@@ -9,10 +9,10 @@ import {
   parseAnnouncements,
   selectAnnouncements,
   type Announcement,
-} from '../../utils/announcements.js';
+} from '../../services/release/announcements.js';
 import { color } from '../design-system/color.js';
 import { resolveThemeSetting } from 'src/utils/ui/systemTheme.js';
-import { getGlobalConfig } from 'src/utils/config.js';
+import { getGlobalConfig } from 'src/utils/settings/config.js';
 import { UP_ARROW } from '../../constants/figures.js';
 
 type Segment = { text: string; color?: string; dim?: boolean; bold?: boolean };

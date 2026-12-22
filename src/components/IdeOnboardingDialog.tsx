@@ -1,11 +1,11 @@
 import { c as _c } from "react/compiler-runtime";
 import React from 'react';
-import { envDynamic } from 'src/utils/envDynamic.js';
+import { envDynamic } from 'src/utils/settings/envDynamic.js';
 import { Box, Text } from '../ink.js';
 import { useKeybindings } from '../keybindings/useKeybinding.js';
-import { getGlobalConfig, saveGlobalConfig } from '../utils/config.js';
-import { env } from '../utils/env.js';
-import { getTerminalIdeType, type IDEExtensionInstallationStatus, isJetBrainsIde, toIDEDisplayName } from '../utils/ide.js';
+import { getGlobalConfig, saveGlobalConfig } from '../utils/settings/config.js';
+import { env } from '../utils/settings/env.js';
+import { getTerminalIdeType, type IDEExtensionInstallationStatus, isJetBrainsIde, toIDEDisplayName } from '../utils/editor/ide.js';
 import { Dialog } from './design-system/Dialog.js';
 interface Props {
   onDone: () => void;

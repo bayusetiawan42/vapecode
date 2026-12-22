@@ -4,8 +4,8 @@ import {
   requestTeammateShutdown,
 } from '../../../tasks/InProcessTeammateTask/InProcessTeammateTask.js'
 import { parseAgentId } from '../../task/agentId.js'
-import { logForDebugging } from '../../debug.js'
-import { jsonStringify } from '../../slowOperations.js'
+import { logForDebugging } from '../../telemetry/debug.js'
+import { jsonStringify } from '../../telemetry/slowOperations.js'
 import {
   createShutdownRequestMessage,
   writeToMailbox,

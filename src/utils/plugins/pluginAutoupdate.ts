@@ -11,10 +11,10 @@
  */
 
 import { updatePluginOp } from '../../services/plugins/pluginOperations.js'
-import { shouldSkipPluginAutoupdate } from '../config.js'
-import { logForDebugging } from '../debug.js'
-import { errorMessage } from '../errors.js'
-import { logError } from '../log.js'
+import { shouldSkipPluginAutoupdate } from '../settings/config.js'
+import { logForDebugging } from '../telemetry/debug.js'
+import { errorMessage } from '../telemetry/errors.js'
+import { logError } from '../telemetry/log.js'
 import {
   getPendingUpdatesDetails,
   hasPendingUpdates,

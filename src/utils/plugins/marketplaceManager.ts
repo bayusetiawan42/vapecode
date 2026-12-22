@@ -24,19 +24,19 @@ import isEqual from 'lodash-es/isEqual.js'
 import memoize from 'lodash-es/memoize.js'
 import { basename, dirname, isAbsolute, join, resolve, sep } from 'path'
 import { getFeatureValue_CACHED_MAY_BE_STALE } from '../../services/analytics/growthbook.js'
-import { logForDebugging } from '../debug.js'
-import { isEnvTruthy } from '../envUtils.js'
+import { logForDebugging } from '../telemetry/debug.js'
+import { isEnvTruthy } from '../settings/envUtils.js'
 import {
   ConfigParseError,
   errorMessage,
   getErrnoCode,
   isENOENT,
   toError,
-} from '../errors.js'
+} from '../telemetry/errors.js'
 import { execFileNoThrow, execFileNoThrowWithCwd } from '../shell/execFileNoThrow.js'
-import { getFsImplementation } from '../fsOperations.js'
+import { getFsImplementation } from '../filePersistence/fsOperations.js'
 import { gitExe } from '../git/git.js'
-import { logError } from '../log.js'
+import { logError } from '../telemetry/log.js'
 import {
   getInitialSettings,
   getSettingsForSource,
@@ -47,7 +47,7 @@ import {
   jsonParse,
   jsonStringify,
   writeFileSync_DEPRECATED,
-} from '../slowOperations.js'
+} from '../telemetry/slowOperations.js'
 import {
   getAddDirEnabledPlugins,
   getAddDirExtraMarketplaces,

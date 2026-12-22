@@ -38,14 +38,14 @@ import {
   getDeferredToolsDeltaAttachment,
   getMcpInstructionsDeltaAttachment,
 } from '../../utils/attachments.js'
-import { getMemoryPath } from '../../utils/config.js'
+import { getMemoryPath } from '../../utils/settings/config.js'
 import { COMPACT_MAX_OUTPUT_TOKENS } from '../../utils/model/context.js'
 import {
   analyzeContext,
   tokenStatsToStatsigMetrics,
 } from '../../utils/model/contextAnalysis.js'
-import { logForDebugging } from '../../utils/debug.js'
-import { hasExactErrorMessage } from '../../utils/errors.js'
+import { logForDebugging } from '../../utils/telemetry/debug.js'
+import { hasExactErrorMessage } from '../../utils/telemetry/errors.js'
 import { cacheToObject } from '../../utils/session/fileStateCache.js'
 import {
   type CacheSafeParams,
@@ -55,7 +55,7 @@ import {
   executePostCompactHooks,
   executePreCompactHooks,
 } from '../../utils/hooks.js'
-import { logError } from '../../utils/log.js'
+import { logError } from '../../utils/telemetry/log.js'
 import { MEMORY_TYPE_VALUES } from '../../utils/memory/types.js'
 import {
   createCompactBoundaryMessage,
@@ -66,7 +66,7 @@ import {
   isCompactBoundaryMessage,
   normalizeMessagesForAPI,
 } from '../../utils/messages.js'
-import { expandPath } from '../../utils/path.js'
+import { expandPath } from '../../utils/filePersistence/path.js'
 import { getPlan, getPlanFilePath } from '../../utils/plans.js'
 import {
   isSessionActivityTrackingActive,
@@ -78,9 +78,9 @@ import {
   reAppendSessionMetadata,
 } from '../../utils/session/sessionStorage.js'
 import { sleep } from '../../utils/sleep.js'
-import { jsonStringify } from '../../utils/slowOperations.js'
+import { jsonStringify } from '../../utils/telemetry/slowOperations.js'
 /* eslint-enable @typescript-eslint/no-require-imports */
-import { asSystemPrompt } from '../../utils/systemPromptType.js'
+import { asSystemPrompt } from '../../utils/messages/systemPromptType.js'
 import { getTaskOutputPath } from '../../utils/task/diskOutput.js'
 import {
   getTokenUsage,

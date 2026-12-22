@@ -9,7 +9,7 @@ import ScrollBox, { type ScrollBoxHandle } from '../ink/components/ScrollBox.js'
 import instances from '../ink/instances.js';
 import { Box, Text } from '../ink.js';
 import type { Message } from '../types/message.js';
-import { openBrowser, openPath } from '../utils/browser.js';
+import { openBrowser, openPath } from '../utils/editor/browser.js';
 import { isFullscreenEnvEnabled } from '../utils/ui/fullscreen.js';
 import { plural } from '../utils/ui/stringUtils.js';
 import { isNullRenderingAttachment } from './messages/nullRenderingAttachments.js';

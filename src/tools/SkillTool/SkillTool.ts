@@ -25,7 +25,7 @@ import type {
   SystemMessage,
   UserMessage,
 } from 'src/types/message.js'
-import { logForDebugging } from 'src/utils/debug.js'
+import { logForDebugging } from 'src/utils/telemetry/debug.js'
 import type { PermissionDecision } from 'src/utils/permissions/PermissionResult.js'
 import { getRuleByContentsForTool } from 'src/utils/permissions/permissions.js'
 import {
@@ -47,7 +47,7 @@ import {
   logEvent,
 } from '../../services/analytics/index.js'
 import { getAgentContext } from '../../utils/task/agentContext.js'
-import { errorMessage } from '../../utils/errors.js'
+import { errorMessage } from '../../utils/telemetry/errors.js'
 import {
   extractResultText,
   prepareForkedCommandContext,

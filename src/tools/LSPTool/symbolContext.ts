@@ -1,7 +1,7 @@
-import { logForDebugging } from '../../utils/debug.js'
+import { logForDebugging } from '../../utils/telemetry/debug.js'
 import { truncate } from '../../utils/ui/format.js'
-import { getFsImplementation } from '../../utils/fsOperations.js'
-import { expandPath } from '../../utils/path.js'
+import { getFsImplementation } from '../../utils/filePersistence/fsOperations.js'
+import { expandPath } from '../../utils/filePersistence/path.js'
 
 const MAX_READ_BYTES = 64 * 1024
 

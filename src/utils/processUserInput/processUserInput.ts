@@ -35,7 +35,7 @@ import {
   createAttachmentMessage,
   getAttachmentMessages,
 } from '../attachments.js'
-import type { PastedContent } from '../config.js'
+import type { PastedContent } from '../settings/config.js'
 import type { EffortValue } from '../model/effort.js'
 import { toArray } from '../generators.js'
 import {
@@ -45,14 +45,14 @@ import {
 import {
   createImageMetadataText,
   maybeResizeAndDownsampleImageBlock,
-} from '../imageResizer.js'
-import { storeImages } from '../imageStore.js'
+} from '../ui/images/imageResizer.js'
+import { storeImages } from '../ui/images/imageStore.js'
 import {
   createCommandInputMessage,
   createSystemMessage,
   createUserMessage,
 } from '../messages.js'
-import { queryCheckpoint } from '../queryProfiler.js'
+import { queryCheckpoint } from '../telemetry/queryProfiler.js'
 import { parseSlashCommand } from '../slashCommandParsing.js'
 import {
   hasUltraplanKeyword,

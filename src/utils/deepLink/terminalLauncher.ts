@@ -13,8 +13,8 @@
 
 import { spawn } from 'child_process'
 import { basename } from 'path'
-import { getGlobalConfig } from '../config.js'
-import { logForDebugging } from '../debug.js'
+import { getGlobalConfig } from '../settings/config.js'
+import { logForDebugging } from '../telemetry/debug.js'
 import { execFileNoThrow } from '../shell/execFileNoThrow.js'
 import { which } from '../shell/which.js'
 

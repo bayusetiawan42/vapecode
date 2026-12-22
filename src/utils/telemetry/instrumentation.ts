@@ -44,19 +44,19 @@ import {
   getSubscriptionType,
   is1PApiCustomer,
   isClaudeAISubscriber,
-} from 'src/utils/auth.js'
+} from 'src/utils/settings/auth.js'
 import { getPlatform, getWslVersion } from 'src/utils/platform.js'
 
-import { getCACertificates } from '../caCerts.js'
+import { getCACertificates } from '../settings/caCerts.js'
 import { registerCleanup } from '../cleanupRegistry.js'
-import { getHasFormattedOutput, logForDebugging } from '../debug.js'
-import { isEnvTruthy } from '../envUtils.js'
-import { errorMessage } from '../errors.js'
-import { getMTLSConfig } from '../mtls.js'
-import { getProxyUrl, shouldBypassProxy } from '../proxy.js'
+import { getHasFormattedOutput, logForDebugging } from './debug.js'
+import { isEnvTruthy } from '../settings/envUtils.js'
+import { errorMessage } from './errors.js'
+import { getMTLSConfig } from '../settings/mtls.js'
+import { getProxyUrl, shouldBypassProxy } from '../settings/proxy.js'
 import { getSettings_DEPRECATED } from '../settings/settings.js'
-import { jsonStringify } from '../slowOperations.js'
-import { profileCheckpoint } from '../startupProfiler.js'
+import { jsonStringify } from './slowOperations.js'
+import { profileCheckpoint } from './startupProfiler.js'
 import { isBetaTracingEnabled } from './betaSessionTracing.js'
 import { BigQueryMetricsExporter } from './bigqueryExporter.js'
 import { ClaudeCodeDiagLogger } from './logger.js'

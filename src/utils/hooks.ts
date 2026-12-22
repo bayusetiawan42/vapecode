@@ -5,7 +5,7 @@
  */
 import { basename } from 'path'
 import { spawn, type ChildProcessWithoutNullStreams } from 'child_process'
-import { pathExists } from './file.js'
+import { pathExists } from './filePersistence/file.js'
 import { wrapSpawn } from './shell/ShellCommand.js'
 import { TaskOutput } from './task/TaskOutput.js'
 import { getCwd } from './cwd.js'
@@ -15,9 +15,9 @@ import {
   getHookEnvFilePath,
   invalidateSessionEnvCache,
 } from './session/sessionEnvironment.js'
-import { subprocessEnv } from './subprocessEnv.js'
+import { subprocessEnv } from './settings/subprocessEnv.js'
 import { getPlatform } from './platform.js'
-import { findGitBashPath, windowsPathToPosixPath } from './windowsPaths.js'
+import { findGitBashPath, windowsPathToPosixPath } from './filePersistence/windowsPaths.js'
 import { getCachedPowerShellPath } from './shell/powershellDetection.js'
 import { DEFAULT_HOOK_SHELL } from './shell/shellProvider.js'
 import { buildPowerShellArgs } from './shell/powershellProvider.js'
@@ -36,7 +36,7 @@ import {
   getOriginalCwd,
   getMainThreadAgentType,
 } from '../bootstrap/state.js'
-import { checkHasTrustDialogAccepted } from './config.js'
+import { checkHasTrustDialogAccepted } from './settings/config.js'
 import {
   getHooksConfigFromSnapshot,
   shouldAllowManagedHooksOnly,
@@ -119,19 +119,19 @@ import type {
   SkillHookMatcher,
 } from './settings/types.js'
 import { getHookDisplayText } from './hooks/hooksSettings.js'
-import { logForDebugging } from './debug.js'
-import { logForDiagnosticsNoPII } from './diagLogs.js'
+import { logForDebugging } from './telemetry/debug.js'
+import { logForDiagnosticsNoPII } from './telemetry/diagLogs.js'
 import { firstLineOf } from './ui/stringUtils.js'
 import {
   normalizeLegacyToolName,
   getLegacyToolNames,
   permissionRuleValueFromString,
 } from './permissions/permissionRuleParser.js'
-import { logError } from './log.js'
+import { logError } from './telemetry/log.js'
 import { createCombinedAbortSignal } from './combinedAbortSignal.js'
 import type { PermissionResult } from './permissions/PermissionResult.js'
 import { registerPendingAsyncHook } from './hooks/AsyncHookRegistry.js'
-import { enqueuePendingNotification } from './messageQueueManager.js'
+import { enqueuePendingNotification } from './messages/messageQueueManager.js'
 import {
   extractTextContent,
   getLastAssistantMessage,
@@ -159,9 +159,9 @@ import {
   type FunctionHook,
 } from './hooks/sessionHooks.js'
 import type { AppState } from '../state/AppState.js'
-import { jsonStringify, jsonParse } from './slowOperations.js'
-import { isEnvTruthy } from './envUtils.js'
-import { errorMessage, getErrnoCode } from './errors.js'
+import { jsonStringify, jsonParse } from './telemetry/slowOperations.js'
+import { isEnvTruthy } from './settings/envUtils.js'
+import { errorMessage, getErrnoCode } from './telemetry/errors.js'
 
 const TOOL_HOOK_EXECUTION_TIMEOUT_MS = 10 * 60 * 1000
 

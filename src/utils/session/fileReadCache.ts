@@ -1,5 +1,5 @@
-import { detectFileEncoding } from '../file.js'
-import { getFsImplementation } from '../fsOperations.js'
+import { detectFileEncoding } from '../filePersistence/file.js'
+import { getFsImplementation } from '../filePersistence/fsOperations.js'
 
 type CachedFileData = {
   content: string

@@ -1,7 +1,7 @@
-import { readFileSync } from '../fileRead.js'
-import { getFsImplementation, safeResolvePath } from '../fsOperations.js'
+import { readFileSync } from '../filePersistence/fileRead.js'
+import { getFsImplementation, safeResolvePath } from '../filePersistence/fsOperations.js'
 import { safeParseJSON } from '../json.js'
-import { logError } from '../log.js'
+import { logError } from '../telemetry/log.js'
 import {
   type EditableSettingSource,
   getEnabledSettingSources,

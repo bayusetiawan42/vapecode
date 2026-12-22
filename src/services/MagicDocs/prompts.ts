@@ -1,6 +1,6 @@
 import { join } from 'path'
-import { getClaudeConfigHomeDir } from '../../utils/envUtils.js'
-import { getFsImplementation } from '../../utils/fsOperations.js'
+import { getClaudeConfigHomeDir } from '../../utils/settings/envUtils.js'
+import { getFsImplementation } from '../../utils/filePersistence/fsOperations.js'
 
 /**
  * Get the Magic Docs update prompt template

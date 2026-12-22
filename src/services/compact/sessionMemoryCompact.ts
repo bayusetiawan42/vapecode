@@ -4,9 +4,9 @@
 
 import type { AgentId } from '../../types/ids.js'
 import type { HookResultMessage, Message } from '../../types/message.js'
-import { logForDebugging } from '../../utils/debug.js'
-import { isEnvTruthy } from '../../utils/envUtils.js'
-import { errorMessage } from '../../utils/errors.js'
+import { logForDebugging } from '../../utils/telemetry/debug.js'
+import { isEnvTruthy } from '../../utils/settings/envUtils.js'
+import { errorMessage } from '../../utils/telemetry/errors.js'
 import {
   createCompactBoundaryMessage,
   createUserMessage,

@@ -21,7 +21,7 @@ import { createAbortController } from './abortController.js'
 import type { FileStateCache } from './session/fileStateCache.js'
 import type { CacheSafeParams } from './task/forkedAgent.js'
 import { getMainLoopModel } from './model/model.js'
-import { asSystemPrompt } from './systemPromptType.js'
+import { asSystemPrompt } from './messages/systemPromptType.js'
 import {
   shouldEnableThinkingByDefault,
   type ThinkingConfig,

@@ -23,7 +23,7 @@ import {
   copyFileHistoryForResume,
   type FileHistorySnapshot,
 } from './fileHistory.js'
-import { logError } from '../log.js'
+import { logError } from '../telemetry/log.js'
 import {
   createAssistantMessage,
   createUserMessage,

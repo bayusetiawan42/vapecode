@@ -2,19 +2,19 @@ import type { StdoutMessage } from 'src/entrypoints/sdk/controlTypes.js'
 import type WsWebSocket from 'ws'
 import { logEvent } from '../../services/analytics/index.js'
 import { CircularBuffer } from '../../utils/ui/CircularBuffer.js'
-import { logForDebugging } from '../../utils/debug.js'
-import { logForDiagnosticsNoPII } from '../../utils/diagLogs.js'
-import { isEnvTruthy } from '../../utils/envUtils.js'
-import { getWebSocketTLSOptions } from '../../utils/mtls.js'
+import { logForDebugging } from '../../utils/telemetry/debug.js'
+import { logForDiagnosticsNoPII } from '../../utils/telemetry/diagLogs.js'
+import { isEnvTruthy } from '../../utils/settings/envUtils.js'
+import { getWebSocketTLSOptions } from '../../utils/settings/mtls.js'
 import {
   getWebSocketProxyAgent,
   getWebSocketProxyUrl,
-} from '../../utils/proxy.js'
+} from '../../utils/settings/proxy.js'
 import {
   registerSessionActivityCallback,
   unregisterSessionActivityCallback,
 } from '../../utils/session/sessionActivity.js'
-import { jsonStringify } from '../../utils/slowOperations.js'
+import { jsonStringify } from '../../utils/telemetry/slowOperations.js'
 import type { Transport } from './Transport.js'
 
 const KEEP_ALIVE_FRAME = '{"type":"keep_alive"}\n'

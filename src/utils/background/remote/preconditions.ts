@@ -6,11 +6,11 @@ import {
   checkAndRefreshOAuthTokenIfNeeded,
   getClaudeAIOAuthTokens,
   isClaudeAISubscriber,
-} from '../../auth.js'
+} from '../../settings/auth.js'
 import { getCwd } from '../../cwd.js'
-import { logForDebugging } from '../../debug.js'
+import { logForDebugging } from '../../telemetry/debug.js'
 import { detectCurrentRepository } from '../../git/detectRepository.js'
-import { errorMessage } from '../../errors.js'
+import { errorMessage } from '../../telemetry/errors.js'
 import { findGitRoot, getIsClean } from '../../git/git.js'
 import { getOAuthHeaders } from '../../teleport/api.js'
 import { fetchEnvironments } from '../../teleport/environments.js'

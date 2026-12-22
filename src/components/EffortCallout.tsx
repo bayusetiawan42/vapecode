@@ -1,8 +1,8 @@
 import { c as _c } from "react/compiler-runtime";
 import React, { useCallback, useEffect, useRef } from 'react';
 import { Box, Text } from '../ink.js';
-import { isMaxSubscriber, isProSubscriber, isTeamSubscriber } from '../utils/auth.js';
-import { getGlobalConfig, saveGlobalConfig } from '../utils/config.js';
+import { isMaxSubscriber, isProSubscriber, isTeamSubscriber } from '../utils/settings/auth.js';
+import { getGlobalConfig, saveGlobalConfig } from '../utils/settings/config.js';
 import type { EffortLevel } from '../utils/model/effort.js';
 import { convertEffortValueToLevel, getDefaultEffortForModel, getOpusDefaultEffortConfig, toPersistableEffort } from '../utils/model/effort.js';
 import { parseUserSpecifiedModel } from '../utils/model/model.js';

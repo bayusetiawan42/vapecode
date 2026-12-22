@@ -12,13 +12,13 @@ import {
   isMaxSubscriber,
   isProSubscriber,
   isTeamPremiumSubscriber,
-} from '../auth.js'
+} from '../settings/auth.js'
 import {
   has1mContext,
   is1mContextDisabled,
   modelSupports1M,
 } from './context.js'
-import { isEnvTruthy } from '../envUtils.js'
+import { isEnvTruthy } from '../settings/envUtils.js'
 import { getModelStrings, resolveOverriddenModel } from './modelStrings.js'
 import { formatModelPricing, getOpus46CostTier } from './modelCost.js'
 import { getSettings_DEPRECATED } from '../settings/settings.js'

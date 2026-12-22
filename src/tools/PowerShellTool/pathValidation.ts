@@ -14,8 +14,8 @@ import { getCwd } from '../../utils/cwd.js'
 import {
   getFsImplementation,
   safeResolvePath,
-} from '../../utils/fsOperations.js'
-import { containsPathTraversal, getDirectoryForPath } from '../../utils/path.js'
+} from '../../utils/filePersistence/fsOperations.js'
+import { containsPathTraversal, getDirectoryForPath } from '../../utils/filePersistence/path.js'
 import {
   allWorkingDirectories,
   checkEditableInternalPath,

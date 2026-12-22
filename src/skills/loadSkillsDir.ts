@@ -23,7 +23,7 @@ import {
   parseArgumentNames,
   substituteArguments,
 } from '../utils/argumentSubstitution.js'
-import { logForDebugging } from '../utils/debug.js'
+import { logForDebugging } from '../utils/telemetry/debug.js'
 import {
   EFFORT_LEVELS,
   type EffortValue,
@@ -33,8 +33,8 @@ import {
   getClaudeConfigHomeDir,
   isBareMode,
   isEnvTruthy,
-} from '../utils/envUtils.js'
-import { isENOENT, isFsInaccessible } from '../utils/errors.js'
+} from '../utils/settings/envUtils.js'
+import { isENOENT, isFsInaccessible } from '../utils/telemetry/errors.js'
 import {
   coerceDescriptionToString,
   type FrontmatterData,
@@ -44,9 +44,9 @@ import {
   parseShellFrontmatter,
   splitPathInFrontmatter,
 } from '../utils/frontmatterParser.js'
-import { getFsImplementation } from '../utils/fsOperations.js'
+import { getFsImplementation } from '../utils/filePersistence/fsOperations.js'
 import { isPathGitignored } from '../utils/git/gitignore.js'
-import { logError } from '../utils/log.js'
+import { logError } from '../utils/telemetry/log.js'
 import {
   extractDescriptionFromMarkdown,
   getProjectDirsUpToHome,

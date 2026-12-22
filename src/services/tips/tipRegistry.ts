@@ -1,5 +1,5 @@
 import chalk from 'chalk'
-import { logForDebugging } from 'src/utils/debug.js'
+import { logForDebugging } from 'src/utils/telemetry/debug.js'
 import { fileHistoryEnabled } from 'src/utils/session/fileHistory.js'
 import {
   getInitialSettings,
@@ -12,14 +12,14 @@ import { color } from '../../components/design-system/color.js'
 import { shouldShowOverageCreditUpsell } from '../../components/LogoV2/OverageCreditUpsell.js'
 import { getShortcutDisplay } from '../../keybindings/shortcutFormat.js'
 import { isKairosCronEnabled } from '../../tools/ScheduleCronTool/prompt.js'
-import { is1PApiCustomer } from '../../utils/auth.js'
+import { is1PApiCustomer } from '../../utils/settings/auth.js'
 import { countConcurrentSessions } from '../../utils/session/concurrentSessions.js'
-import { getGlobalConfig } from '../../utils/config.js'
+import { getGlobalConfig } from '../../utils/settings/config.js'
 import {
   getEffortEnvOverride,
   modelSupportsEffort,
 } from '../../utils/model/effort.js'
-import { env } from '../../utils/env.js'
+import { env } from '../../utils/settings/env.js'
 import { cacheKeys } from '../../utils/session/fileStateCache.js'
 import { getWorktreeCount } from '../../utils/git/git.js'
 import {
@@ -30,7 +30,7 @@ import {
   isSupportedVSCodeTerminal,
   isVSCodeInstalled,
   isWindsurfInstalled,
-} from '../../utils/ide.js'
+} from '../../utils/editor/ide.js'
 import {
   getMainLoopModel,
   getUserSpecifiedModelSetting,

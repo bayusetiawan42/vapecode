@@ -3,10 +3,10 @@ import type { QuerySource } from '../../constants/querySource.js'
 import { queryModelWithoutStreaming } from '../../services/api/claude.js'
 import type { Message } from '../../types/message.js'
 import { createAbortController } from '../abortController.js'
-import { logError } from '../log.js'
-import { toError } from '../errors.js'
+import { logError } from '../telemetry/log.js'
+import { toError } from '../telemetry/errors.js'
 import { extractTextContent } from '../messages.js'
-import { asSystemPrompt } from '../systemPromptType.js'
+import { asSystemPrompt } from '../messages/systemPromptType.js'
 import type { REPLHookContext } from './postSamplingHooks.js'
 
 export type ApiQueryHookContext = REPLHookContext & {

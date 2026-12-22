@@ -14,11 +14,11 @@ import type {
   UserMessage,
 } from '../types/message.js'
 import { getCwd } from '../utils/cwd.js'
-import { env } from '../utils/env.js'
-import { getClaudeConfigHomeDir, isEnvTruthy } from '../utils/envUtils.js'
-import { getErrnoCode } from '../utils/errors.js'
+import { env } from '../utils/settings/env.js'
+import { getClaudeConfigHomeDir, isEnvTruthy } from '../utils/settings/envUtils.js'
+import { getErrnoCode } from '../utils/telemetry/errors.js'
 import { normalizeMessagesForAPI } from '../utils/messages.js'
-import { jsonParse, jsonStringify } from '../utils/slowOperations.js'
+import { jsonParse, jsonStringify } from '../utils/telemetry/slowOperations.js'
 
 function shouldUseVCR(): boolean {
   if (process.env.NODE_ENV === 'test') {

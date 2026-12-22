@@ -9,7 +9,7 @@ import { getReplPrimitiveTools } from '../../tools/REPLTool/primitiveTools.js';
 import type { CollapsedReadSearchGroup, NormalizedAssistantMessage } from '../../types/message.js';
 import { uniq } from '../../utils/array.js';
 import { getToolUseIdsFromCollapsedGroup } from '../../utils/collapseReadSearch.js';
-import { getDisplayPath } from '../../utils/file.js';
+import { getDisplayPath } from '../../utils/filePersistence/file.js';
 import { formatDuration, formatSecondsShort } from '../../utils/ui/format.js';
 import type { buildMessageLookups } from '../../utils/messages.js';
 import type { ThemeName } from '../../utils/ui/theme.js';

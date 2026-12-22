@@ -3,7 +3,7 @@ import type {
   LocalJSXCommandCall,
   LocalJSXCommandOnDone,
 } from '../../types/command.js'
-import { saveGlobalConfig } from '../../utils/config.js'
+import { saveGlobalConfig } from '../../utils/settings/config.js'
 
 export const call: LocalJSXCommandCall = async (
   onDone: LocalJSXCommandOnDone,

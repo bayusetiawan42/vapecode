@@ -5,10 +5,10 @@ import memoize from 'lodash-es/memoize.js'
 import { basename, dirname, join, resolve, sep } from 'path'
 import { hasBinaryExtension, isBinaryContent } from '../../constants/files.js'
 import { getCwd } from '../cwd.js'
-import { logForDebugging } from '../debug.js'
-import { logForDiagnosticsNoPII } from '../diagLogs.js'
+import { logForDebugging } from '../telemetry/debug.js'
+import { logForDiagnosticsNoPII } from '../telemetry/diagLogs.js'
 import { execFileNoThrow } from '../shell/execFileNoThrow.js'
-import { getFsImplementation } from '../fsOperations.js'
+import { getFsImplementation } from '../filePersistence/fsOperations.js'
 import {
   getCachedBranch,
   getCachedDefaultBranch,
@@ -18,7 +18,7 @@ import {
   isShallowClone as isShallowCloneFs,
   resolveGitDir,
 } from './gitFilesystem.js'
-import { logError } from '../log.js'
+import { logError } from '../telemetry/log.js'
 import { memoizeWithLRU } from '../memoize.js'
 import { whichSync } from '../shell/which.js'
 

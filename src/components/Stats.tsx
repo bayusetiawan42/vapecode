@@ -13,12 +13,12 @@ import type { Color } from '../ink/styles.js';
 // eslint-disable-next-line custom-rules/prefer-use-keybindings -- raw j/k/arrow stats navigation
 import { Ansi, Box, Text, useInput } from '../ink.js';
 import { useKeybinding } from '../keybindings/useKeybinding.js';
-import { getGlobalConfig } from '../utils/config.js';
+import { getGlobalConfig } from '../utils/settings/config.js';
 import { formatDuration, formatNumber } from '../utils/ui/format.js';
 import { generateHeatmap } from '../utils/ui/heatmap.js';
 import { renderModelName } from '../utils/model/model.js';
 import { copyAnsiToClipboard } from '../utils/ui/screenshotClipboard.js';
-import { aggregateClaudeCodeStatsForRange, type ClaudeCodeStats, type DailyModelTokens, type StatsDateRange } from '../utils/stats.js';
+import { aggregateClaudeCodeStatsForRange, type ClaudeCodeStats, type DailyModelTokens, type StatsDateRange } from '../utils/telemetry/stats.js';
 import { resolveThemeSetting } from '../utils/ui/systemTheme.js';
 import { getTheme, themeColorToAnsi } from '../utils/ui/theme.js';
 import { Pane } from './design-system/Pane.js';

@@ -16,9 +16,9 @@ import type { SpeculationAcceptMessage } from '../../types/logs.js'
 import type { Message } from '../../types/message.js'
 import { createChildAbortController } from '../../utils/abortController.js'
 import { count } from '../../utils/array.js'
-import { getGlobalConfig } from '../../utils/config.js'
-import { logForDebugging } from '../../utils/debug.js'
-import { errorMessage } from '../../utils/errors.js'
+import { getGlobalConfig } from '../../utils/settings/config.js'
+import { logForDebugging } from '../../utils/telemetry/debug.js'
+import { errorMessage } from '../../utils/telemetry/errors.js'
 import {
   type FileStateCache,
   mergeFileStateCaches,
@@ -31,8 +31,8 @@ import {
 } from '../../utils/task/forkedAgent.js'
 import { formatDuration, formatNumber } from '../../utils/ui/format.js'
 import type { REPLHookContext } from '../../utils/hooks/postSamplingHooks.js'
-import { logError } from '../../utils/log.js'
-import type { SetAppState } from '../../utils/messageQueueManager.js'
+import { logError } from '../../utils/telemetry/log.js'
+import type { SetAppState } from '../../utils/messages/messageQueueManager.js'
 import {
   createSystemMessage,
   createUserMessage,
@@ -42,7 +42,7 @@ import {
 import { getClaudeTempDir } from '../../utils/permissions/filesystem.js'
 import { extractReadFilesFromMessages } from '../../utils/queryHelpers.js'
 import { getTranscriptPath } from '../../utils/session/sessionStorage.js'
-import { jsonStringify } from '../../utils/slowOperations.js'
+import { jsonStringify } from '../../utils/telemetry/slowOperations.js'
 import {
   type AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
   logEvent,

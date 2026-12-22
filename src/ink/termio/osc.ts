@@ -3,7 +3,7 @@
  */
 
 import { Buffer } from 'buffer'
-import { env } from '../../utils/env.js'
+import { env } from '../../utils/settings/env.js'
 import { execFileNoThrow } from '../../utils/shell/execFileNoThrow.js'
 import { BEL, ESC, ESC_TYPE, SEP } from './ansi.js'
 import type { Action, Color, TabStatusAction } from './types.js'

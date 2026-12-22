@@ -16,13 +16,13 @@ import { Box, Text } from '../../ink.js';
 import type { LocalJSXCommandOnDone } from '../../types/command.js';
 import type { Message } from '../../types/message.js';
 import { createAbortController } from '../../utils/abortController.js';
-import { saveGlobalConfig } from '../../utils/config.js';
-import { errorMessage } from '../../utils/errors.js';
+import { saveGlobalConfig } from '../../utils/settings/config.js';
+import { errorMessage } from '../../utils/telemetry/errors.js';
 import { type CacheSafeParams, getLastCacheSafeParams } from '../../utils/task/forkedAgent.js';
 import { getMessagesAfterCompactBoundary } from '../../utils/messages.js';
 import type { ProcessUserInputContext } from '../../utils/processUserInput/processUserInput.js';
 import { runSideQuestion } from '../../utils/model/sideQuestion.js';
-import { asSystemPrompt } from '../../utils/systemPromptType.js';
+import { asSystemPrompt } from '../../utils/messages/systemPromptType.js';
 type BtwComponentProps = {
   question: string;
   context: ProcessUserInputContext;

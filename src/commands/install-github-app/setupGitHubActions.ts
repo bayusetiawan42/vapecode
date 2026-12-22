@@ -2,16 +2,16 @@ import {
   type AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
   logEvent,
 } from 'src/services/analytics/index.js'
-import { saveGlobalConfig } from 'src/utils/config.js'
+import { saveGlobalConfig } from 'src/utils/settings/config.js'
 import {
   CODE_REVIEW_PLUGIN_WORKFLOW_CONTENT,
   PR_BODY,
   PR_TITLE,
   WORKFLOW_CONTENT,
 } from '../../constants/github-app.js'
-import { openBrowser } from '../../utils/browser.js'
+import { openBrowser } from '../../utils/editor/browser.js'
 import { execFileNoThrow } from '../../utils/shell/execFileNoThrow.js'
-import { logError } from '../../utils/log.js'
+import { logError } from '../../utils/telemetry/log.js'
 import type { Workflow } from './types.js'
 
 async function createWorkflowFile(

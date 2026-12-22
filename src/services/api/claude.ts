@@ -55,13 +55,13 @@ import {
   splitSysPromptPrefix,
   toolToAPISchema,
 } from '../../utils/api.js'
-import { getOauthAccountInfo } from '../../utils/auth.js'
+import { getOauthAccountInfo } from '../../utils/settings/auth.js'
 import {
   getBedrockExtraBodyParamsBetas,
   getMergedBetas,
   getModelBetas,
 } from '../../utils/model/betas.js'
-import { getOrCreateUserID } from '../../utils/config.js'
+import { getOrCreateUserID } from '../../utils/settings/config.js'
 import { isVodkaModeEnabled } from '../../commands/vodka-mode/fewshot.js'
 import {
   CAPPED_DEFAULT_MAX_TOKENS,
@@ -69,10 +69,10 @@ import {
   getSonnet1mExpTreatmentEnabled,
 } from '../../utils/model/context.js'
 import { resolveAppliedEffort } from '../../utils/model/effort.js'
-import { isEnvTruthy } from '../../utils/envUtils.js'
-import { errorMessage } from '../../utils/errors.js'
-import { computeFingerprintFromMessages } from '../../utils/fingerprint.js'
-import { captureAPIRequest, logError } from '../../utils/log.js'
+import { isEnvTruthy } from '../../utils/settings/envUtils.js'
+import { errorMessage } from '../../utils/telemetry/errors.js'
+import { computeFingerprintFromMessages } from '../../utils/telemetry/fingerprint.js'
+import { captureAPIRequest, logError } from '../../utils/telemetry/log.js'
 import {
   createAssistantAPIErrorMessage,
   createUserMessage,
@@ -92,7 +92,7 @@ import {
 import {
   asSystemPrompt,
   type SystemPrompt,
-} from '../../utils/systemPromptType.js'
+} from '../../utils/messages/systemPromptType.js'
 import { tokenCountFromLastAPIResponse } from '../../utils/model/tokens.js'
 import { getDynamicConfig_BLOCKS_ON_INIT } from '../analytics/growthbook.js'
 import {
@@ -156,7 +156,7 @@ import {
   modelSupportsAdvisor,
 } from 'src/utils/model/advisor.js'
 import { getAgentContext } from 'src/utils/task/agentContext.js'
-import { isClaudeAISubscriber } from 'src/utils/auth.js'
+import { isClaudeAISubscriber } from 'src/utils/settings/auth.js'
 import {
   getToolSearchBetaHeader,
   modelSupportsStructuredOutputs,
@@ -166,8 +166,8 @@ import {
 import { CLAUDE_IN_CHROME_MCP_SERVER_NAME } from 'src/utils/claudeInChrome/common.js'
 import { CHROME_TOOL_SEARCH_INSTRUCTIONS } from 'src/utils/claudeInChrome/prompt.js'
 import { getMaxThinkingTokensForModel } from 'src/utils/model/context.js'
-import { logForDebugging } from 'src/utils/debug.js'
-import { logForDiagnosticsNoPII } from 'src/utils/diagLogs.js'
+import { logForDebugging } from 'src/utils/telemetry/debug.js'
+import { logForDiagnosticsNoPII } from 'src/utils/telemetry/diagLogs.js'
 import { type EffortValue, modelSupportsEffort } from 'src/utils/model/effort.js'
 import {
   isFastModeAvailable,
@@ -176,10 +176,10 @@ import {
   isFastModeSupportedByModel,
 } from 'src/utils/model/fastMode.js'
 import { returnValue } from 'src/utils/generators.js'
-import { headlessProfilerCheckpoint } from 'src/utils/headlessProfiler.js'
-import { isMcpInstructionsDeltaEnabled } from 'src/utils/mcpInstructionsDelta.js'
+import { headlessProfilerCheckpoint } from 'src/utils/telemetry/headlessProfiler.js'
+import { isMcpInstructionsDeltaEnabled } from 'src/utils/mcp/mcpInstructionsDelta.js'
 import { calculateUSDCost } from 'src/utils/model/modelCost.js'
-import { endQueryProfile, queryCheckpoint } from 'src/utils/queryProfiler.js'
+import { endQueryProfile, queryCheckpoint } from 'src/utils/telemetry/queryProfiler.js'
 import {
   modelSupportsAdaptiveThinking,
   modelSupportsThinking,
@@ -199,7 +199,7 @@ import {
 } from '../../tools/ToolSearchTool/prompt.js'
 import { count } from '../../utils/array.js'
 import { insertBlockAfterToolResults } from '../../utils/contentArray.js'
-import { validateBoundedIntEnvVar } from '../../utils/envValidation.js'
+import { validateBoundedIntEnvVar } from '../../utils/settings/envValidation.js'
 import { safeParseJSON } from '../../utils/json.js'
 import { getInferenceProfileBackingModel } from '../../utils/model/bedrock.js'
 import {
@@ -210,7 +210,7 @@ import {
   startSessionActivity,
   stopSessionActivity,
 } from '../../utils/session/sessionActivity.js'
-import { jsonStringify } from '../../utils/slowOperations.js'
+import { jsonStringify } from '../../utils/telemetry/slowOperations.js'
 import {
   isBetaTracingEnabled,
   type LLMRequestNewContext,

@@ -488,7 +488,7 @@ try {
 
   // 11. /openhop-turbo command toggles AppState and (under NODE_ENV=test)
   //     only the in-memory TEST_GLOBAL_CONFIG_FOR_TESTING.
-  const configModule = await import('../src/utils/config.ts')
+  const configModule = await import('../src/utils/settings/config.ts')
   const turboCommand = await import('../src/commands/openhop-turbo/openhopTurbo.ts')
   const commandNodeEnv = process.env.NODE_ENV
   process.env.NODE_ENV = 'test'

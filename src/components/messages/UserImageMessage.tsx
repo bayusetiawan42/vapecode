@@ -4,7 +4,7 @@ import { pathToFileURL } from 'url';
 import Link from '../../ink/components/Link.js';
 import { supportsHyperlinks } from '../../ink/supports-hyperlinks.js';
 import { Box, Text } from '../../ink.js';
-import { getStoredImagePath } from '../../utils/imageStore.js';
+import { getStoredImagePath } from '../../utils/ui/images/imageStore.js';
 import { MessageResponse } from '../MessageResponse.js';
 type Props = {
   imageId?: number;

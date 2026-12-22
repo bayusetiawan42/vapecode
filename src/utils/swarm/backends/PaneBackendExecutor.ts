@@ -3,8 +3,8 @@ import type { ToolUseContext } from '../../../Tool.js'
 import { formatAgentId, parseAgentId } from '../../task/agentId.js'
 import { quote } from '../../bash/shellQuote.js'
 import { registerCleanup } from '../../cleanupRegistry.js'
-import { logForDebugging } from '../../debug.js'
-import { jsonStringify } from '../../slowOperations.js'
+import { logForDebugging } from '../../telemetry/debug.js'
+import { jsonStringify } from '../../telemetry/slowOperations.js'
 import { writeToMailbox } from '../teammateMailbox.js'
 import {
   buildInheritedCliFlags,

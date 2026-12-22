@@ -18,17 +18,17 @@ import {
 import { FILE_WRITE_TOOL_NAME } from '../tools/FileWriteTool/prompt.js'
 import type { Message } from '../types/message.js'
 import type { OrphanedPermission } from '../types/textInputTypes.js'
-import { logForDebugging } from './debug.js'
-import { isEnvTruthy } from './envUtils.js'
-import { isFsInaccessible } from './errors.js'
-import { getFileModificationTime, stripLineNumberPrefix } from './file.js'
-import { readFileSyncWithMetadata } from './fileRead.js'
+import { logForDebugging } from './telemetry/debug.js'
+import { isEnvTruthy } from './settings/envUtils.js'
+import { isFsInaccessible } from './telemetry/errors.js'
+import { getFileModificationTime, stripLineNumberPrefix } from './filePersistence/file.js'
+import { readFileSyncWithMetadata } from './filePersistence/fileRead.js'
 import {
   createFileStateCacheWithSizeLimit,
   type FileStateCache,
 } from './session/fileStateCache.js'
 import { isNotEmptyMessage, normalizeMessages } from './messages.js'
-import { expandPath } from './path.js'
+import { expandPath } from './filePersistence/path.js'
 import type {
   inputSchema as permissionToolInputSchema,
   outputSchema as permissionToolOutputSchema,

@@ -3,7 +3,7 @@ import type { StatsStore } from './context/stats.js';
 import type { Root } from './ink.js';
 import type { Props as REPLProps } from './screens/REPL.js';
 import type { AppState } from './state/AppStateStore.js';
-import type { FpsMetrics } from './utils/fpsTracker.js';
+import type { FpsMetrics } from './utils/telemetry/fpsTracker.js';
 type AppWrapperProps = {
   getFpsMetrics: () => FpsMetrics | undefined;
   stats?: StatsStore;

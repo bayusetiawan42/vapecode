@@ -1,13 +1,13 @@
 import { getMainThreadAgentType } from '../../bootstrap/state.js'
 import type { HookResultMessage } from '../types/message.js'
 import { createAttachmentMessage } from '../attachments.js'
-import { logForDebugging } from '../debug.js'
-import { withDiagnosticsTiming } from '../diagLogs.js'
-import { isBareMode } from '../envUtils.js'
+import { logForDebugging } from '../telemetry/debug.js'
+import { withDiagnosticsTiming } from '../telemetry/diagLogs.js'
+import { isBareMode } from '../settings/envUtils.js'
 import { updateWatchPaths } from '../hooks/fileChangedWatcher.js'
 import { shouldAllowManagedHooksOnly } from '../hooks/hooksConfigSnapshot.js'
 import { executeSessionStartHooks, executeSetupHooks } from '../hooks.js'
-import { logError } from '../log.js'
+import { logError } from '../telemetry/log.js'
 import { loadPluginHooks } from '../plugins/loadPluginHooks.js'
 
 type SessionStartHooksOptions = {

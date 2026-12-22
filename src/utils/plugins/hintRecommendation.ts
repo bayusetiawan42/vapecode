@@ -21,8 +21,8 @@ import {
   hasShownHintThisSession,
   setPendingHint,
 } from '../claudeCodeHints.js'
-import { getGlobalConfig, saveGlobalConfig } from '../config.js'
-import { logForDebugging } from '../debug.js'
+import { getGlobalConfig, saveGlobalConfig } from '../settings/config.js'
+import { logForDebugging } from '../telemetry/debug.js'
 import { isPluginInstalled } from './installedPluginsManager.js'
 import { getPluginById } from './marketplaceManager.js'
 import {

@@ -14,10 +14,10 @@ import {
   logEvent,
 } from '../../services/analytics/index.js'
 import { initializeAnalyticsSink } from '../../services/analytics/sink.js'
-import { getClaudeAIOAuthTokens } from '../auth.js'
-import { enableConfigs, getGlobalConfig, saveGlobalConfig } from '../config.js'
-import { logForDebugging } from '../debug.js'
-import { isEnvTruthy } from '../envUtils.js'
+import { getClaudeAIOAuthTokens } from '../settings/auth.js'
+import { enableConfigs, getGlobalConfig, saveGlobalConfig } from '../settings/config.js'
+import { logForDebugging } from '../telemetry/debug.js'
+import { isEnvTruthy } from '../settings/envUtils.js'
 import { sideQuery } from '../model/sideQuery.js'
 import { getAllSocketPaths, getSecureSocketPath } from './common.js'
 

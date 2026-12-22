@@ -7,8 +7,8 @@ import { useExitOnCtrlCDWithKeybindings } from '../../hooks/useExitOnCtrlCDWithK
 import type { KeyboardEvent } from '../../ink/events/keyboard-event.js';
 import { Box } from '../../ink.js';
 import type { LocalJSXCommandOnDone } from '../../types/command.js';
-import { getAnthropicApiKey, isAnthropicAuthEnabled } from '../../utils/auth.js';
-import { openBrowser } from '../../utils/browser.js';
+import { getAnthropicApiKey, isAnthropicAuthEnabled } from '../../utils/settings/auth.js';
+import { openBrowser } from '../../utils/editor/browser.js';
 import { execFileNoThrow } from '../../utils/shell/execFileNoThrow.js';
 import { getGithubRepo } from '../../utils/git/git.js';
 import { plural } from '../../utils/ui/stringUtils.js';

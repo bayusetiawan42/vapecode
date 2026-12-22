@@ -5,11 +5,11 @@ import {
   getOauthAccountInfo,
   getRateLimitTier,
   getSubscriptionType,
-} from './auth.js'
-import { getGlobalConfig, getOrCreateUserID } from './config.js'
+} from './settings/auth.js'
+import { getGlobalConfig, getOrCreateUserID } from './settings/config.js'
 import { getCwd } from './cwd.js'
-import { type env, getHostPlatformForAnalytics } from './env.js'
-import { isEnvTruthy } from './envUtils.js'
+import { type env, getHostPlatformForAnalytics } from './settings/env.js'
+import { isEnvTruthy } from './settings/envUtils.js'
 
 // Cache for email fetched asynchronously at startup
 let cachedEmail: string | undefined | null = null // null means not fetched yet

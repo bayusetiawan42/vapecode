@@ -83,7 +83,7 @@ import {
 import { quote } from './bash/shellQuote.js'
 import { formatNumber, formatTokens } from './ui/format.js'
 import { getPewterLedgerVariant } from './planModeV2.js'
-import { jsonStringify } from './slowOperations.js'
+import { jsonStringify } from './telemetry/slowOperations.js'
 
 // Hook attachments that have a hookName field (excludes HookPermissionDecisionAttachment)
 type HookAttachmentWithName = Exclude<
@@ -145,14 +145,14 @@ import { TASK_OUTPUT_TOOL_NAME } from '../tools/TaskOutputTool/constants.js'
 import { TASK_UPDATE_TOOL_NAME } from '../tools/TaskUpdateTool/constants.js'
 import type { PermissionMode } from '../types/permissions.js'
 import { normalizeToolInput, normalizeToolInputForAPI } from './api.js'
-import { getCurrentProjectConfig } from './config.js'
-import { logAntError, logForDebugging } from './debug.js'
+import { getCurrentProjectConfig } from './settings/config.js'
+import { logAntError, logForDebugging } from './telemetry/debug.js'
 import { stripIdeContextTags } from './ui/displayTags.js'
 import { hasEmbeddedSearchTools } from './embeddedTools.js'
 import { formatFileSize } from './ui/format.js'
-import { validateImagesForAPI } from './imageValidation.js'
+import { validateImagesForAPI } from './ui/images/imageValidation.js'
 import { safeParseJSON } from './json.js'
-import { logError, logMCPDebug } from './log.js'
+import { logError, logMCPDebug } from './telemetry/log.js'
 import { normalizeLegacyToolName } from './permissions/permissionRuleParser.js'
 import {
   getPlanModeV2AgentCount,

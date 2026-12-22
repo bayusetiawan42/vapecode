@@ -4,13 +4,13 @@ import {
   getPastedTextRefNumLines,
 } from '../history.js'
 import instances from '../ink/instances.js'
-import type { PastedContent } from './config.js'
-import { classifyGuiEditor, getExternalEditor } from './editor.js'
+import type { PastedContent } from './settings/config.js'
+import { classifyGuiEditor, getExternalEditor } from './editor/editor.js'
 import { execSync_DEPRECATED } from './shell/execSyncWrapper.js'
-import { getFsImplementation } from './fsOperations.js'
-import { toIDEDisplayName } from './ide.js'
-import { writeFileSync_DEPRECATED } from './slowOperations.js'
-import { generateTempFilePath } from './tempfile.js'
+import { getFsImplementation } from './filePersistence/fsOperations.js'
+import { toIDEDisplayName } from './editor/ide.js'
+import { writeFileSync_DEPRECATED } from './telemetry/slowOperations.js'
+import { generateTempFilePath } from './filePersistence/tempfile.js'
 
 // Map of editor command overrides (e.g., to add wait flags)
 const EDITOR_OVERRIDES: Record<string, string> = {

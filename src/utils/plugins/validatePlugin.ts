@@ -2,9 +2,9 @@ import type { Dirent, Stats } from 'fs'
 import { readdir, readFile, stat } from 'fs/promises'
 import * as path from 'path'
 import { z } from 'zod/v4'
-import { errorMessage, getErrnoCode, isENOENT } from '../errors.js'
+import { errorMessage, getErrnoCode, isENOENT } from '../telemetry/errors.js'
 import { FRONTMATTER_REGEX } from '../frontmatterParser.js'
-import { jsonParse } from '../slowOperations.js'
+import { jsonParse } from '../telemetry/slowOperations.js'
 import { parseYaml } from '../yaml.js'
 import {
   PluginHooksSchema,

@@ -17,11 +17,11 @@ import { getIsNonInteractiveSession } from '../../bootstrap/state.js'
 import { logEvent } from '../../services/analytics/index.js'
 import { queryHaiku } from '../../services/api/claude.js'
 import type { Message } from '../types/message.js'
-import { logForDebugging } from '../debug.js'
+import { logForDebugging } from '../telemetry/debug.js'
 import { safeParseJSON } from '../json.js'
 import { lazySchema } from '../lazySchema.js'
 import { extractTextContent } from '../messages.js'
-import { asSystemPrompt } from '../systemPromptType.js'
+import { asSystemPrompt } from '../messages/systemPromptType.js'
 
 const MAX_CONVERSATION_TEXT = 1000
 

@@ -1,12 +1,12 @@
 import { realpath } from 'fs/promises'
 import { getOriginalCwd } from '../../bootstrap/state.js'
-import { getGlobalConfig, saveGlobalConfig } from '../config.js'
-import { logForDebugging } from '../debug.js'
+import { getGlobalConfig, saveGlobalConfig } from '../settings/config.js'
+import { logForDebugging } from '../telemetry/debug.js'
 import {
   detectCurrentRepository,
   parseGitHubRepository,
 } from './detectRepository.js'
-import { pathExists } from '../file.js'
+import { pathExists } from '../filePersistence/file.js'
 import { getRemoteUrlForDir } from './gitFilesystem.js'
 import { findGitRoot } from './git.js'
 

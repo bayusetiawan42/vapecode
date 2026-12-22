@@ -7,10 +7,10 @@ import {
   logEvent,
 } from 'src/services/analytics/index.js'
 import { getCwd } from 'src/utils/cwd.js'
-import { checkForReleaseNotes } from 'src/utils/releaseNotes.js'
-import { ensureAnnouncementsLoaded } from 'src/utils/announcements.js'
+import { checkForReleaseNotes } from 'src/services/release/releaseNotes.js'
+import { ensureAnnouncementsLoaded } from 'src/services/release/announcements.js'
 import { setCwd } from 'src/utils/shell/Shell.js'
-import { initSinks } from 'src/utils/sinks.js'
+import { initSinks } from 'src/utils/telemetry/sinks.js'
 import {
   getIsNonInteractiveSession,
   getProjectRoot,
@@ -23,15 +23,15 @@ import { getCommands } from './commands.js'
 import { initSessionMemory } from './services/SessionMemory/sessionMemory.js'
 import { asSessionId } from './types/ids.js'
 import { isAgentSwarmsEnabled } from './utils/swarm/agentSwarmsEnabled.js'
-import { checkAndRestoreTerminalBackup } from './utils/appleTerminalBackup.js'
-import { prefetchApiKeyFromApiKeyHelperIfSafe } from './utils/auth.js'
-import { clearMemoryFileCaches } from './utils/claudemd.js'
-import { getCurrentProjectConfig, getGlobalConfig } from './utils/config.js'
-import { logForDiagnosticsNoPII } from './utils/diagLogs.js'
-import { env } from './utils/env.js'
-import { envDynamic } from './utils/envDynamic.js'
-import { isBareMode, isEnvTruthy } from './utils/envUtils.js'
-import { errorMessage } from './utils/errors.js'
+import { checkAndRestoreTerminalBackup } from './utils/editor/appleTerminalBackup.js'
+import { prefetchApiKeyFromApiKeyHelperIfSafe } from './utils/settings/auth.js'
+import { clearMemoryFileCaches } from './utils/memory/claudemd.js'
+import { getCurrentProjectConfig, getGlobalConfig } from './utils/settings/config.js'
+import { logForDiagnosticsNoPII } from './utils/telemetry/diagLogs.js'
+import { env } from './utils/settings/env.js'
+import { envDynamic } from './utils/settings/envDynamic.js'
+import { isBareMode, isEnvTruthy } from './utils/settings/envUtils.js'
+import { errorMessage } from './utils/telemetry/errors.js'
 import { findCanonicalGitRoot, findGitRoot, getIsGit } from './utils/git/git.js'
 import { initializeFileChangedWatcher } from './utils/hooks/fileChangedWatcher.js'
 import {
@@ -39,14 +39,14 @@ import {
   updateHooksConfigSnapshot,
 } from './utils/hooks/hooksConfigSnapshot.js'
 import { hasWorktreeCreateHook } from './utils/hooks.js'
-import { checkAndRestoreITerm2Backup } from './utils/iTermBackup.js'
-import { logError } from './utils/log.js'
+import { checkAndRestoreITerm2Backup } from './utils/editor/iTermBackup.js'
+import { logError } from './utils/telemetry/log.js'
 import { getRecentActivity } from './utils/ui/logoV2Utils.js'
 import { lockCurrentVersion } from './utils/nativeInstaller/index.js'
 import type { PermissionMode } from './utils/permissions/PermissionMode.js'
 import { getPlanSlug } from './utils/plans.js'
 import { saveWorktreeState } from './utils/session/sessionStorage.js'
-import { profileCheckpoint } from './utils/startupProfiler.js'
+import { profileCheckpoint } from './utils/telemetry/startupProfiler.js'
 import {
   createTmuxSessionForWorktree,
   createWorktreeForSession,
@@ -341,7 +341,7 @@ export async function setup(
       // Prime repo classification cache for auto-undercover mode. Default is
       // undercover ON until proven internal; if this resolves to internal, clear
       // the prompt cache so the next turn picks up the OFF state.
-      void import('./utils/commitAttribution.js').then(async m => {
+      void import('./utils/telemetry/commitAttribution.js').then(async m => {
         if (await m.isInternalModelRepo()) {
           const { clearSystemPromptSections } = await import(
             './constants/systemPromptSections.js'
@@ -355,7 +355,7 @@ export async function setup(
       // Defer to next tick so the git subprocess spawn runs after first render
       // rather than during the setup() microtask window.
       setImmediate(() => {
-        void import('./utils/attributionHooks.js').then(
+        void import('./utils/telemetry/attributionHooks.js').then(
           ({ registerAttributionHooks }) => {
             registerAttributionHooks() // Register attribution tracking hooks (ant-only feature)
           },

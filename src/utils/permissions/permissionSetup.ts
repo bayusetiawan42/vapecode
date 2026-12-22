@@ -13,7 +13,7 @@ import type {
   ToolPermissionRulesBySource,
 } from '../../Tool.js'
 import { getCwd } from '../cwd.js'
-import { isEnvTruthy } from '../envUtils.js'
+import { isEnvTruthy } from '../settings/envUtils.js'
 import type { SettingSource } from '../settings/constants.js'
 import {
   getEnabledSettingSources,
@@ -61,9 +61,9 @@ import { getToolsForDefaultPreset, parseToolPreset } from '../../tools.js'
 import {
   getFsImplementation,
   safeResolvePath,
-} from '../fsOperations.js'
+} from '../filePersistence/fsOperations.js'
 import { modelSupportsAutoMode } from '../model/betas.js'
-import { logForDebugging } from '../debug.js'
+import { logForDebugging } from '../telemetry/debug.js'
 import { gracefulShutdown } from '../gracefulShutdown.js'
 import { getMainLoopModel } from '../model/model.js'
 import {

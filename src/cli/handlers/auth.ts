@@ -29,15 +29,15 @@ import {
   isUsing3PServices,
   saveOAuthTokensIfNeeded,
   validateForceLoginOrg,
-} from '../../utils/auth.js'
-import { saveGlobalConfig } from '../../utils/config.js'
-import { logForDebugging } from '../../utils/debug.js'
-import { isRunningOnHomespace } from '../../utils/envUtils.js'
-import { errorMessage } from '../../utils/errors.js'
-import { logError } from '../../utils/log.js'
+} from '../../utils/settings/auth.js'
+import { saveGlobalConfig } from '../../utils/settings/config.js'
+import { logForDebugging } from '../../utils/telemetry/debug.js'
+import { isRunningOnHomespace } from '../../utils/settings/envUtils.js'
+import { errorMessage } from '../../utils/telemetry/errors.js'
+import { logError } from '../../utils/telemetry/log.js'
 import { getAPIProvider } from '../../utils/model/providers.js'
 import { getInitialSettings } from '../../utils/settings/settings.js'
-import { jsonStringify } from '../../utils/slowOperations.js'
+import { jsonStringify } from '../../utils/telemetry/slowOperations.js'
 import {
   buildAccountProperties,
   buildAPIProviderProperties,

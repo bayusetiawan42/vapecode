@@ -6,8 +6,8 @@ import {
   isMaxSubscriber,
   isProSubscriber,
   isTeamPremiumSubscriber,
-} from '../utils/auth.js'
-import { getGlobalConfig, saveGlobalConfig } from '../utils/config.js'
+} from '../utils/settings/auth.js'
+import { getGlobalConfig, saveGlobalConfig } from '../utils/settings/config.js'
 import { getAPIProvider } from '../utils/model/providers.js'
 import {
   getSettingsForSource,

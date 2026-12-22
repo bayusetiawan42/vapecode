@@ -4,7 +4,7 @@ import * as React from 'react';
 import { Box, Text } from '../ink.js';
 import type { ContextData } from '../utils/model/analyzeContext.js';
 import { generateContextSuggestions } from '../utils/contextSuggestions.js';
-import { getDisplayPath } from '../utils/file.js';
+import { getDisplayPath } from '../utils/filePersistence/file.js';
 import { formatTokens } from '../utils/ui/format.js';
 import { getSourceDisplayName, type SettingSource } from '../utils/settings/constants.js';
 import { plural } from '../utils/ui/stringUtils.js';

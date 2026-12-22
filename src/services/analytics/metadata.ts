@@ -8,8 +8,8 @@
 
 import { extname } from 'path'
 import memoize from 'lodash-es/memoize.js'
-import { env, getHostPlatformForAnalytics } from '../../utils/env.js'
-import { envDynamic } from '../../utils/envDynamic.js'
+import { env, getHostPlatformForAnalytics } from '../../utils/settings/env.js'
+import { envDynamic } from '../../utils/settings/envDynamic.js'
 import { getModelBetas } from '../../utils/model/betas.js'
 import { getMainLoopModel } from '../../utils/model/model.js'
 import {
@@ -19,9 +19,9 @@ import {
   getClientType,
   getParentSessionId as getParentSessionIdFromState,
 } from '../../bootstrap/state.js'
-import { isEnvTruthy } from '../../utils/envUtils.js'
+import { isEnvTruthy } from '../../utils/settings/envUtils.js'
 import { isOfficialMcpUrl } from '../mcp/officialRegistry.js'
-import { isClaudeAISubscriber, getSubscriptionType } from '../../utils/auth.js'
+import { isClaudeAISubscriber, getSubscriptionType } from '../../utils/settings/auth.js'
 import { getRepoRemoteHash } from '../../utils/git/git.js'
 import {
   getWslVersion,
@@ -32,7 +32,7 @@ import type { CoreUserData } from 'src/utils/user.js'
 import { getAgentContext } from '../../utils/task/agentContext.js'
 import type { EnvironmentMetadata } from '../../types/generated/events_mono/claude_code/v1/claude_code_internal_event.js'
 import type { PublicApiAuth } from '../../types/generated/events_mono/common/v1/auth.js'
-import { jsonStringify } from '../../utils/slowOperations.js'
+import { jsonStringify } from '../../utils/telemetry/slowOperations.js'
 import {
   getAgentId,
   getParentSessionId as getTeammateParentSessionId,

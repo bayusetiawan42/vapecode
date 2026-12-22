@@ -26,7 +26,7 @@ import { updateSessionName } from '../utils/session/concurrentSessions.js';
 import { loadConversationForResume } from '../utils/session/conversationRecovery.js';
 import { checkCrossProjectResume } from '../utils/session/crossProjectResume.js';
 import type { FileHistorySnapshot } from '../utils/session/fileHistory.js';
-import { logError } from '../utils/log.js';
+import { logError } from '../utils/telemetry/log.js';
 import { createSystemMessage } from '../utils/messages.js';
 import { computeStandaloneAgentContext, restoreAgentFromSession, restoreWorktreeForResume } from '../utils/session/sessionRestore.js';
 import { adoptResumedSessionFile, enrichLogs, isCustomTitleEnabled, loadAllProjectsMessageLogsProgressive, loadSameRepoMessageLogsProgressive, recordContentReplacement, resetSessionFilePointer, restoreSessionMetadata, type SessionLogResult } from '../utils/session/sessionStorage.js';

@@ -10,7 +10,7 @@ import { join } from 'node:path'
 
 // @ts-expect-error -- runtime module under src/
 const { parseAnnouncements, selectAnnouncements } = await import(
-  '../src/utils/announcements.ts'
+  '../src/services/release/announcements.ts'
 )
 
 let passed = 0

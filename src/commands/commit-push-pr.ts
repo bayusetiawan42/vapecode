@@ -2,7 +2,7 @@ import type { Command } from '../commands.js'
 import {
   getAttributionTexts,
   getEnhancedPRAttribution,
-} from '../utils/attribution.js'
+} from '../utils/telemetry/attribution.js'
 import { getDefaultBranch } from '../utils/git/git.js'
 import { executeShellCommandsInPrompt } from '../utils/shell/promptShellExecution.js'
 import { getUndercoverInstructions, isUndercover } from '../utils/undercover.js'

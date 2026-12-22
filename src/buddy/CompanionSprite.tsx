@@ -7,7 +7,7 @@ import { stringWidth } from '../ink/stringWidth.js';
 import { Box, Text } from '../ink.js';
 import { useAppState, useSetAppState } from '../state/AppState.js';
 import type { AppState } from '../state/AppStateStore.js';
-import { getGlobalConfig } from '../utils/config.js';
+import { getGlobalConfig } from '../utils/settings/config.js';
 import { isFullscreenActive } from '../utils/ui/fullscreen.js';
 import type { Theme } from '../utils/ui/theme.js';
 import { getCompanion } from './companion.js';

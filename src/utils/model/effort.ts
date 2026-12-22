@@ -1,11 +1,11 @@
 // biome-ignore-all assist/source/organizeImports: ANT-ONLY import markers must not be reordered
 import { isUltrathinkEnabled } from './thinking.js'
 import { getInitialSettings } from '../settings/settings.js'
-import { isProSubscriber, isMaxSubscriber, isTeamSubscriber } from '../auth.js'
+import { isProSubscriber, isMaxSubscriber, isTeamSubscriber } from '../settings/auth.js'
 import { getFeatureValue_CACHED_MAY_BE_STALE } from 'src/services/analytics/growthbook.js'
 import { getAPIProvider } from './providers.js'
 import { get3PModelCapabilityOverride } from './modelSupportOverrides.js'
-import { isEnvTruthy } from '../envUtils.js'
+import { isEnvTruthy } from '../settings/envUtils.js'
 import { resolveOpenCodeModel } from '../../services/provider/config.js'
 import type { OpenCodeCatalogModel } from '../../services/provider/catalogSync.js'
 import { getAntModelOverrideConfig, resolveAntModel } from './antModels.js'

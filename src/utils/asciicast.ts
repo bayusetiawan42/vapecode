@@ -3,11 +3,11 @@ import { basename, dirname, join } from 'path'
 import { getOriginalCwd, getSessionId } from '../bootstrap/state.js'
 import { createBufferedWriter } from './bufferedWriter.js'
 import { registerCleanup } from './cleanupRegistry.js'
-import { logForDebugging } from './debug.js'
-import { getClaudeConfigHomeDir, isEnvTruthy } from './envUtils.js'
-import { getFsImplementation } from './fsOperations.js'
-import { sanitizePath } from './path.js'
-import { jsonStringify } from './slowOperations.js'
+import { logForDebugging } from './telemetry/debug.js'
+import { getClaudeConfigHomeDir, isEnvTruthy } from './settings/envUtils.js'
+import { getFsImplementation } from './filePersistence/fsOperations.js'
+import { sanitizePath } from './filePersistence/path.js'
+import { jsonStringify } from './telemetry/slowOperations.js'
 
 // Mutable recording state — filePath is updated when session ID changes (e.g., --resume)
 const recordingState: { filePath: string | null; timestamp: number } = {

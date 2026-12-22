@@ -9,7 +9,7 @@ import {
   getClaudeAIOAuthTokens,
   handleOAuth401Error,
   isClaudeAISubscriber,
-} from './auth.js'
+} from './settings/auth.js'
 import { getClaudeCodeUserAgent } from './userAgent.js'
 import { getWorkload } from './task/workloadContext.js'
 

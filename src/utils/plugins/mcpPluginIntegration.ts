@@ -6,10 +6,10 @@ import {
   type ScopedMcpServerConfig,
 } from '../../services/mcp/types.js'
 import type { LoadedPlugin, PluginError } from '../../types/plugin.js'
-import { logForDebugging } from '../debug.js'
-import { errorMessage, isENOENT } from '../errors.js'
-import { getFsImplementation } from '../fsOperations.js'
-import { jsonParse } from '../slowOperations.js'
+import { logForDebugging } from '../telemetry/debug.js'
+import { errorMessage, isENOENT } from '../telemetry/errors.js'
+import { getFsImplementation } from '../filePersistence/fsOperations.js'
+import { jsonParse } from '../telemetry/slowOperations.js'
 import {
   isMcpbSource,
   loadMcpbFile,

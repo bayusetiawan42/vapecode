@@ -32,13 +32,13 @@ import {
 import { count } from './array.js'
 import { getMergedBetas } from './model/betas.js'
 import { getContextWindowForModel } from './model/context.js'
-import { logForDebugging } from './debug.js'
-import { isEnvDefinedFalsy, isEnvTruthy } from './envUtils.js'
+import { logForDebugging } from './telemetry/debug.js'
+import { isEnvDefinedFalsy, isEnvTruthy } from './settings/envUtils.js'
 import {
   getAPIProvider,
   isFirstPartyAnthropicBaseUrl,
 } from './model/providers.js'
-import { jsonStringify } from './slowOperations.js'
+import { jsonStringify } from './telemetry/slowOperations.js'
 import { zodToJsonSchema } from './zodToJsonSchema.js'
 
 /**

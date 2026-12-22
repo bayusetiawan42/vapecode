@@ -6,11 +6,11 @@ import { getFeatureValue_CACHED_MAY_BE_STALE } from "../../services/analytics/gr
 import { queryModelWithStreaming } from "../../services/api/claude.js";
 import { buildTool, type ToolDef } from "../../Tool.js";
 import { lazySchema } from "../../utils/lazySchema.js";
-import { logError } from "../../utils/log.js";
+import { logError } from "../../utils/telemetry/log.js";
 import { createUserMessage } from "../../utils/messages.js";
 import { getMainLoopModel, getSmallFastModel } from "../../utils/model/model.js";
-import { jsonParse, jsonStringify } from "../../utils/slowOperations.js";
-import { asSystemPrompt } from "../../utils/systemPromptType.js";
+import { jsonParse, jsonStringify } from "../../utils/telemetry/slowOperations.js";
+import { asSystemPrompt } from "../../utils/messages/systemPromptType.js";
 import { getWebSearchPrompt, WEB_SEARCH_TOOL_NAME } from "./prompt.js";
 import { getToolUseSummary, renderToolResultMessage, renderToolUseMessage, renderToolUseProgressMessage } from "./UI.js";
 import { localWebSearch } from "./localSearch.js";

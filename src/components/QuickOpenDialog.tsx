@@ -8,10 +8,10 @@ import { useTerminalSize } from '../hooks/useTerminalSize.js';
 import { Text } from '../ink.js';
 import { logEvent } from '../services/analytics/index.js';
 import { getCwd } from '../utils/cwd.js';
-import { openFileInExternalEditor } from '../utils/editor.js';
+import { openFileInExternalEditor } from '../utils/editor/editor.js';
 import { truncatePathMiddle, truncateToWidth } from '../utils/ui/format.js';
 import { highlightMatch } from '../utils/ui/highlightMatch.js';
-import { readFileInRange } from '../utils/readFileInRange.js';
+import { readFileInRange } from '../utils/filePersistence/readFileInRange.js';
 import { FuzzyPicker } from './design-system/FuzzyPicker.js';
 import { LoadingState } from './design-system/LoadingState.js';
 type Props = {

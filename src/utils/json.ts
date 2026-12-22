@@ -5,9 +5,9 @@ import {
   parse as parseJsonc,
 } from 'jsonc-parser/lib/esm/main.js'
 import { stripBOM } from './jsonRead.js'
-import { logError } from './log.js'
+import { logError } from './telemetry/log.js'
 import { memoizeWithLRU } from './memoize.js'
-import { jsonStringify } from './slowOperations.js'
+import { jsonStringify } from './telemetry/slowOperations.js'
 
 type CachedParse = { ok: true; value: unknown } | { ok: false }
 

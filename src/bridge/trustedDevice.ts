@@ -6,11 +6,11 @@ import {
   checkGate_CACHED_OR_BLOCKING,
   getFeatureValue_CACHED_MAY_BE_STALE,
 } from '../services/analytics/growthbook.js'
-import { logForDebugging } from '../utils/debug.js'
-import { errorMessage } from '../utils/errors.js'
-import { isEssentialTrafficOnly } from '../utils/privacyLevel.js'
+import { logForDebugging } from '../utils/telemetry/debug.js'
+import { errorMessage } from '../utils/telemetry/errors.js'
+import { isEssentialTrafficOnly } from '../utils/settings/privacyLevel.js'
 import { getSecureStorage } from '../utils/secureStorage/index.js'
-import { jsonStringify } from '../utils/slowOperations.js'
+import { jsonStringify } from '../utils/telemetry/slowOperations.js'
 
 /**
  * Trusted device token source for bridge (remote-control) sessions.
@@ -120,7 +120,7 @@ export async function enrollTrustedDevice(): Promise<void> {
     // of getTrustedDeviceToken() don't need this; only /login does.
     /* eslint-disable @typescript-eslint/no-require-imports */
     const { getClaudeAIOAuthTokens } =
-      require('../utils/auth.js') as typeof import('../utils/auth.js')
+      require('../utils/settings/auth.js') as typeof import('../utils/settings/auth.js')
     /* eslint-enable @typescript-eslint/no-require-imports */
     const accessToken = getClaudeAIOAuthTokens()?.accessToken
     if (!accessToken) {

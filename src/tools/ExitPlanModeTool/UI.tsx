@@ -7,7 +7,7 @@ import { getModeColor } from 'src/utils/permissions/PermissionMode.js';
 import { Box, Text } from '../../ink.js';
 import type { ToolProgressData } from '../../Tool.js';
 import type { ProgressMessage } from '../../types/message.js';
-import { getDisplayPath } from '../../utils/file.js';
+import { getDisplayPath } from '../../utils/filePersistence/file.js';
 import { getPlan } from '../../utils/plans.js';
 import type { ThemeName } from '../../utils/ui/theme.js';
 import type { Output } from './ExitPlanModeV2Tool.js';

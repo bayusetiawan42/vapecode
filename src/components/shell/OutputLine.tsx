@@ -4,7 +4,7 @@ import { useMemo } from 'react';
 import { useTerminalSize } from '../../hooks/useTerminalSize.js';
 import { Ansi, Text } from '../../ink.js';
 import { createHyperlink } from '../../utils/ui/hyperlink.js';
-import { jsonParse, jsonStringify } from '../../utils/slowOperations.js';
+import { jsonParse, jsonStringify } from '../../utils/telemetry/slowOperations.js';
 import { renderTruncatedContent } from '../../utils/ui/terminal.js';
 import { MessageResponse } from '../MessageResponse.js';
 import { InVirtualListContext } from '../messageActions.js';

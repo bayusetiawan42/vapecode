@@ -3,11 +3,11 @@ import {
   clearApiKeyHelperCache,
   clearAwsCredentialsCache,
   clearGcpCredentialsCache,
-} from '../utils/auth.js'
-import { getGlobalConfig, saveGlobalConfig } from '../utils/config.js'
-import { toError } from '../utils/errors.js'
-import { logError } from '../utils/log.js'
-import { applyConfigEnvironmentVariables } from '../utils/managedEnv.js'
+} from '../utils/settings/auth.js'
+import { getGlobalConfig, saveGlobalConfig } from '../utils/settings/config.js'
+import { toError } from '../utils/telemetry/errors.js'
+import { logError } from '../utils/telemetry/log.js'
+import { applyConfigEnvironmentVariables } from '../utils/settings/managedEnv.js'
 import {
   permissionModeFromString,
   toExternalPermissionMode,

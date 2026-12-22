@@ -14,34 +14,34 @@ import {
 import type { ToolUseContext } from '../../Tool.js'
 import { buildTool, type ToolDef } from '../../Tool.js'
 import { getCwd } from '../../utils/cwd.js'
-import { logForDebugging } from '../../utils/debug.js'
-import { countLinesChanged } from '../../utils/diff.js'
-import { isEnvTruthy } from '../../utils/envUtils.js'
-import { isENOENT } from '../../utils/errors.js'
+import { logForDebugging } from '../../utils/telemetry/debug.js'
+import { countLinesChanged } from '../../utils/filePersistence/diff.js'
+import { isEnvTruthy } from '../../utils/settings/envUtils.js'
+import { isENOENT } from '../../utils/telemetry/errors.js'
 import {
   FILE_NOT_FOUND_CWD_NOTE,
   findSimilarFile,
   getFileModificationTime,
   suggestPathUnderCwd,
   writeTextContent,
-} from '../../utils/file.js'
+} from '../../utils/filePersistence/file.js'
 import {
   fileHistoryEnabled,
   fileHistoryTrackEdit,
 } from '../../utils/session/fileHistory.js'
-import { logFileOperation } from '../../utils/fileOperationAnalytics.js'
+import { logFileOperation } from '../../utils/filePersistence/fileOperationAnalytics.js'
 import {
   type LineEndingType,
   readFileSyncWithMetadata,
-} from '../../utils/fileRead.js'
+} from '../../utils/filePersistence/fileRead.js'
 import { formatFileSize } from '../../utils/ui/format.js'
-import { getFsImplementation } from '../../utils/fsOperations.js'
+import { getFsImplementation } from '../../utils/filePersistence/fsOperations.js'
 import {
   fetchSingleFileGitDiff,
   type ToolUseDiff,
 } from '../../utils/git/gitDiff.js'
-import { logError } from '../../utils/log.js'
-import { expandPath } from '../../utils/path.js'
+import { logError } from '../../utils/telemetry/log.js'
+import { expandPath } from '../../utils/filePersistence/path.js'
 import {
   checkWritePermissionForTool,
   matchingRuleForInput,

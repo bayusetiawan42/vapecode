@@ -3,7 +3,7 @@ import { FILE_READ_TOOL_NAME } from '../tools/FileReadTool/prompt.js'
 import { GREP_TOOL_NAME } from '../tools/GrepTool/prompt.js'
 import { WEB_FETCH_TOOL_NAME } from '../tools/WebFetchTool/prompt.js'
 import type { ContextData } from './model/analyzeContext.js'
-import { getDisplayPath } from './file.js'
+import { getDisplayPath } from './filePersistence/file.js'
 import { formatTokens } from './ui/format.js'
 
 // --

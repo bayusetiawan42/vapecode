@@ -14,11 +14,11 @@ import { backgroundExistingForegroundTask, markTaskNotified, registerForeground,
 import type { AgentId } from '../../types/ids.js';
 import type { AssistantMessage } from '../../types/message.js';
 import { extractClaudeCodeHints } from '../../utils/claudeCodeHints.js';
-import { isEnvTruthy } from '../../utils/envUtils.js';
-import { errorMessage as getErrorMessage, ShellError } from '../../utils/errors.js';
+import { isEnvTruthy } from '../../utils/settings/envUtils.js';
+import { errorMessage as getErrorMessage, ShellError } from '../../utils/telemetry/errors.js';
 import { truncate } from '../../utils/ui/format.js';
 import { lazySchema } from '../../utils/lazySchema.js';
-import { logError } from '../../utils/log.js';
+import { logError } from '../../utils/telemetry/log.js';
 import type { PermissionResult } from '../../utils/permissions/PermissionResult.js';
 import { getPlatform } from '../../utils/platform.js';
 import { maybeRecordPluginHint } from '../../utils/plugins/hintRecommendation.js';

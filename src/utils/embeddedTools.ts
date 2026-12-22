@@ -1,4 +1,4 @@
-import { isEnvTruthy } from './envUtils.js'
+import { isEnvTruthy } from './settings/envUtils.js'
 
 /**
  * Whether this build has bfs/ugrep embedded in the bun binary (ant-native only).

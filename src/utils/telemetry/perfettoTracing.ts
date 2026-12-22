@@ -28,15 +28,15 @@ import { mkdir, writeFile } from 'fs/promises'
 import { dirname, join } from 'path'
 import { getSessionId } from '../../bootstrap/state.js'
 import { registerCleanup } from '../cleanupRegistry.js'
-import { logForDebugging } from '../debug.js'
+import { logForDebugging } from './debug.js'
 import {
   getClaudeConfigHomeDir,
   isEnvDefinedFalsy,
   isEnvTruthy,
-} from '../envUtils.js'
-import { errorMessage } from '../errors.js'
-import { djb2Hash } from '../hash.js'
-import { jsonStringify } from '../slowOperations.js'
+} from '../settings/envUtils.js'
+import { errorMessage } from './errors.js'
+import { djb2Hash } from './hash.js'
+import { jsonStringify } from './slowOperations.js'
 import { getAgentId, getAgentName, getParentSessionId } from '../swarm/teammate.js'
 
 /**

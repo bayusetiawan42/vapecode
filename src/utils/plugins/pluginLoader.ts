@@ -58,21 +58,21 @@ import type {
   PluginLoadResult,
   PluginManifest,
 } from '../../types/plugin.js'
-import { logForDebugging } from '../debug.js'
-import { isEnvTruthy } from '../envUtils.js'
+import { logForDebugging } from '../telemetry/debug.js'
+import { isEnvTruthy } from '../settings/envUtils.js'
 import {
   errorMessage,
   getErrnoPath,
   isENOENT,
   isFsInaccessible,
   toError,
-} from '../errors.js'
+} from '../telemetry/errors.js'
 import { execFileNoThrow, execFileNoThrowWithCwd } from '../shell/execFileNoThrow.js'
-import { pathExists } from '../file.js'
-import { getFsImplementation } from '../fsOperations.js'
+import { pathExists } from '../filePersistence/file.js'
+import { getFsImplementation } from '../filePersistence/fsOperations.js'
 import { gitExe } from '../git/git.js'
 import { lazySchema } from '../lazySchema.js'
-import { logError } from '../log.js'
+import { logError } from '../telemetry/log.js'
 import { getSettings_DEPRECATED } from '../settings/settings.js'
 import {
   clearPluginSettingsBase,
@@ -82,7 +82,7 @@ import {
 } from '../settings/settingsCache.js'
 import type { HooksSettings } from '../settings/types.js'
 import { SettingsSchema } from '../settings/types.js'
-import { jsonParse, jsonStringify } from '../slowOperations.js'
+import { jsonParse, jsonStringify } from '../telemetry/slowOperations.js'
 import { getAddDirEnabledPlugins } from './addDirPluginSettings.js'
 import { verifyAndDemote } from './dependencyResolver.js'
 import { classifyFetchError, logPluginFetch } from './fetchTelemetry.js'

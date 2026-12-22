@@ -7,9 +7,9 @@ import type { LocalShellSpawnInput, SetAppState, Task, TaskContext, TaskHandle }
 import { createTaskStateBase } from '../../Task.js';
 import type { AgentId } from '../../types/ids.js';
 import { registerCleanup } from '../../utils/cleanupRegistry.js';
-import { tailFile } from '../../utils/fsOperations.js';
-import { logError } from '../../utils/log.js';
-import { enqueuePendingNotification } from '../../utils/messageQueueManager.js';
+import { tailFile } from '../../utils/filePersistence/fsOperations.js';
+import { logError } from '../../utils/telemetry/log.js';
+import { enqueuePendingNotification } from '../../utils/messages/messageQueueManager.js';
 import type { ShellCommand } from '../../utils/shell/ShellCommand.js';
 import { evictTaskOutput, getTaskOutputPath } from '../../utils/task/diskOutput.js';
 import { registerTask, updateTaskState } from '../../utils/task/framework.js';

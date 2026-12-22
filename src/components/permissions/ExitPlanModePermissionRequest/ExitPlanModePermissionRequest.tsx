@@ -17,11 +17,11 @@ import type { AllowedPrompt } from '../../../tools/ExitPlanModeTool/ExitPlanMode
 import { TEAM_CREATE_TOOL_NAME } from '../../../tools/TeamCreateTool/constants.js';
 import { isAgentSwarmsEnabled } from '../../../utils/swarm/agentSwarmsEnabled.js';
 import { calculateContextPercentages, getContextWindowForModel } from '../../../utils/model/context.js';
-import { getExternalEditor } from '../../../utils/editor.js';
-import { getDisplayPath } from '../../../utils/file.js';
-import { toIDEDisplayName } from '../../../utils/ide.js';
-import { logError } from '../../../utils/log.js';
-import { enqueuePendingNotification } from '../../../utils/messageQueueManager.js';
+import { getExternalEditor } from '../../../utils/editor/editor.js';
+import { getDisplayPath } from '../../../utils/filePersistence/file.js';
+import { toIDEDisplayName } from '../../../utils/editor/ide.js';
+import { logError } from '../../../utils/telemetry/log.js';
+import { enqueuePendingNotification } from '../../../utils/messages/messageQueueManager.js';
 import { createUserMessage } from '../../../utils/messages.js';
 import { getMainLoopModel, getRuntimeMainLoopModel } from '../../../utils/model/model.js';
 import { createPromptRuleContent, isClassifierPermissionsEnabled, PROMPT_PREFIX } from '../../../utils/permissions/bashClassifier.js';
@@ -43,10 +43,10 @@ import { PermissionRuleExplanation } from '../PermissionRuleExplanation.js';
 const autoModeStateModule = feature('TRANSCRIPT_CLASSIFIER') ? require('../../../utils/permissions/autoModeState.js') as typeof import('../../../utils/permissions/autoModeState.js') : null;
 import type { Base64ImageSource, ImageBlockParam } from '@anthropic-ai/sdk/resources/messages.mjs';
 /* eslint-enable @typescript-eslint/no-require-imports */
-import type { PastedContent } from '../../../utils/config.js';
-import type { ImageDimensions } from '../../../utils/imageResizer.js';
-import { maybeResizeAndDownsampleImageBlock } from '../../../utils/imageResizer.js';
-import { cacheImagePath, storeImage } from '../../../utils/imageStore.js';
+import type { PastedContent } from '../../../utils/settings/config.js';
+import type { ImageDimensions } from '../../../utils/ui/images/imageResizer.js';
+import { maybeResizeAndDownsampleImageBlock } from '../../../utils/ui/images/imageResizer.js';
+import { cacheImagePath, storeImage } from '../../../utils/ui/images/imageStore.js';
 type ResponseValue = 'yes-bypass-permissions' | 'yes-accept-edits' | 'yes-accept-edits-keep-context' | 'yes-default-keep-context' | 'yes-resume-auto-mode' | 'yes-auto-clear-context' | 'ultraplan' | 'no';
 
 /**

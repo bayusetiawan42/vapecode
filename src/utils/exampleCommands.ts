@@ -1,11 +1,11 @@
 import memoize from 'lodash-es/memoize.js'
 import sample from 'lodash-es/sample.js'
 import { getCwd } from './cwd.js'
-import { getCurrentProjectConfig, saveCurrentProjectConfig } from './config.js'
-import { env } from './env.js'
+import { getCurrentProjectConfig, saveCurrentProjectConfig } from './settings/config.js'
+import { env } from './settings/env.js'
 import { execFileNoThrowWithCwd } from './shell/execFileNoThrow.js'
 import { getIsGit, gitExe } from './git/git.js'
-import { logError } from './log.js'
+import { logError } from './telemetry/log.js'
 import { getGitEmail } from './user.js'
 
 // Patterns that mark a file as non-core (auto-generated, dependency, or config).

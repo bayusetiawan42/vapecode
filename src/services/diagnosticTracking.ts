@@ -1,11 +1,11 @@
 import figures from 'figures'
-import { logError } from 'src/utils/log.js'
+import { logError } from 'src/utils/telemetry/log.js'
 import { callIdeRpc } from './mcp/client.js'
 import type { MCPServerConnection } from './mcp/types.js'
-import { ClaudeError } from '../utils/errors.js'
-import { normalizePathForComparison, pathsEqual } from '../utils/file.js'
-import { getConnectedIdeClient } from '../utils/ide.js'
-import { jsonParse } from '../utils/slowOperations.js'
+import { ClaudeError } from '../utils/telemetry/errors.js'
+import { normalizePathForComparison, pathsEqual } from '../utils/filePersistence/file.js'
+import { getConnectedIdeClient } from '../utils/editor/ide.js'
+import { jsonParse } from '../utils/telemetry/slowOperations.js'
 
 class DiagnosticsTrackingError extends ClaudeError {}
 

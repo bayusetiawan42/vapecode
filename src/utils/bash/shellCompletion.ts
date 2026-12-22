@@ -4,8 +4,8 @@ import {
   quote,
   tryParseShellCommand,
 } from './shellQuote.js'
-import { logForDebugging } from '../debug.js'
-import { getShellType } from '../localInstaller.js'
+import { logForDebugging } from '../telemetry/debug.js'
+import { getShellType } from '../../services/release/localInstaller.js'
 import * as Shell from '../shell/Shell.js'
 
 // Constants

@@ -1,6 +1,6 @@
 import { logEvent } from 'src/services/analytics/index.js'
-import { isProSubscriber } from '../utils/auth.js'
-import { getGlobalConfig, saveGlobalConfig } from '../utils/config.js'
+import { isProSubscriber } from '../utils/settings/auth.js'
+import { getGlobalConfig, saveGlobalConfig } from '../utils/settings/config.js'
 import { getAPIProvider } from '../utils/model/providers.js'
 import { getSettings_DEPRECATED } from '../utils/settings/settings.js'
 

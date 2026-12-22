@@ -1,7 +1,7 @@
 import { homedir } from 'os'
 import { resolve } from 'path'
-import { getErrnoCode } from '../errors.js'
-import { getFsImplementation } from '../fsOperations.js'
+import { getErrnoCode } from '../telemetry/errors.js'
+import { getFsImplementation } from '../filePersistence/fsOperations.js'
 import type { MarketplaceSource } from './schemas.js'
 
 /**

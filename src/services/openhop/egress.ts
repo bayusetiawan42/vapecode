@@ -7,7 +7,7 @@ import { fetch as undiciFetch, ProxyAgent, type Dispatcher } from 'undici'
 import { findWarpCli, hopWarpOnce, repairWarpConnection } from './warp.js'
 import { hopTorOnce, parseHostPort, torControlAddress } from './tor.js'
 import { burnedBlockCount, isBurnedBlock, markBurnedBlock, normalizeEgressBlock, parseCloudflareTrace, type EgressIdentity } from './identity.js'
-import { getGlobalConfig } from '../../utils/config.js'
+import { getGlobalConfig } from '../../utils/settings/config.js'
 
 const DEFAULT_WARP_SOCKS = '127.0.0.1:40000'
 const DEFAULT_TOR_SOCKS = '127.0.0.1:9050'

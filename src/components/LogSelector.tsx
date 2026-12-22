@@ -16,7 +16,7 @@ import type { LogOption, SerializedMessage } from '../types/logs.js';
 import { formatLogMetadata, truncateToWidth } from '../utils/ui/format.js';
 import { getWorktreePaths } from '../utils/git/getWorktreePaths.js';
 import { getBranch } from '../utils/git/git.js';
-import { getLogDisplayTitle } from '../utils/log.js';
+import { getLogDisplayTitle } from '../utils/telemetry/log.js';
 import { getFirstMeaningfulUserMessageTextContent, getSessionIdFromLog, isCustomTitleEnabled, saveCustomTitle } from '../utils/session/sessionStorage.js';
 import { getTheme } from '../utils/ui/theme.js';
 import { ConfigurableShortcutHint } from './ConfigurableShortcutHint.js';

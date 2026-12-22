@@ -7,8 +7,8 @@ import {
   isSuppressible403,
 } from './bridgeApi.js'
 import type { BridgeConfig, BridgeApiClient } from './types.js'
-import { logForDebugging } from '../utils/debug.js'
-import { logForDiagnosticsNoPII } from '../utils/diagLogs.js'
+import { logForDebugging } from '../utils/telemetry/debug.js'
+import { logForDiagnosticsNoPII } from '../utils/telemetry/diagLogs.js'
 import {
   type AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
   logEvent,
@@ -38,7 +38,7 @@ import {
   createV2ReplTransport,
 } from './replBridgeTransport.js'
 import { updateSessionIngressAuthToken } from '../utils/session/sessionIngressAuth.js'
-import { isEnvTruthy, isInProtectedNamespace } from '../utils/envUtils.js'
+import { isEnvTruthy, isInProtectedNamespace } from '../utils/settings/envUtils.js'
 import { validateBridgeId } from './bridgeApi.js'
 import {
   describeAxiosError,
@@ -58,7 +58,7 @@ import {
   DEFAULT_POLL_CONFIG,
   type PollIntervalConfig,
 } from './pollConfigDefaults.js'
-import { errorMessage } from '../utils/errors.js'
+import { errorMessage } from '../utils/telemetry/errors.js'
 import { sleep } from '../utils/sleep.js'
 import {
   wrapApiForFaultInjection,

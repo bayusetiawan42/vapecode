@@ -38,8 +38,8 @@ import type {
 } from '@ant/computer-use-mcp'
 
 import { API_RESIZE_PARAMS, targetImageSize } from '@ant/computer-use-mcp'
-import { logForDebugging } from '../debug.js'
-import { errorMessage } from '../errors.js'
+import { logForDebugging } from '../telemetry/debug.js'
+import { errorMessage } from '../telemetry/errors.js'
 import { execFileNoThrow } from '../shell/execFileNoThrow.js'
 import { sleep } from '../sleep.js'
 import {

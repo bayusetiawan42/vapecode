@@ -25,7 +25,7 @@ import type { DeepImmutable } from '../types/utils.js'
 import {
   type AttributionState,
   createEmptyAttributionState,
-} from '../utils/commitAttribution.js'
+} from '../utils/telemetry/commitAttribution.js'
 import type { EffortValue } from '../utils/model/effort.js'
 import type { FileHistoryState } from '../utils/session/fileHistory.js'
 import type { REPLHookContext } from '../utils/hooks/postSamplingHooks.js'

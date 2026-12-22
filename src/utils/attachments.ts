@@ -15,11 +15,11 @@ import {
   type Output as FileReadToolOutput,
   readImageWithTokenBudget,
 } from '../tools/FileReadTool/FileReadTool.js'
-import { FileTooLargeError, readFileInRange } from './readFileInRange.js'
-import { expandPath } from './path.js'
+import { FileTooLargeError, readFileInRange } from './filePersistence/readFileInRange.js'
+import { expandPath } from './filePersistence/path.js'
 import { countCharInString } from './ui/stringUtils.js'
 import { count, uniq } from './array.js'
-import { getFsImplementation } from './fsOperations.js'
+import { getFsImplementation } from './filePersistence/fsOperations.js'
 import { readdir, stat } from 'fs/promises'
 import type { IDESelection } from '../hooks/useIdeSelection.js'
 import { TODO_WRITE_TOOL_NAME } from '../tools/TodoWriteTool/constants.js'
@@ -35,7 +35,7 @@ import {
   isTodoV2Enabled,
 } from './task/tasks.js'
 import { getPlanFilePath, getPlan } from './plans.js'
-import { getConnectedIdeName } from './ide.js'
+import { getConnectedIdeName } from './editor/ide.js'
 import {
   filterInjectedMemoryFiles,
   getManagedAndUserConditionalRules,
@@ -43,13 +43,13 @@ import {
   getMemoryFilesForNestedDirectory,
   getConditionalRulesForCwdLevelDirectory,
   type MemoryFileInfo,
-} from './claudemd.js'
+} from './memory/claudemd.js'
 import { dirname, parse, relative, resolve } from 'path'
 import { getCwd } from 'src/utils/cwd.js'
 import { getViewedTeammateTask } from '../state/selectors.js'
-import { logError } from './log.js'
-import { logAntError } from './debug.js'
-import { isENOENT, toError } from './errors.js'
+import { logError } from './telemetry/log.js'
+import { logAntError } from './telemetry/debug.js'
+import { isENOENT, toError } from './telemetry/errors.js'
 import type { DiagnosticFile } from '../services/diagnosticTracking.js'
 import { diagnosticTracker } from '../services/diagnosticTracking.js'
 import type {
@@ -70,9 +70,9 @@ import type {
   ImageBlockParam,
   Base64ImageSource,
 } from '@anthropic-ai/sdk/resources/messages.mjs'
-import { maybeResizeAndDownsampleImageBlock } from './imageResizer.js'
-import type { PastedContent } from './config.js'
-import { getGlobalConfig } from './config.js'
+import { maybeResizeAndDownsampleImageBlock } from './ui/images/imageResizer.js'
+import type { PastedContent } from './settings/config.js'
+import { getGlobalConfig } from './settings/config.js'
 import {
   getDefaultSonnetModel,
   getDefaultHaikuModel,
@@ -114,11 +114,11 @@ import {
   createAbortController,
   createChildAbortController,
 } from './abortController.js'
-import { isAbortError } from './errors.js'
+import { isAbortError } from './telemetry/errors.js'
 import {
   getFileModificationTimeAsync,
   isFileWithinReadSizeLimit,
-} from './file.js'
+} from './filePersistence/file.js'
 import type { AgentDefinition } from '../tools/AgentTool/loadAgentsDir.js'
 import { filterAgentsByMcpRequirements } from '../tools/AgentTool/loadAgentsDir.js'
 import { AGENT_TOOL_NAME } from '../tools/AgentTool/constants.js'
@@ -127,7 +127,7 @@ import {
   shouldInjectAgentListInMessages,
 } from '../tools/AgentTool/prompt.js'
 import { filterDeniedAgents } from './permissions/permissions.js'
-import { getSubscriptionType } from './auth.js'
+import { getSubscriptionType } from './settings/auth.js'
 import { mcpInfoFromString } from '../services/mcp/mcpStringUtils.js'
 import {
   matchingRuleForInput,
@@ -171,7 +171,7 @@ import {
   getMcpInstructionsDelta,
   isMcpInstructionsDeltaEnabled,
   type ClientSideInstruction,
-} from './mcpInstructionsDelta.js'
+} from './mcp/mcpInstructionsDelta.js'
 import { CLAUDE_IN_CHROME_MCP_SERVER_NAME } from './claudeInChrome/common.js'
 import { CHROME_TOOL_SEARCH_INSTRUCTIONS } from './claudeInChrome/prompt.js'
 import type { MCPServerConnection } from '../services/mcp/types.js'
@@ -187,14 +187,14 @@ import {
   checkForLSPDiagnostics,
   clearAllLSPDiagnostics,
 } from '../services/lsp/LSPDiagnosticRegistry.js'
-import { logForDebugging } from './debug.js'
+import { logForDebugging } from './telemetry/debug.js'
 import {
   extractTextContent,
   getUserMessageText,
   isThinkingMessage,
 } from './messages.js'
-import { isHumanTurn } from './messagePredicates.js'
-import { isEnvTruthy, getClaudeConfigHomeDir } from './envUtils.js'
+import { isHumanTurn } from './messages/messagePredicates.js'
+import { isEnvTruthy, getClaudeConfigHomeDir } from './settings/envUtils.js'
 import { feature } from 'bun:bundle'
 /* eslint-disable @typescript-eslint/no-require-imports */
 const BRIEF_TOOL_NAME: string | null =
@@ -223,10 +223,10 @@ import {
   type HookBlockingError,
   type InstructionsMemoryType,
 } from './hooks.js'
-import { jsonStringify } from './slowOperations.js'
-import { isPDFExtension } from './pdfUtils.js'
+import { jsonStringify } from './telemetry/slowOperations.js'
+import { isPDFExtension } from './ui/images/pdfUtils.js'
 import { getLocalISODate } from '../constants/common.js'
-import { getPDFPageCount } from './pdf.js'
+import { getPDFPageCount } from './ui/images/pdf.js'
 import { PDF_AT_MENTION_INLINE_THRESHOLD } from '../constants/apiLimits.js'
 import { isAgentSwarmsEnabled } from './swarm/agentSwarmsEnabled.js'
 import { findRelevantMemories } from '../memdir/findRelevantMemories.js'

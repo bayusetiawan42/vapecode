@@ -2,7 +2,7 @@ import * as React from 'react';
 import { MessageResponse } from '../../components/MessageResponse.js';
 import { Text } from '../../ink.js';
 import { truncateToWidth } from '../ui/format.js';
-import type { MCPToolResult } from '../mcpValidation.js';
+import type { MCPToolResult } from '../mcp/mcpValidation.js';
 type CuToolInput = Record<string, unknown> & {
   coordinate?: [number, number];
   start_coordinate?: [number, number];

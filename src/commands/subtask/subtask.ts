@@ -9,11 +9,11 @@ import {
 import type { LocalCommandCall } from '../../types/command.js'
 import { asAgentId } from '../../types/ids.js'
 import { runWithAgentContext } from '../../utils/task/agentContext.js'
-import { logForDebugging } from '../../utils/debug.js'
+import { logForDebugging } from '../../utils/telemetry/debug.js'
 import { getLastAssistantMessage } from '../../utils/messages.js'
 import { getAgentModel } from '../../utils/model/agent.js'
 import { hasPermissionsToUseTool } from '../../utils/permissions/permissions.js'
-import { buildEffectiveSystemPrompt } from '../../utils/systemPrompt.js'
+import { buildEffectiveSystemPrompt } from '../../utils/messages/systemPrompt.js'
 import { createAgentId } from '../../utils/uuid.js'
 import type { ToolUseContext } from '../../Tool.js'
 

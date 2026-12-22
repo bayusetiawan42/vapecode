@@ -14,9 +14,9 @@ import {
   logEvent,
 } from '../../services/analytics/index.js'
 import { getCwd } from '../cwd.js'
-import { toError } from '../errors.js'
-import { getFsImplementation } from '../fsOperations.js'
-import { logError } from '../log.js'
+import { toError } from '../telemetry/errors.js'
+import { getFsImplementation } from '../filePersistence/fsOperations.js'
+import { logError } from '../telemetry/log.js'
 import {
   getSettingsForSource,
   updateSettingsForSource,

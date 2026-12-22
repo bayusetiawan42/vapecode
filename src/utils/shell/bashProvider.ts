@@ -12,7 +12,7 @@ import {
   rewriteWindowsNullRedirect,
   shouldAddStdinRedirect,
 } from '../bash/shellQuoting.js'
-import { logForDebugging } from '../debug.js'
+import { logForDebugging } from '../telemetry/debug.js'
 import { getPlatform } from '../platform.js'
 import { getSessionEnvironmentScript } from '../session/sessionEnvironment.js'
 import { getSessionEnvVars } from '../session/sessionEnvVars.js'
@@ -20,8 +20,8 @@ import {
   ensureSocketInitialized,
   getClaudeTmuxEnv,
   hasTmuxToolBeenUsed,
-} from '../tmuxSocket.js'
-import { windowsPathToPosixPath } from '../windowsPaths.js'
+} from './tmuxSocket.js'
+import { windowsPathToPosixPath } from '../filePersistence/windowsPaths.js'
 import type { ShellProvider } from './shellProvider.js'
 
 /**

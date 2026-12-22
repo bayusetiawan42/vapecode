@@ -22,9 +22,9 @@ import type {
   ClassifierUsage,
   YoloClassifierResult,
 } from '../../types/permissions.js'
-import { isDebugMode, logForDebugging } from '../debug.js'
-import { isEnvDefinedFalsy, isEnvTruthy } from '../envUtils.js'
-import { errorMessage } from '../errors.js'
+import { isDebugMode, logForDebugging } from '../telemetry/debug.js'
+import { isEnvDefinedFalsy, isEnvTruthy } from '../settings/envUtils.js'
+import { errorMessage } from '../telemetry/errors.js'
 import { lazySchema } from '../lazySchema.js'
 import { extractTextContent } from '../messages.js'
 import { resolveAntModel } from '../model/antModels.js'
@@ -32,7 +32,7 @@ import { getMainLoopModel } from '../model/model.js'
 import { getAutoModeConfig } from '../settings/settings.js'
 import { modelSupportsEffort } from '../model/effort.js'
 import { sideQuery } from '../model/sideQuery.js'
-import { jsonStringify } from '../slowOperations.js'
+import { jsonStringify } from '../telemetry/slowOperations.js'
 import { tokenCountWithEstimation } from '../model/tokens.js'
 import {
   getBashPromptAllowDescriptions,

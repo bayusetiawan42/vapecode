@@ -8,9 +8,9 @@
  */
 
 import axios from 'axios'
-import { logForDebugging } from '../utils/debug.js'
-import { errorMessage } from '../utils/errors.js'
-import { jsonStringify } from '../utils/slowOperations.js'
+import { logForDebugging } from '../utils/telemetry/debug.js'
+import { errorMessage } from '../utils/telemetry/errors.js'
+import { jsonStringify } from '../utils/telemetry/slowOperations.js'
 import { extractErrorDetail } from './debugUtils.js'
 
 const ANTHROPIC_VERSION = '2023-06-01'

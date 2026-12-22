@@ -1,6 +1,6 @@
 import { coerce } from 'semver'
 import type { Writable } from 'stream'
-import { env } from '../utils/env.js'
+import { env } from '../utils/settings/env.js'
 import { gte } from '../utils/semver.js'
 import { getClearTerminalSequence } from './clearTerminal.js'
 import type { Diff } from './frame.js'

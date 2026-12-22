@@ -5,7 +5,7 @@ import { Markdown } from '../../components/Markdown.js';
 import { BLACK_CIRCLE } from '../../constants/figures.js';
 import { Box, Text } from '../../ink.js';
 import type { ProgressMessage } from '../../types/message.js';
-import { getDisplayPath } from '../../utils/file.js';
+import { getDisplayPath } from '../../utils/filePersistence/file.js';
 import { formatFileSize } from '../../utils/ui/format.js';
 import { formatBriefTimestamp } from '../../utils/ui/formatBriefTimestamp.js';
 import type { Output } from './BriefTool.js';

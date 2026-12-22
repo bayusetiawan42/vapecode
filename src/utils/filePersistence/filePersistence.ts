@@ -18,8 +18,8 @@ import {
   uploadSessionFiles,
 } from '../../services/api/filesApi.js'
 import { getCwd } from '../cwd.js'
-import { errorMessage } from '../errors.js'
-import { logError } from '../log.js'
+import { errorMessage } from '../telemetry/errors.js'
+import { logError } from '../telemetry/log.js'
 import { getSessionIngressAuthToken } from '../session/sessionIngressAuth.js'
 import {
   findModifiedFiles,

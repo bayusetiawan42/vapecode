@@ -1,5 +1,5 @@
 import type { LocalCommandCall } from '../../types/command.js'
-import { isEnvTruthy } from '../../utils/envUtils.js'
+import { isEnvTruthy } from '../../utils/settings/envUtils.js'
 import {
   isBypassPermissionsModeDisabled,
   transitionPermissionMode,

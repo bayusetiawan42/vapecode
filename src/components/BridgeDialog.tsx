@@ -11,7 +11,7 @@ import { useRegisterOverlay } from '../context/overlayContext.js';
 import { Box, Text, useInput } from '../ink.js';
 import { useKeybindings } from '../keybindings/useKeybinding.js';
 import { useAppState, useSetAppState } from '../state/AppState.js';
-import { saveGlobalConfig } from '../utils/config.js';
+import { saveGlobalConfig } from '../utils/settings/config.js';
 import { getBranch } from '../utils/git/git.js';
 import { Dialog } from './design-system/Dialog.js';
 type Props = {

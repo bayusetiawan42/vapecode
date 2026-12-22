@@ -1,11 +1,11 @@
 import { homedir } from 'os'
-import { getGlobalConfig, saveGlobalConfig } from '../../config.js'
-import { logForDebugging } from '../../debug.js'
+import { getGlobalConfig, saveGlobalConfig } from '../../settings/config.js'
+import { logForDebugging } from '../../telemetry/debug.js'
 import {
   execFileNoThrow,
   execFileNoThrowWithCwd,
 } from '../../shell/execFileNoThrow.js'
-import { logError } from '../../log.js'
+import { logError } from '../../telemetry/log.js'
 
 /**
  * Package manager types for installing it2.

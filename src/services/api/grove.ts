@@ -4,19 +4,19 @@ import {
   type AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
   logEvent,
 } from 'src/services/analytics/index.js'
-import { getOauthAccountInfo, isConsumerSubscriber } from 'src/utils/auth.js'
-import { logForDebugging } from 'src/utils/debug.js'
+import { getOauthAccountInfo, isConsumerSubscriber } from 'src/utils/settings/auth.js'
+import { logForDebugging } from 'src/utils/telemetry/debug.js'
 import { gracefulShutdown } from 'src/utils/gracefulShutdown.js'
-import { isEssentialTrafficOnly } from 'src/utils/privacyLevel.js'
+import { isEssentialTrafficOnly } from 'src/utils/settings/privacyLevel.js'
 import { writeToStderr } from 'src/utils/shell/process.js'
 import { getOauthConfig } from '../../constants/oauth.js'
-import { getGlobalConfig, saveGlobalConfig } from '../../utils/config.js'
+import { getGlobalConfig, saveGlobalConfig } from '../../utils/settings/config.js'
 import {
   getAuthHeaders,
   getUserAgent,
   withOAuth401Retry,
 } from '../../utils/http.js'
-import { logError } from '../../utils/log.js'
+import { logError } from '../../utils/telemetry/log.js'
 import { getClaudeCodeUserAgent } from '../../utils/userAgent.js'
 
 // Cache expiration: 24 hours

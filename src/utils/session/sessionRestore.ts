@@ -29,15 +29,15 @@ import type {
 } from '../../types/logs.js'
 import type { Message } from '../types/message.js'
 import { renameRecordingForSession } from '../asciicast.js'
-import { clearMemoryFileCaches } from '../claudemd.js'
+import { clearMemoryFileCaches } from '../memory/claudemd.js'
 import {
   type AttributionState,
   attributionRestoreStateFromLog,
   restoreAttributionStateFromSnapshots,
-} from '../commitAttribution.js'
+} from '../telemetry/commitAttribution.js'
 import { updateSessionName } from './concurrentSessions.js'
 import { getCwd } from '../cwd.js'
-import { logForDebugging } from '../debug.js'
+import { logForDebugging } from '../telemetry/debug.js'
 import type { FileHistorySnapshot } from './fileHistory.js'
 import { fileHistoryRestoreStateFromLog } from './fileHistory.js'
 import { createSystemMessage } from '../messages.js'

@@ -38,9 +38,9 @@ import {
 import { asAgentId } from '../../types/ids.js'
 import type { Message as MessageType } from '../../types/message.js'
 import { isAgentSwarmsEnabled } from '../../utils/swarm/agentSwarmsEnabled.js'
-import { logForDebugging } from '../../utils/debug.js'
-import { isInProtectedNamespace } from '../../utils/envUtils.js'
-import { AbortError, errorMessage } from '../../utils/errors.js'
+import { logForDebugging } from '../../utils/telemetry/debug.js'
+import { isInProtectedNamespace } from '../../utils/settings/envUtils.js'
+import { AbortError, errorMessage } from '../../utils/telemetry/errors.js'
 import type { CacheSafeParams } from '../../utils/task/forkedAgent.js'
 import { lazySchema } from '../../utils/lazySchema.js'
 import {

@@ -3,10 +3,10 @@ import { join } from 'path'
 import {
   getCurrentProjectConfig,
   saveCurrentProjectConfig,
-} from './utils/config.js'
+} from './utils/settings/config.js'
 import { getCwd } from './utils/cwd.js'
-import { isDirEmpty } from './utils/file.js'
-import { getFsImplementation } from './utils/fsOperations.js'
+import { isDirEmpty } from './utils/filePersistence/file.js'
+import { getFsImplementation } from './utils/filePersistence/fsOperations.js'
 
 export type Step = {
   key: string

@@ -35,9 +35,9 @@ import {
   type SubagentContext,
 } from '../utils/task/agentContext.js'
 import { registerCleanup } from '../utils/cleanupRegistry.js'
-import { logForDebugging } from '../utils/debug.js'
-import { logError } from '../utils/log.js'
-import { enqueuePendingNotification } from '../utils/messageQueueManager.js'
+import { logForDebugging } from '../utils/telemetry/debug.js'
+import { logError } from '../utils/telemetry/log.js'
+import { enqueuePendingNotification } from '../utils/messages/messageQueueManager.js'
 import { emitTaskTerminatedSdk } from '../utils/sdkEventQueue.js'
 import {
   getAgentTranscriptPath,

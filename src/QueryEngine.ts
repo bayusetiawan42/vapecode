@@ -42,10 +42,10 @@ import { SYNTHETIC_OUTPUT_TOOL_NAME } from './tools/SyntheticOutputTool/Syntheti
 import type { Message } from './types/message.js'
 import type { OrphanedPermission } from './types/textInputTypes.js'
 import { createAbortController } from './utils/abortController.js'
-import type { AttributionState } from './utils/commitAttribution.js'
-import { getGlobalConfig } from './utils/config.js'
+import type { AttributionState } from './utils/telemetry/commitAttribution.js'
+import { getGlobalConfig } from './utils/settings/config.js'
 import { getCwd } from './utils/cwd.js'
-import { isBareMode, isEnvTruthy } from './utils/envUtils.js'
+import { isBareMode, isEnvTruthy } from './utils/settings/envUtils.js'
 import { getFastModeState } from './utils/model/fastMode.js'
 import {
   type FileHistoryState,
@@ -56,9 +56,9 @@ import {
   cloneFileStateCache,
   type FileStateCache,
 } from './utils/session/fileStateCache.js'
-import { headlessProfilerCheckpoint } from './utils/headlessProfiler.js'
+import { headlessProfilerCheckpoint } from './utils/telemetry/headlessProfiler.js'
 import { registerStructuredOutputEnforcement } from './utils/hooks/hookHelpers.js'
-import { getInMemoryErrors } from './utils/log.js'
+import { getInMemoryErrors } from './utils/telemetry/log.js'
 import { countToolCalls, SYNTHETIC_MESSAGES } from './utils/messages.js'
 import {
   getMainLoopModel,
@@ -75,7 +75,7 @@ import {
   flushSessionStorage,
   recordTranscript,
 } from './utils/session/sessionStorage.js'
-import { asSystemPrompt } from './utils/systemPromptType.js'
+import { asSystemPrompt } from './utils/messages/systemPromptType.js'
 import { resolveThemeSetting } from './utils/ui/systemTheme.js'
 import {
   shouldEnableThinkingByDefault,

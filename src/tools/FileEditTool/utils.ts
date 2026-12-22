@@ -1,18 +1,18 @@
 import { type StructuredPatchHunk, structuredPatch } from 'diff'
-import { logError } from 'src/utils/log.js'
-import { expandPath } from 'src/utils/path.js'
+import { logError } from 'src/utils/telemetry/log.js'
+import { expandPath } from 'src/utils/filePersistence/path.js'
 import { countCharInString } from 'src/utils/ui/stringUtils.js'
 import {
   DIFF_TIMEOUT_MS,
   getPatchForDisplay,
   getPatchFromContents,
-} from '../../utils/diff.js'
-import { errorMessage, isENOENT } from '../../utils/errors.js'
+} from '../../utils/filePersistence/diff.js'
+import { errorMessage, isENOENT } from '../../utils/telemetry/errors.js'
 import {
   addLineNumbers,
   convertLeadingTabsToSpaces,
   readFileSyncCached,
-} from '../../utils/file.js'
+} from '../../utils/filePersistence/file.js'
 import type { EditInput, FileEdit } from './types.js'
 
 // Claude can't output curly quotes, so we define them as constants here for Claude to use

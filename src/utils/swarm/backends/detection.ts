@@ -1,4 +1,4 @@
-import { env } from '../../env.js'
+import { env } from '../../settings/env.js'
 import { execFileNoThrow } from '../../shell/execFileNoThrow.js'
 import { TMUX_COMMAND } from '../constants.js'
 

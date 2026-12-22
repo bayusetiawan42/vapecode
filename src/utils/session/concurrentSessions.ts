@@ -7,12 +7,12 @@ import {
   onSessionSwitch,
 } from '../../bootstrap/state.js'
 import { registerCleanup } from '../cleanupRegistry.js'
-import { logForDebugging } from '../debug.js'
-import { getClaudeConfigHomeDir } from '../envUtils.js'
-import { errorMessage, isFsInaccessible } from '../errors.js'
+import { logForDebugging } from '../telemetry/debug.js'
+import { getClaudeConfigHomeDir } from '../settings/envUtils.js'
+import { errorMessage, isFsInaccessible } from '../telemetry/errors.js'
 import { isProcessRunning } from '../shell/genericProcessUtils.js'
 import { getPlatform } from '../platform.js'
-import { jsonParse, jsonStringify } from '../slowOperations.js'
+import { jsonParse, jsonStringify } from '../telemetry/slowOperations.js'
 import { getAgentId } from '../swarm/teammate.js'
 
 export type SessionKind = 'interactive' | 'bg' | 'daemon' | 'daemon-worker'

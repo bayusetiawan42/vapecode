@@ -1,6 +1,6 @@
 import type { OverageDisabledReason } from 'src/services/claudeAiLimits.js'
-import { isClaudeAISubscriber } from '../auth.js'
-import { getGlobalConfig } from '../config.js'
+import { isClaudeAISubscriber } from '../settings/auth.js'
+import { getGlobalConfig } from '../settings/config.js'
 import { is1mContextDisabled } from './context.js'
 
 /**

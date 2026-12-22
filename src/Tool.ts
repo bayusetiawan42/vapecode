@@ -58,7 +58,7 @@ import type {
 } from './types/tools.js'
 import type { FileStateCache } from './utils/session/fileStateCache.js'
 import type { DenialTrackingState } from './utils/permissions/denialTracking.js'
-import type { SystemPrompt } from './utils/systemPromptType.js'
+import type { SystemPrompt } from './utils/messages/systemPromptType.js'
 import type { ContentReplacementState } from './utils/toolResultStorage.js'
 
 // Re-export progress types for backwards compatibility
@@ -83,7 +83,7 @@ import type {
 } from './types/hooks.js'
 import type { AgentId } from './types/ids.js'
 import type { DeepImmutable } from './types/utils.js'
-import type { AttributionState } from './utils/commitAttribution.js'
+import type { AttributionState } from './utils/telemetry/commitAttribution.js'
 import type { FileHistoryState } from './utils/session/fileHistory.js'
 import type { Theme, ThemeName } from './utils/ui/theme.js'
 

@@ -4,7 +4,7 @@ import { dirname, join, relative, sep } from 'path'
 import { getCwd } from '../cwd.js'
 import { getCachedRepository } from './detectRepository.js'
 import { execFileNoThrow, execFileNoThrowWithCwd } from '../shell/execFileNoThrow.js'
-import { isFileWithinReadSizeLimit } from '../file.js'
+import { isFileWithinReadSizeLimit } from '../filePersistence/file.js'
 import {
   findGitRoot,
   getDefaultBranch,

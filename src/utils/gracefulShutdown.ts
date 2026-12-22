@@ -37,12 +37,12 @@ import {
 } from '../services/analytics/index.js'
 import type { AppState } from '../state/AppState.js'
 import { runCleanupFunctions } from './cleanupRegistry.js'
-import { logForDebugging } from './debug.js'
-import { logForDiagnosticsNoPII } from './diagLogs.js'
-import { isEnvTruthy } from './envUtils.js'
+import { logForDebugging } from './telemetry/debug.js'
+import { logForDiagnosticsNoPII } from './telemetry/diagLogs.js'
+import { isEnvTruthy } from './settings/envUtils.js'
 import { getCurrentSessionTitle, sessionIdExists } from './session/sessionStorage.js'
 import { sleep } from './sleep.js'
-import { profileReport } from './startupProfiler.js'
+import { profileReport } from './telemetry/startupProfiler.js'
 
 /**
  * Clean up terminal modes synchronously before process exit.

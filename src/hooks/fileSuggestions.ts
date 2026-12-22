@@ -13,20 +13,20 @@ import {
 } from '../native-ts/file-index/index.js'
 import { logEvent } from '../services/analytics/index.js'
 import type { FileSuggestionCommandInput } from '../types/fileSuggestion.js'
-import { getGlobalConfig } from '../utils/config.js'
+import { getGlobalConfig } from '../utils/settings/config.js'
 import { getCwd } from '../utils/cwd.js'
-import { logForDebugging } from '../utils/debug.js'
-import { errorMessage } from '../utils/errors.js'
+import { logForDebugging } from '../utils/telemetry/debug.js'
+import { errorMessage } from '../utils/telemetry/errors.js'
 import { execFileNoThrowWithCwd } from '../utils/shell/execFileNoThrow.js'
-import { getFsImplementation } from '../utils/fsOperations.js'
+import { getFsImplementation } from '../utils/filePersistence/fsOperations.js'
 import { findGitRoot, gitExe } from '../utils/git/git.js'
 import {
   createBaseHookInput,
   executeFileSuggestionCommand,
 } from '../utils/hooks.js'
-import { logError } from '../utils/log.js'
-import { expandPath } from '../utils/path.js'
-import { ripGrep } from '../utils/ripgrep.js'
+import { logError } from '../utils/telemetry/log.js'
+import { expandPath } from '../utils/filePersistence/path.js'
+import { ripGrep } from '../utils/filePersistence/ripgrep.js'
 import { getInitialSettings } from '../utils/settings/settings.js'
 import { createSignal } from '../utils/signal.js'
 

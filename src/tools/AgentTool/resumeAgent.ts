@@ -12,7 +12,7 @@ import { assembleToolPool } from '../../tools.js'
 import { asAgentId } from '../../types/ids.js'
 import { runWithAgentContext } from '../../utils/task/agentContext.js'
 import { runWithCwdOverride } from '../../utils/cwd.js'
-import { logForDebugging } from '../../utils/debug.js'
+import { logForDebugging } from '../../utils/telemetry/debug.js'
 import {
   createUserMessage,
   filterOrphanedThinkingOnlyMessages,
@@ -25,8 +25,8 @@ import {
   getAgentTranscript,
   readAgentMetadata,
 } from '../../utils/session/sessionStorage.js'
-import { buildEffectiveSystemPrompt } from '../../utils/systemPrompt.js'
-import type { SystemPrompt } from '../../utils/systemPromptType.js'
+import { buildEffectiveSystemPrompt } from '../../utils/messages/systemPrompt.js'
+import type { SystemPrompt } from '../../utils/messages/systemPromptType.js'
 import { getTaskOutputPath } from '../../utils/task/diskOutput.js'
 import { getParentSessionId } from '../../utils/swarm/teammate.js'
 import { reconstructForSubagentResume } from '../../utils/toolResultStorage.js'

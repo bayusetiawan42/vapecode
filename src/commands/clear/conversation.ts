@@ -23,13 +23,13 @@ import {
 import { isLocalShellTask } from '../../tasks/LocalShellTask/guards.js'
 import { asAgentId } from '../../types/ids.js'
 import type { Message } from '../../types/message.js'
-import { createEmptyAttributionState } from '../../utils/commitAttribution.js'
+import { createEmptyAttributionState } from '../../utils/telemetry/commitAttribution.js'
 import type { FileStateCache } from '../../utils/session/fileStateCache.js'
 import {
   executeSessionEndHooks,
   getSessionEndHookTimeoutMs,
 } from '../../utils/hooks.js'
-import { logError } from '../../utils/log.js'
+import { logError } from '../../utils/telemetry/log.js'
 import { clearAllPlanSlugs } from '../../utils/plans.js'
 import { setCwd } from '../../utils/shell/Shell.js'
 import { processSessionStartHooks } from '../../utils/session/sessionStart.js'

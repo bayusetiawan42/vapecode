@@ -15,11 +15,11 @@ import {
   getClaudeAIOAuthTokens,
   handleOAuth401Error,
   hasProfileScope,
-} from '../auth.js'
+} from '../settings/auth.js'
 import { isInBundledMode } from '../bundledMode.js'
-import { getGlobalConfig, saveGlobalConfig } from '../config.js'
-import { logForDebugging } from '../debug.js'
-import { isEnvTruthy } from '../envUtils.js'
+import { getGlobalConfig, saveGlobalConfig } from '../settings/config.js'
+import { logForDebugging } from '../telemetry/debug.js'
+import { isEnvTruthy } from '../settings/envUtils.js'
 import {
   getDefaultMainLoopModelSetting,
   isOpus1mMergeEnabled,
@@ -27,7 +27,7 @@ import {
   parseUserSpecifiedModel,
 } from './model.js'
 import { getAPIProvider } from './providers.js'
-import { isEssentialTrafficOnly } from '../privacyLevel.js'
+import { isEssentialTrafficOnly } from '../settings/privacyLevel.js'
 import {
   getInitialSettings,
   getSettingsForSource,

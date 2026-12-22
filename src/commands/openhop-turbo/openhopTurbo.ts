@@ -1,5 +1,5 @@
 import type { LocalCommandCall } from '../../types/command.js'
-import { saveGlobalConfig } from '../../utils/config.js'
+import { saveGlobalConfig } from '../../utils/settings/config.js'
 
 export const call: LocalCommandCall = async (args, context) => {
   const arg = args.trim().toLowerCase()

@@ -12,10 +12,10 @@ import {
   logEvent,
 } from '../../services/analytics/index.js'
 import { count } from '../../utils/array.js'
-import { logForDebugging } from '../../utils/debug.js'
-import { toError } from '../../utils/errors.js'
+import { logForDebugging } from '../../utils/telemetry/debug.js'
+import { toError } from '../../utils/telemetry/errors.js'
 import { truncate } from '../../utils/ui/format.js'
-import { logError } from '../../utils/log.js'
+import { logError } from '../../utils/telemetry/log.js'
 
 // Skill listing gets 1% of the context window (in characters)
 export const SKILL_BUDGET_CONTEXT_PERCENT = 0.01

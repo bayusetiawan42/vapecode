@@ -29,11 +29,11 @@ import {
   checkAndRefreshOAuthTokenIfNeeded,
   getClaudeAIOAuthTokens,
   handleOAuth401Error,
-} from '../utils/auth.js'
-import { getGlobalConfig, saveGlobalConfig } from '../utils/config.js'
-import { logForDebugging } from '../utils/debug.js'
+} from '../utils/settings/auth.js'
+import { getGlobalConfig, saveGlobalConfig } from '../utils/settings/config.js'
+import { logForDebugging } from '../utils/telemetry/debug.js'
 import { stripDisplayTagsAllowEmpty } from '../utils/ui/displayTags.js'
-import { errorMessage } from '../utils/errors.js'
+import { errorMessage } from '../utils/telemetry/errors.js'
 import { getBranch, getRemoteUrl } from '../utils/git/git.js'
 import { toSDKMessages } from '../utils/messages/mappers.js'
 import {

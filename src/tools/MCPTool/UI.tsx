@@ -13,8 +13,8 @@ import type { ProgressMessage } from '../../types/message.js';
 import type { MCPProgress } from '../../types/tools.js';
 import { formatNumber } from '../../utils/ui/format.js';
 import { createHyperlink } from '../../utils/ui/hyperlink.js';
-import { getContentSizeEstimate, type MCPToolResult } from '../../utils/mcpValidation.js';
-import { jsonParse, jsonStringify } from '../../utils/slowOperations.js';
+import { getContentSizeEstimate, type MCPToolResult } from '../../utils/mcp/mcpValidation.js';
+import { jsonParse, jsonStringify } from '../../utils/telemetry/slowOperations.js';
 import type { inputSchema } from './MCPTool.js';
 
 // Threshold for displaying warning about large MCP responses

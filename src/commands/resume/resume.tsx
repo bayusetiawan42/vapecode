@@ -17,7 +17,7 @@ import type { LogOption } from '../../types/logs.js';
 import { agenticSessionSearch } from '../../utils/session/agenticSessionSearch.js';
 import { checkCrossProjectResume } from '../../utils/session/crossProjectResume.js';
 import { getWorktreePaths } from '../../utils/git/getWorktreePaths.js';
-import { logError } from '../../utils/log.js';
+import { logError } from '../../utils/telemetry/log.js';
 import { getLastSessionLog, getSessionIdFromLog, isCustomTitleEnabled, isLiteLog, loadAllProjectsMessageLogs, loadFullLog, loadSameRepoMessageLogs, searchSessionsByCustomTitle } from '../../utils/session/sessionStorage.js';
 import { validateUuid } from '../../utils/uuid.js';
 type ResumeResult = {

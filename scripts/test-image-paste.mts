@@ -26,7 +26,7 @@ const { parseBindings } = await import('../src/keybindings/parser.ts')
 const { resolveKey } = await import('../src/keybindings/resolver.ts')
 // @ts-expect-error -- runtime module under src/
 const { hasImageInClipboard, getImageFromClipboard, getClipboardText } =
-  await import('../src/utils/imagePaste.ts')
+  await import('../src/utils/ui/images/imagePaste.ts')
 
 let passed = 0
 let checkChain: Promise<void> = Promise.resolve()
@@ -163,7 +163,7 @@ check('source: usePasteHandler empty-paste path is not macOS-gated', () => {
 })
 
 check('source: hasImageInClipboard has no non-darwin hard false', () => {
-  const src = readFileSync(join(import.meta.dir, '../src/utils/imagePaste.ts'), 'utf8')
+  const src = readFileSync(join(import.meta.dir, '../src/utils/ui/images/imagePaste.ts'), 'utf8')
   const fn = src.slice(src.indexOf('export async function hasImageInClipboard'))
   const body = fn.slice(0, fn.indexOf('\n}\n'))
   assert.ok(

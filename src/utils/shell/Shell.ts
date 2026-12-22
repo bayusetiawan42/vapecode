@@ -12,10 +12,10 @@ import {
 } from '../../bootstrap/state.js'
 import { generateTaskId } from '../../Task.js'
 import { pwd } from '../cwd.js'
-import { logForDebugging } from '../debug.js'
-import { errorMessage, isENOENT } from '../errors.js'
-import { getFsImplementation } from '../fsOperations.js'
-import { logError } from '../log.js'
+import { logForDebugging } from '../telemetry/debug.js'
+import { errorMessage, isENOENT } from '../telemetry/errors.js'
+import { getFsImplementation } from '../filePersistence/fsOperations.js'
+import { logError } from '../telemetry/log.js'
 import {
   createAbortedCommand,
   createFailedCommand,
@@ -38,8 +38,8 @@ import { createBashShellProvider } from './bashProvider.js'
 import { getCachedPowerShellPath } from './powershellDetection.js'
 import { createPowerShellProvider } from './powershellProvider.js'
 import type { ShellProvider, ShellType } from './shellProvider.js'
-import { subprocessEnv } from '../subprocessEnv.js'
-import { posixPathToWindowsPath } from '../windowsPaths.js'
+import { subprocessEnv } from '../settings/subprocessEnv.js'
+import { posixPathToWindowsPath } from '../filePersistence/windowsPaths.js'
 
 const DEFAULT_TIMEOUT = 30 * 60 * 1000 // 30 minutes
 

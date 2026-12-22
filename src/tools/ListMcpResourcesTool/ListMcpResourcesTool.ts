@@ -4,10 +4,10 @@ import {
   fetchResourcesForClient,
 } from '../../services/mcp/client.js'
 import { buildTool, type ToolDef } from '../../Tool.js'
-import { errorMessage } from '../../utils/errors.js'
+import { errorMessage } from '../../utils/telemetry/errors.js'
 import { lazySchema } from '../../utils/lazySchema.js'
-import { logMCPError } from '../../utils/log.js'
-import { jsonStringify } from '../../utils/slowOperations.js'
+import { logMCPError } from '../../utils/telemetry/log.js'
+import { jsonStringify } from '../../utils/telemetry/slowOperations.js'
 import { isOutputLineTruncated } from '../../utils/ui/terminal.js'
 import { DESCRIPTION, LIST_MCP_RESOURCES_TOOL_NAME, PROMPT } from './prompt.js'
 import { renderToolResultMessage, renderToolUseMessage } from './UI.js'

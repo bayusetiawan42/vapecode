@@ -1,15 +1,15 @@
 import { mkdir, readFile, stat, unlink, writeFile } from 'fs/promises'
 import { dirname, join } from 'path'
 import { z } from 'zod/v4'
-import { logForDebugging } from '../utils/debug.js'
-import { isENOENT } from '../utils/errors.js'
+import { logForDebugging } from '../utils/telemetry/debug.js'
+import { isENOENT } from '../utils/telemetry/errors.js'
 import { getWorktreePathsPortable } from '../utils/git/getWorktreePathsPortable.js'
 import { lazySchema } from '../utils/lazySchema.js'
 import {
   getProjectsDir,
   sanitizePath,
 } from '../utils/session/sessionStoragePortable.js'
-import { jsonParse, jsonStringify } from '../utils/slowOperations.js'
+import { jsonParse, jsonStringify } from '../utils/telemetry/slowOperations.js'
 
 /**
  * Upper bound on worktree fanout. git worktree list is naturally bounded

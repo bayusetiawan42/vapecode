@@ -42,8 +42,8 @@ import {
   shouldUseGlobalCacheScope,
 } from './model/betas.js'
 import { getCwd } from './cwd.js'
-import { logForDebugging } from './debug.js'
-import { isEnvTruthy } from './envUtils.js'
+import { logForDebugging } from './telemetry/debug.js'
+import { isEnvTruthy } from './settings/envUtils.js'
 import { createAssistantMessage, createUserMessage } from './messages.js'
 import {
   getAPIProvider,
@@ -59,11 +59,11 @@ import {
   persistFileSnapshotIfRemote,
 } from './plans.js'
 import { getPlatform } from './platform.js'
-import { countFilesRoundedRg } from './ripgrep.js'
-import { jsonStringify } from './slowOperations.js'
-import type { SystemPrompt } from './systemPromptType.js'
+import { countFilesRoundedRg } from './filePersistence/ripgrep.js'
+import { jsonStringify } from './telemetry/slowOperations.js'
+import type { SystemPrompt } from './messages/systemPromptType.js'
 import { getToolSchemaCache } from './toolSchemaCache.js'
-import { windowsPathToPosixPath } from './windowsPaths.js'
+import { windowsPathToPosixPath } from './filePersistence/windowsPaths.js'
 import { zodToJsonSchema } from './zodToJsonSchema.js'
 
 // Extended BetaTool type with strict mode and defer_loading support

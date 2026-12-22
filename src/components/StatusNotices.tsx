@@ -3,8 +3,8 @@ import * as React from 'react';
 import { use } from 'react';
 import { Box } from '../ink.js';
 import type { AgentDefinitionsResult } from '../tools/AgentTool/loadAgentsDir.js';
-import { getMemoryFiles } from '../utils/claudemd.js';
-import { getGlobalConfig } from '../utils/config.js';
+import { getMemoryFiles } from '../utils/memory/claudemd.js';
+import { getGlobalConfig } from '../utils/settings/config.js';
 import { getActiveNotices, type StatusNoticeContext } from '../utils/ui/statusNoticeDefinitions.js';
 type Props = {
   agentDefinitions?: AgentDefinitionsResult;

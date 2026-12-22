@@ -3,13 +3,13 @@ import { OPENCODE_DEFAULT_PROVIDER, getDefaultOpenCodeSelection } from '../../se
 import { stringWidth } from '../../ink/stringWidth.js'
 import type { LogOption } from '../../types/logs.js'
 import { getCwd } from '../cwd.js'
-import { getDisplayPath } from '../file.js'
+import { getDisplayPath } from '../filePersistence/file.js'
 import {
   truncate,
   truncateToWidth,
   truncateToWidthNoEllipsis,
 } from './format.js'
-import { getStoredChangelogFromMemory, parseChangelog } from '../releaseNotes.js'
+import { getStoredChangelogFromMemory, parseChangelog } from '../../services/release/releaseNotes.js'
 import { gt } from '../semver.js'
 import { loadMessageLogs } from '../session/sessionStorage.js'
 import { getInitialSettings } from '../settings/settings.js'

@@ -11,17 +11,17 @@
 
 import { basename, join } from 'path'
 import { getFeatureValue_CACHED_MAY_BE_STALE } from '../../services/analytics/growthbook.js'
-import { logForDebugging } from '../debug.js'
-import { isEnvDefinedFalsy, isEnvTruthy } from '../envUtils.js'
-import { isENOENT, toError } from '../errors.js'
-import { getFsImplementation } from '../fsOperations.js'
+import { logForDebugging } from '../telemetry/debug.js'
+import { isEnvDefinedFalsy, isEnvTruthy } from '../settings/envUtils.js'
+import { isENOENT, toError } from '../telemetry/errors.js'
+import { getFsImplementation } from '../filePersistence/fsOperations.js'
 import { getProcessCommand } from '../shell/genericProcessUtils.js'
-import { logError } from '../log.js'
+import { logError } from '../telemetry/log.js'
 import {
   jsonParse,
   jsonStringify,
   writeFileSync_DEPRECATED,
-} from '../slowOperations.js'
+} from '../telemetry/slowOperations.js'
 
 /**
  * Check if PID-based version locking is enabled.

@@ -9,9 +9,9 @@
 import type { UUID } from 'crypto'
 import { open as fsOpen, readdir, realpath, stat } from 'fs/promises'
 import { join } from 'path'
-import { getClaudeConfigHomeDir } from '../envUtils.js'
+import { getClaudeConfigHomeDir } from '../settings/envUtils.js'
 import { getWorktreePathsPortable } from '../git/getWorktreePathsPortable.js'
-import { djb2Hash } from '../hash.js'
+import { djb2Hash } from '../telemetry/hash.js'
 
 /** Size of the head/tail buffer for lite metadata reads. */
 export const LITE_READ_BUF_SIZE = 65536

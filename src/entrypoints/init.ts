@@ -1,6 +1,6 @@
-import { profileCheckpoint } from '../utils/startupProfiler.js'
+import { profileCheckpoint } from '../utils/telemetry/startupProfiler.js'
 import '../bootstrap/state.js'
-import '../utils/config.js'
+import '../utils/settings/config.js'
 import type { Attributes, MetricOptions } from '@opentelemetry/api'
 import memoize from 'lodash-es/memoize.js'
 import { getIsNonInteractiveSession } from 'src/bootstrap/state.js'
@@ -17,15 +17,15 @@ import {
   waitForRemoteManagedSettingsToLoad,
 } from '../services/remoteManagedSettings/index.js'
 import { preconnectAnthropicApi } from '../utils/model/apiPreconnect.js'
-import { applyExtraCACertsFromConfig } from '../utils/caCertsConfig.js'
+import { applyExtraCACertsFromConfig } from '../utils/settings/caCertsConfig.js'
 import { registerCleanup } from '../utils/cleanupRegistry.js'
-import { enableConfigs, recordFirstStartTime } from '../utils/config.js'
-import { logForDebugging } from '../utils/debug.js'
+import { enableConfigs, recordFirstStartTime } from '../utils/settings/config.js'
+import { logForDebugging } from '../utils/telemetry/debug.js'
 import { detectCurrentRepository } from '../utils/git/detectRepository.js'
-import { logForDiagnosticsNoPII } from '../utils/diagLogs.js'
-import { initJetBrainsDetection } from '../utils/envDynamic.js'
-import { isEnvTruthy } from '../utils/envUtils.js'
-import { ConfigParseError, errorMessage } from '../utils/errors.js'
+import { logForDiagnosticsNoPII } from '../utils/telemetry/diagLogs.js'
+import { initJetBrainsDetection } from '../utils/settings/envDynamic.js'
+import { isEnvTruthy } from '../utils/settings/envUtils.js'
+import { ConfigParseError, errorMessage } from '../utils/telemetry/errors.js'
 // showInvalidConfigDialog is dynamically imported in the error path to avoid loading React at init
 import {
   gracefulShutdownSync,
@@ -34,8 +34,8 @@ import {
 import {
   applyConfigEnvironmentVariables,
   applySafeConfigEnvironmentVariables,
-} from '../utils/managedEnv.js'
-import { configureGlobalMTLS } from '../utils/mtls.js'
+} from '../utils/settings/managedEnv.js'
+import { configureGlobalMTLS } from '../utils/settings/mtls.js'
 import {
   ensureScratchpadDir,
   isScratchpadEnabled,
@@ -43,10 +43,10 @@ import {
 // initializeTelemetry is loaded lazily via import() in setMeterState() to defer
 // ~400KB of OpenTelemetry + protobuf modules until telemetry is actually initialized.
 // gRPC exporters (~700KB via @grpc/grpc-js) are further lazy-loaded within instrumentation.ts.
-import { configureGlobalAgents } from '../utils/proxy.js'
+import { configureGlobalAgents } from '../utils/settings/proxy.js'
 import { isBetaTracingEnabled } from '../utils/telemetry/betaSessionTracing.js'
-import { getTelemetryAttributes } from '../utils/telemetryAttributes.js'
-import { setShellIfWindows } from '../utils/windowsPaths.js'
+import { getTelemetryAttributes } from '../utils/telemetry/telemetryAttributes.js'
+import { setShellIfWindows } from '../utils/filePersistence/windowsPaths.js'
 
 // initialize1PEventLogging is dynamically imported to defer OpenTelemetry sdk-logs/resources
 
@@ -164,7 +164,7 @@ export const init = memoize(async (): Promise<void> => {
           '../upstreamproxy/upstreamproxy.js'
         )
         const { registerUpstreamProxyEnvFn } = await import(
-          '../utils/subprocessEnv.js'
+          '../utils/settings/subprocessEnv.js'
         )
         registerUpstreamProxyEnvFn(getUpstreamProxyEnv)
         await initUpstreamProxy()

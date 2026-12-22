@@ -7,8 +7,8 @@ import {
   getOauthAccountInfo,
   getSubscriptionType,
   isOverageProvisioningAllowed,
-} from '../utils/auth.js'
-import { hasClaudeAiBillingAccess } from '../utils/billing.js'
+} from '../utils/settings/auth.js'
+import { hasClaudeAiBillingAccess } from '../utils/telemetry/billing.js'
 import { formatResetTime } from '../utils/ui/format.js'
 import type { ClaudeAILimits } from './claudeAiLimits.js'
 

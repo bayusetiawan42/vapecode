@@ -18,9 +18,9 @@ import {
   updateYankLength,
   yankPop,
 } from '../utils/ui/Cursor.js'
-import { env } from '../utils/env.js'
+import { env } from '../utils/settings/env.js'
 import { isFullscreenEnvEnabled } from '../utils/ui/fullscreen.js'
-import type { ImageDimensions } from '../utils/imageResizer.js'
+import type { ImageDimensions } from '../utils/ui/images/imageResizer.js'
 import { isModifierPressed, prewarmModifiers } from '../utils/modifiers.js'
 import { useDoublePress } from './useDoublePress.js'
 

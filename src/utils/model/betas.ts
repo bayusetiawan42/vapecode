@@ -22,9 +22,9 @@ import {
   WEB_SEARCH_BETA_HEADER,
 } from '../../constants/betas.js'
 import { OAUTH_BETA_HEADER } from '../../constants/oauth.js'
-import { isClaudeAISubscriber } from '../auth.js'
+import { isClaudeAISubscriber } from '../settings/auth.js'
 import { has1mContext } from './context.js'
-import { isEnvDefinedFalsy, isEnvTruthy } from '../envUtils.js'
+import { isEnvDefinedFalsy, isEnvTruthy } from '../settings/envUtils.js'
 import { getCanonicalName } from './model.js'
 import { get3PModelCapabilityOverride } from './modelSupportOverrides.js'
 import { getAPIProvider } from './providers.js'

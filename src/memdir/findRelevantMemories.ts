@@ -1,9 +1,9 @@
 import { feature } from 'bun:bundle'
-import { logForDebugging } from '../utils/debug.js'
-import { errorMessage } from '../utils/errors.js'
+import { logForDebugging } from '../utils/telemetry/debug.js'
+import { errorMessage } from '../utils/telemetry/errors.js'
 import { getDefaultSonnetModel } from '../utils/model/model.js'
 import { sideQuery } from '../utils/model/sideQuery.js'
-import { jsonParse } from '../utils/slowOperations.js'
+import { jsonParse } from '../utils/telemetry/slowOperations.js'
 import {
   formatMemoryManifest,
   type MemoryHeader,

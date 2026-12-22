@@ -1,5 +1,5 @@
 import { getIsNonInteractiveSession } from '../../../bootstrap/state.js'
-import { logForDebugging } from '../../debug.js'
+import { logForDebugging } from '../../telemetry/debug.js'
 import { getPlatform } from '../../platform.js'
 import {
   isInITerm2,

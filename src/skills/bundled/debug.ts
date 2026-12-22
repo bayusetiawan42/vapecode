@@ -1,8 +1,8 @@
 import { open, stat } from 'fs/promises'
 import { CLAUDE_CODE_GUIDE_AGENT_TYPE } from 'src/tools/AgentTool/built-in/claudeCodeGuideAgent.js'
 import { getSettingsFilePathForSource } from 'src/utils/settings/settings.js'
-import { enableDebugLogging, getDebugLogPath } from '../../utils/debug.js'
-import { errorMessage, isENOENT } from '../../utils/errors.js'
+import { enableDebugLogging, getDebugLogPath } from '../../utils/telemetry/debug.js'
+import { errorMessage, isENOENT } from '../../utils/telemetry/errors.js'
 import { formatFileSize } from '../../utils/ui/format.js'
 import { registerBundledSkill } from '../bundledSkills.js'
 

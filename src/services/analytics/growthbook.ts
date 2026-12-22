@@ -9,13 +9,13 @@ import {
   checkHasTrustDialogAccepted,
   getGlobalConfig,
   saveGlobalConfig,
-} from '../../utils/config.js'
-import { logForDebugging } from '../../utils/debug.js'
-import { toError } from '../../utils/errors.js'
+} from '../../utils/settings/config.js'
+import { logForDebugging } from '../../utils/telemetry/debug.js'
+import { toError } from '../../utils/telemetry/errors.js'
 import { getAuthHeaders } from '../../utils/http.js'
-import { logError } from '../../utils/log.js'
+import { logError } from '../../utils/telemetry/log.js'
 import { createSignal } from '../../utils/signal.js'
-import { jsonStringify } from '../../utils/slowOperations.js'
+import { jsonStringify } from '../../utils/telemetry/slowOperations.js'
 import {
   type GitHubActionsMetadata,
   getUserForGrowthBook,

@@ -2,10 +2,10 @@ import { appendFile, mkdir, readFile, writeFile } from 'fs/promises'
 import { homedir } from 'os'
 import { dirname, join } from 'path'
 import { getCwd } from '../cwd.js'
-import { getErrnoCode } from '../errors.js'
+import { getErrnoCode } from '../telemetry/errors.js'
 import { execFileNoThrowWithCwd } from '../shell/execFileNoThrow.js'
 import { dirIsInGitRepo } from './git.js'
-import { logError } from '../log.js'
+import { logError } from '../telemetry/log.js'
 
 /**
  * Checks if a path is ignored by git (via `git check-ignore`).

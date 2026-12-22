@@ -9,13 +9,13 @@ import {
   filterInjectedMemoryFiles,
   getClaudeMds,
   getMemoryFiles,
-} from './utils/claudemd.js'
-import { logForDiagnosticsNoPII } from './utils/diagLogs.js'
-import { isBareMode, isEnvTruthy } from './utils/envUtils.js'
+} from './utils/memory/claudemd.js'
+import { logForDiagnosticsNoPII } from './utils/telemetry/diagLogs.js'
+import { isBareMode, isEnvTruthy } from './utils/settings/envUtils.js'
 import { execFileNoThrow } from './utils/shell/execFileNoThrow.js'
 import { getBranch, getDefaultBranch, getIsGit, gitExe } from './utils/git/git.js'
 import { shouldIncludeGitInstructions } from './utils/git/gitSettings.js'
-import { logError } from './utils/log.js'
+import { logError } from './utils/telemetry/log.js'
 
 const MAX_STATUS_CHARS = 2000
 

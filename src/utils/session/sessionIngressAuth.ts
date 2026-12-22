@@ -6,10 +6,10 @@ import {
   CCR_SESSION_INGRESS_TOKEN_PATH,
   maybePersistTokenForSubprocesses,
   readTokenFromWellKnownFile,
-} from '../authFileDescriptor.js'
-import { logForDebugging } from '../debug.js'
-import { errorMessage } from '../errors.js'
-import { getFsImplementation } from '../fsOperations.js'
+} from '../settings/authFileDescriptor.js'
+import { logForDebugging } from '../telemetry/debug.js'
+import { errorMessage } from '../telemetry/errors.js'
+import { getFsImplementation } from '../filePersistence/fsOperations.js'
 
 /**
  * Read token via file descriptor, falling back to well-known file.

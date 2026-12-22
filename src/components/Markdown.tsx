@@ -5,7 +5,7 @@ import { useSettings } from '../hooks/useSettings.js';
 import { useTerminalSize } from '../hooks/useTerminalSize.js';
 import { Ansi, Box, Text, useTheme } from '../ink.js';
 import { type CliHighlight, getCliHighlightPromise } from '../utils/ui/cliHighlight.js';
-import { hashContent } from '../utils/hash.js';
+import { hashContent } from '../utils/telemetry/hash.js';
 import { configureMarked, formatScreenReaderToken, formatToken } from '../utils/ui/markdown.js';
 import { isScreenReaderEnabled } from '../utils/ui/screenReader.js';
 import { stripPromptXMLTags } from '../utils/messages.js';

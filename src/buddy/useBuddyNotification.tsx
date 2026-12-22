@@ -3,7 +3,7 @@ import { feature } from 'bun:bundle';
 import React, { useEffect } from 'react';
 import { useNotifications } from '../context/notifications.js';
 import { Text } from '../ink.js';
-import { getGlobalConfig } from '../utils/config.js';
+import { getGlobalConfig } from '../utils/settings/config.js';
 import { getRainbowColor } from '../utils/model/thinking.js';
 
 // Local date, not UTC — 24h rolling wave across timezones. Sustained Twitter
