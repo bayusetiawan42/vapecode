@@ -12,6 +12,7 @@
 # trivial to parse.
 
 version 0.5.5 2026-12-22
+- Added a global announcement system: targeted announcements in fetches/announce.fetches (date window, min/max version, priority, colors/styles, max-shows/@once) are fetched at startup in the background (local cache render, never blocks the UI; 6h TTL, honors essential-traffic opt-out) and shown under the welcome/logo next to the Opus 1M notice, plus a new-version upgrade notice when a newer GitHub release exists; added scripts/test-announcements.mts (bun run test:announcements)
 - Fixed interrupted prompts not rewinding: pressing Esc before any reply now restores the prompt (auto-restore) instead of leaving an "API Error: 499 OpenCode request was aborted" + "Interrupted" behind; provider-bridge aborts now propagate as AbortError (APIUserAbortError) instead of HTTP 499 responses, synthetic API-error messages no longer block the rewind guard, and getAssistantMessageFromError/withRetry never convert user aborts into visible errors or retries; added scripts/test-interrupt-rewind.mts (bun run test:interrupt-rewind)
 
 version 0.5.4 2026-12-22

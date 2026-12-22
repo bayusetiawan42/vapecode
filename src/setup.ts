@@ -8,6 +8,7 @@ import {
 } from 'src/services/analytics/index.js'
 import { getCwd } from 'src/utils/cwd.js'
 import { checkForReleaseNotes } from 'src/utils/releaseNotes.js'
+import { ensureAnnouncementsLoaded } from 'src/utils/announcements.js'
 import { setCwd } from 'src/utils/Shell.js'
 import { initSinks } from 'src/utils/sinks.js'
 import {
@@ -392,6 +393,9 @@ export async function setup(
     if (hasReleaseNotes) {
       await getRecentActivity()
     }
+    // Global announcements: awaits only the local cache read (instant,
+    // no UI freeze); the network refresh is fire-and-forget inside.
+    await ensureAnnouncementsLoaded()
   }
 
   // If permission mode is set to bypass, verify we're in a safe environment

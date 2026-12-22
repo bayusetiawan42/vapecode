@@ -1,0 +1,53 @@
+# Vapecode global announcements
+#
+# Fetched by the client at startup from
+#   https://raw.githubusercontent.com/bayusetiawan42/vapecode/main/fetches/announce.fetches
+# and shown under the welcome/logo (same slot as the Opus 1M notice).
+# The fetch never blocks the UI: the client renders from its local cache
+# and refreshes in the background (see src/utils/announcements.ts).
+#
+# Format (plain text, one announcement per block):
+#
+#   @announce <id>            required, unique, stable (used for seen-tracking)
+#     @from 2026-12-22        optional, first date shown (YYYY-MM-DD, inclusive)
+#     @until 2027-01-05       optional, last date shown (YYYY-MM-DD, inclusive)
+#     @min-version 0.5.4      optional, show only when client version >= this
+#     @max-version 0.5.x      optional, show only when client version <= this ("0.5.x" = any 0.5.*)
+#     @priority 10            optional, higher shows first (default 0)
+#     @color warning          optional, theme color for the title line:
+#                             claude | success | error | warning | inactive
+#     @max-shows 3            optional, stop showing after N startups (default 3)
+#     @once                   optional, show only on the first matching startup
+#     title: ...              optional one-line title (rendered in @color, bold)
+#     body lines              following lines are the message body
+#
+# Body styling: [claude]...[/] [success]...[/] [warning]...[/] [error]...[/]
+# [dim]...[/] [bold]...[/] [red]...[/] [green]...[/] [yellow]...[/]
+# [blue]...[/] [magenta]...[/] [cyan]...[/]. Unclosed tags are tolerated.
+# Lines starting with # are comments. Blank line ends a block.
+#
+# To publish: edit this file, commit, push to main. Clients pick it up on
+# their next background refresh (within ~6h, or immediately after restart
+# once the cache TTL expires).
+
+@announce welcome-0.5.5
+  @from 2026-12-22
+  @min-version 0.5.5
+  @priority 10
+  @color claude
+  @max-shows 5
+  title: Vapecode [dim]announcement[/]
+  Fixed Ctrl+V image paste on Windows and interrupted prompts now rewind
+  instead of leaving an API error. Run [success]vapecode update[/] for the
+  latest features and fixes.
+
+@announce maintenance-window
+  @from 2099-01-01
+  @until 2099-01-02
+  @priority 0
+  @color warning
+  @max-shows 3
+  title: Scheduled maintenance
+  Example only — this block never shows (dates in 2099). Copy it to
+  announce a real window: set @from/@until, then delete @from/@until to
+  show it immediately.
