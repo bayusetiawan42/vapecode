@@ -9,11 +9,11 @@ import { fileURLToPath } from 'url'
 import { isInBundledMode, isRunningWithBun } from './bundledMode.js'
 import { logForDebugging } from './debug.js'
 import { isEnvDefinedFalsy } from './envUtils.js'
-import { execFileNoThrow } from './execFileNoThrow.js'
-import { findExecutable } from './findExecutable.js'
+import { execFileNoThrow } from './shell/execFileNoThrow.js'
+import { findExecutable } from './shell/findExecutable.js'
 import { logError } from './log.js'
 import { getPlatform } from './platform.js'
-import { countCharInString } from './stringUtils.js'
+import { countCharInString } from './ui/stringUtils.js'
 
 const __filename = fileURLToPath(import.meta.url)
 // we use node:path.join instead of node:url.resolve because the former doesn't encode spaces

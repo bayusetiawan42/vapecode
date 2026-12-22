@@ -72,7 +72,7 @@ import type {
   UserMessage,
 } from '../types/message.js'
 import { isAdvisorBlock } from './model/advisor.js'
-import { isAgentSwarmsEnabled } from './agentSwarmsEnabled.js'
+import { isAgentSwarmsEnabled } from './swarm/agentSwarmsEnabled.js'
 import { count } from './array.js'
 import {
   type Attachment,
@@ -81,7 +81,7 @@ import {
   memoryHeader,
 } from './attachments.js'
 import { quote } from './bash/shellQuote.js'
-import { formatNumber, formatTokens } from './format.js'
+import { formatNumber, formatTokens } from './ui/format.js'
 import { getPewterLedgerVariant } from './planModeV2.js'
 import { jsonStringify } from './slowOperations.js'
 
@@ -147,9 +147,9 @@ import type { PermissionMode } from '../types/permissions.js'
 import { normalizeToolInput, normalizeToolInputForAPI } from './api.js'
 import { getCurrentProjectConfig } from './config.js'
 import { logAntError, logForDebugging } from './debug.js'
-import { stripIdeContextTags } from './displayTags.js'
+import { stripIdeContextTags } from './ui/displayTags.js'
 import { hasEmbeddedSearchTools } from './embeddedTools.js'
-import { formatFileSize } from './format.js'
+import { formatFileSize } from './ui/format.js'
 import { validateImagesForAPI } from './imageValidation.js'
 import { safeParseJSON } from './json.js'
 import { logError, logMCPDebug } from './log.js'
@@ -159,13 +159,13 @@ import {
   getPlanModeV2ExploreAgentCount,
   isPlanModeInterviewPhaseEnabled,
 } from './planModeV2.js'
-import { escapeRegExp } from './stringUtils.js'
-import { isTodoV2Enabled } from './tasks.js'
+import { escapeRegExp } from './ui/stringUtils.js'
+import { isTodoV2Enabled } from './task/tasks.js'
 
 // Lazy import to avoid circular dependency (teammateMailbox -> teammate -> ... -> messages)
-function getTeammateMailbox(): typeof import('./teammateMailbox.js') {
+function getTeammateMailbox(): typeof import('./swarm/teammateMailbox.js') {
   // eslint-disable-next-line @typescript-eslint/no-require-imports
-  return require('./teammateMailbox.js')
+  return require('./swarm/teammateMailbox.js')
 }
 
 import {

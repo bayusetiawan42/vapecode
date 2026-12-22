@@ -4,9 +4,9 @@ import { join } from 'path'
 import { fileSuffixForOauthConfig } from '../constants/oauth.js'
 import { isRunningWithBun } from './bundledMode.js'
 import { getClaudeConfigHomeDir, isEnvTruthy } from './envUtils.js'
-import { findExecutable } from './findExecutable.js'
+import { findExecutable } from './shell/findExecutable.js'
 import { getFsImplementation } from './fsOperations.js'
-import { which } from './which.js'
+import { which } from './shell/which.js'
 
 type Platform = 'win32' | 'darwin' | 'linux'
 

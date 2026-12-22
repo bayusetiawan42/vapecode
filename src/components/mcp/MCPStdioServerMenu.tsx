@@ -8,7 +8,7 @@ import { useMcpReconnect, useMcpToggleEnabled } from '../../services/mcp/MCPConn
 import { describeMcpConfigFilePath, filterMcpPromptsByServer } from '../../services/mcp/utils.js';
 import { useAppState } from '../../state/AppState.js';
 import { errorMessage } from '../../utils/errors.js';
-import { capitalize } from '../../utils/stringUtils.js';
+import { capitalize } from '../../utils/ui/stringUtils.js';
 import { ConfigurableShortcutHint } from '../ConfigurableShortcutHint.js';
 import { Select } from '../CustomSelect/index.js';
 import { Byline } from '../design-system/Byline.js';

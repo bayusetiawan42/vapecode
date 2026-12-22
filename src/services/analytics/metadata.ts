@@ -29,7 +29,7 @@ import {
   detectVcs,
 } from '../../utils/platform.js'
 import type { CoreUserData } from 'src/utils/user.js'
-import { getAgentContext } from '../../utils/agentContext.js'
+import { getAgentContext } from '../../utils/task/agentContext.js'
 import type { EnvironmentMetadata } from '../../types/generated/events_mono/claude_code/v1/claude_code_internal_event.js'
 import type { PublicApiAuth } from '../../types/generated/events_mono/common/v1/auth.js'
 import { jsonStringify } from '../../utils/slowOperations.js'
@@ -38,7 +38,7 @@ import {
   getParentSessionId as getTeammateParentSessionId,
   getTeamName,
   isTeammate,
-} from '../../utils/teammate.js'
+} from '../../utils/swarm/teammate.js'
 import { feature } from 'bun:bundle'
 
 /**

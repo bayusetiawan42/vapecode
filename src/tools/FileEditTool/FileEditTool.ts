@@ -34,7 +34,7 @@ import {
   type LineEndingType,
   readFileSyncWithMetadata,
 } from '../../utils/fileRead.js'
-import { formatFileSize } from '../../utils/format.js'
+import { formatFileSize } from '../../utils/ui/format.js'
 import { getFsImplementation } from '../../utils/fsOperations.js'
 import {
   fetchSingleFileGitDiff,

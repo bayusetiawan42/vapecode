@@ -4,10 +4,10 @@ import React, { Suspense, use, useMemo, useRef } from 'react';
 import { useSettings } from '../hooks/useSettings.js';
 import { useTerminalSize } from '../hooks/useTerminalSize.js';
 import { Ansi, Box, Text, useTheme } from '../ink.js';
-import { type CliHighlight, getCliHighlightPromise } from '../utils/cliHighlight.js';
+import { type CliHighlight, getCliHighlightPromise } from '../utils/ui/cliHighlight.js';
 import { hashContent } from '../utils/hash.js';
-import { configureMarked, formatScreenReaderToken, formatToken } from '../utils/markdown.js';
-import { isScreenReaderEnabled } from '../utils/screenReader.js';
+import { configureMarked, formatScreenReaderToken, formatToken } from '../utils/ui/markdown.js';
+import { isScreenReaderEnabled } from '../utils/ui/screenReader.js';
 import { stripPromptXMLTags } from '../utils/messages.js';
 import { MarkdownTable } from './MarkdownTable.js';
 type Props = {

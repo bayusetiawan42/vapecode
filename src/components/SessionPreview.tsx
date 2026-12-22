@@ -5,7 +5,7 @@ import { Box, Text } from '../ink.js';
 import { useKeybinding } from '../keybindings/useKeybinding.js';
 import { getAllBaseTools } from '../tools.js';
 import type { LogOption } from '../types/logs.js';
-import { formatRelativeTimeAgo } from '../utils/format.js';
+import { formatRelativeTimeAgo } from '../utils/ui/format.js';
 import { getSessionIdFromLog, isLiteLog, loadFullLog } from '../utils/session/sessionStorage.js';
 import { ConfigurableShortcutHint } from './ConfigurableShortcutHint.js';
 import { Byline } from './design-system/Byline.js';

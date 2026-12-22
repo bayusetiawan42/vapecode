@@ -70,13 +70,13 @@ import {
   processUserInput,
 } from './utils/processUserInput/processUserInput.js'
 import { fetchSystemPromptParts } from './utils/queryContext.js'
-import { setCwd } from './utils/Shell.js'
+import { setCwd } from './utils/shell/Shell.js'
 import {
   flushSessionStorage,
   recordTranscript,
 } from './utils/session/sessionStorage.js'
 import { asSystemPrompt } from './utils/systemPromptType.js'
-import { resolveThemeSetting } from './utils/systemTheme.js'
+import { resolveThemeSetting } from './utils/ui/systemTheme.js'
 import {
   shouldEnableThinkingByDefault,
   type ThinkingConfig,

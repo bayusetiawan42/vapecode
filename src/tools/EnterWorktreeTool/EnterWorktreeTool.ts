@@ -9,7 +9,7 @@ import { getCwd } from '../../utils/cwd.js'
 import { findCanonicalGitRoot } from '../../utils/git/git.js'
 import { lazySchema } from '../../utils/lazySchema.js'
 import { getPlanSlug, getPlansDirectory } from '../../utils/plans.js'
-import { setCwd } from '../../utils/Shell.js'
+import { setCwd } from '../../utils/shell/Shell.js'
 import { saveWorktreeState } from '../../utils/session/sessionStorage.js'
 import {
   createWorktreeForSession,

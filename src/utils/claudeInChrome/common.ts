@@ -5,9 +5,9 @@ import { join } from 'path'
 import { normalizeNameForMCP } from '../../services/mcp/normalization.js'
 import { logForDebugging } from '../debug.js'
 import { isFsInaccessible } from '../errors.js'
-import { execFileNoThrow } from '../execFileNoThrow.js'
+import { execFileNoThrow } from '../shell/execFileNoThrow.js'
 import { getPlatform } from '../platform.js'
-import { which } from '../which.js'
+import { which } from '../shell/which.js'
 
 export const CLAUDE_IN_CHROME_MCP_SERVER_NAME = 'claude-in-chrome'
 

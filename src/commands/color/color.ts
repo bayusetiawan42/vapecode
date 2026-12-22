@@ -13,7 +13,7 @@ import {
   getTranscriptPath,
   saveAgentColor,
 } from '../../utils/session/sessionStorage.js'
-import { isTeammate } from '../../utils/teammate.js'
+import { isTeammate } from '../../utils/swarm/teammate.js'
 
 const RESET_ALIASES = ['default', 'reset', 'none', 'gray', 'grey'] as const
 

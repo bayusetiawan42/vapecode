@@ -15,8 +15,8 @@ import { spawn } from 'child_process'
 import { basename } from 'path'
 import { getGlobalConfig } from '../config.js'
 import { logForDebugging } from '../debug.js'
-import { execFileNoThrow } from '../execFileNoThrow.js'
-import { which } from '../which.js'
+import { execFileNoThrow } from '../shell/execFileNoThrow.js'
+import { which } from '../shell/which.js'
 
 export type TerminalInfo = {
   name: string

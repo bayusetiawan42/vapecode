@@ -8,7 +8,7 @@ import {
 } from '../../tools/AgentTool/forkSubagent.js'
 import type { LocalCommandCall } from '../../types/command.js'
 import { asAgentId } from '../../types/ids.js'
-import { runWithAgentContext } from '../../utils/agentContext.js'
+import { runWithAgentContext } from '../../utils/task/agentContext.js'
 import { logForDebugging } from '../../utils/debug.js'
 import { getLastAssistantMessage } from '../../utils/messages.js'
 import { getAgentModel } from '../../utils/model/agent.js'

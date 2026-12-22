@@ -24,9 +24,9 @@ import {
 import { logForDebugging } from '../debug.js'
 import { getClaudeConfigHomeDir } from '../envUtils.js'
 import { getErrnoCode } from '../errors.js'
-import { execFileNoThrow } from '../execFileNoThrow.js'
+import { execFileNoThrow } from '../shell/execFileNoThrow.js'
 import { getInitialSettings } from '../settings/settings.js'
-import { which } from '../which.js'
+import { which } from '../shell/which.js'
 import { getUserBinDir, getXDGDataHome } from '../xdg.js'
 import { DEEP_LINK_PROTOCOL } from './parseDeepLink.js'
 

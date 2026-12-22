@@ -1,4 +1,4 @@
-import sliceAnsi from '../utils/sliceAnsi.js'
+import sliceAnsi from '../utils/ui/sliceAnsi.js'
 import { stringWidth } from './stringWidth.js'
 import type { Styles } from './styles.js'
 import { wrapAnsi } from './wrapAnsi.js'

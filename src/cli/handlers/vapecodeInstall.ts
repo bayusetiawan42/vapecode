@@ -1,7 +1,7 @@
 // Handler for `vapecode install [target]` and `vapecode update`.
 import { installVapecode } from '../../services/release/install.js';
 import { createProgressReporter } from '../../services/release/progress.js';
-import { writeToStdout } from '../../utils/process.js';
+import { writeToStdout } from '../../utils/shell/process.js';
 
 function printRunFooter(launcher: string): void {
   writeToStdout(`Launcher:  ${launcher}\n`);

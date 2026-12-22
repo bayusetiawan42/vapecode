@@ -40,7 +40,7 @@ import type {
 import { API_RESIZE_PARAMS, targetImageSize } from '@ant/computer-use-mcp'
 import { logForDebugging } from '../debug.js'
 import { errorMessage } from '../errors.js'
-import { execFileNoThrow } from '../execFileNoThrow.js'
+import { execFileNoThrow } from '../shell/execFileNoThrow.js'
 import { sleep } from '../sleep.js'
 import {
   CLI_CU_CAPABILITIES,

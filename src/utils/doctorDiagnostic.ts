@@ -12,7 +12,7 @@ import {
 } from './config.js'
 import { getCwd } from './cwd.js'
 import { isEnvTruthy } from './envUtils.js'
-import { execFileNoThrow } from './execFileNoThrow.js'
+import { execFileNoThrow } from './shell/execFileNoThrow.js'
 import { getFsImplementation } from './fsOperations.js'
 import {
   getShellType,
@@ -35,9 +35,9 @@ import { getRipgrepStatus } from './ripgrep.js'
 import { SandboxManager } from './sandbox/sandbox-adapter.js'
 import { getManagedFilePath } from './settings/managedPath.js'
 import { CUSTOMIZATION_SURFACES } from './settings/types.js'
-import { getShellConfigPaths } from './shellConfig.js'
+import { getShellConfigPaths } from './shell/shellConfig.js'
 import { jsonParse } from './slowOperations.js'
-import { which } from './which.js'
+import { which } from './shell/which.js'
 import { getBinDir, getInstallRoot } from '../services/release/install.js'
 
 export type InstallationType =

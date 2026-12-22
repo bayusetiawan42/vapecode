@@ -9,7 +9,7 @@
 import { formatAPIError } from '../../services/api/errorUtils.js'
 import type { NonNullableUsage } from '../../services/api/logging.js'
 import type { Message, SystemAPIErrorMessage } from '../types/message.js'
-import { type CacheSafeParams, runForkedAgent } from '../forkedAgent.js'
+import { type CacheSafeParams, runForkedAgent } from '../task/forkedAgent.js'
 import { createUserMessage, extractTextContent } from '../messages.js'
 
 // Pattern to detect "/btw" at start of input (case-insensitive, word boundary)

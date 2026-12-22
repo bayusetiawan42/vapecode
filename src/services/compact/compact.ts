@@ -50,7 +50,7 @@ import { cacheToObject } from '../../utils/session/fileStateCache.js'
 import {
   type CacheSafeParams,
   runForkedAgent,
-} from '../../utils/forkedAgent.js'
+} from '../../utils/task/forkedAgent.js'
 import {
   executePostCompactHooks,
   executePreCompactHooks,

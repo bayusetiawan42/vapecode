@@ -155,7 +155,7 @@ import {
   isValidAdvisorModel,
   modelSupportsAdvisor,
 } from 'src/utils/model/advisor.js'
-import { getAgentContext } from 'src/utils/agentContext.js'
+import { getAgentContext } from 'src/utils/task/agentContext.js'
 import { isClaudeAISubscriber } from 'src/utils/auth.js'
 import {
   getToolSearchBetaHeader,

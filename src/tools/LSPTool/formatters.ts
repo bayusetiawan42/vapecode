@@ -14,7 +14,7 @@ import type {
 } from 'vscode-languageserver-types'
 import { logForDebugging } from '../../utils/debug.js'
 import { errorMessage } from '../../utils/errors.js'
-import { plural } from '../../utils/stringUtils.js'
+import { plural } from '../../utils/ui/stringUtils.js'
 
 /**
  * Formats a URI by converting it to a relative path if possible.

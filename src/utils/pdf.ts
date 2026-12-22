@@ -6,8 +6,8 @@ import {
   PDF_TARGET_RAW_SIZE,
 } from '../constants/apiLimits.js'
 import { errorMessage } from './errors.js'
-import { execFileNoThrow } from './execFileNoThrow.js'
-import { formatFileSize } from './format.js'
+import { execFileNoThrow } from './shell/execFileNoThrow.js'
+import { formatFileSize } from './ui/format.js'
 import { getFsImplementation } from './fsOperations.js'
 import { getToolResultsDir } from './toolResultStorage.js'
 

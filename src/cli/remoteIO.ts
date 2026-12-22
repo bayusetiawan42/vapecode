@@ -11,7 +11,7 @@ import { isEnvTruthy } from '../utils/envUtils.js'
 import { errorMessage } from '../utils/errors.js'
 import { gracefulShutdown } from '../utils/gracefulShutdown.js'
 import { logError } from '../utils/log.js'
-import { writeToStdout } from '../utils/process.js'
+import { writeToStdout } from '../utils/shell/process.js'
 import { getSessionIngressAuthToken } from '../utils/session/sessionIngressAuth.js'
 import {
   setSessionMetadataChangedListener,

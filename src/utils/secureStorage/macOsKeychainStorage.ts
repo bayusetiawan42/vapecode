@@ -1,7 +1,7 @@
 import { execaSync } from 'execa'
 import { logForDebugging } from '../debug.js'
-import { execFileNoThrow } from '../execFileNoThrow.js'
-import { execSyncWithDefaults_DEPRECATED } from '../execFileNoThrowPortable.js'
+import { execFileNoThrow } from '../shell/execFileNoThrow.js'
+import { execSyncWithDefaults_DEPRECATED } from '../shell/execFileNoThrowPortable.js'
 import { jsonParse, jsonStringify } from '../slowOperations.js'
 import {
   CREDENTIALS_SERVICE_SUFFIX,

@@ -3,7 +3,7 @@ import {
   getRemoteSessionUrl,
 } from '../constants/product.js'
 import { stringWidth } from '../ink/stringWidth.js'
-import { formatDuration, truncateToWidth } from '../utils/format.js'
+import { formatDuration, truncateToWidth } from '../utils/ui/format.js'
 import { getGraphemeSegmenter } from '../utils/intl.js'
 
 /** Bridge status state machine states. */

@@ -17,8 +17,8 @@ import { FILE_NOT_FOUND_CWD_NOTE, getDisplayPath } from '../../utils/file.js';
 import { logError } from '../../utils/log.js';
 import { getPlansDirectory } from '../../utils/plans.js';
 import { readEditContext } from '../../utils/readEditContext.js';
-import { firstLineOf } from '../../utils/stringUtils.js';
-import type { ThemeName } from '../../utils/theme.js';
+import { firstLineOf } from '../../utils/ui/stringUtils.js';
+import type { ThemeName } from '../../utils/ui/theme.js';
 import type { FileEditOutput } from './types.js';
 import { findActualString, getPatchForEdit, preserveQuoteStyle } from './utils.js';
 export function userFacingName(input: Partial<{

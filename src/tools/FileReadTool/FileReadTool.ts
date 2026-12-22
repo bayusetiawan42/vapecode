@@ -39,7 +39,7 @@ import {
   suggestPathUnderCwd,
 } from '../../utils/file.js'
 import { logFileOperation } from '../../utils/fileOperationAnalytics.js'
-import { formatFileSize } from '../../utils/format.js'
+import { formatFileSize } from '../../utils/ui/format.js'
 import { getFsImplementation } from '../../utils/fsOperations.js'
 import {
   compressImageBufferWithTokenLimit,

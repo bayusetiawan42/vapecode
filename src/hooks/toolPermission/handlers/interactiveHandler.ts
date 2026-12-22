@@ -31,7 +31,7 @@ import { hasPermissionsToUseTool } from '../../../utils/permissions/permissions.
 import type { PermissionContext } from '../PermissionContext.js'
 import { createResolveOnce } from '../PermissionContext.js'
 import { getAgentColor } from '../../../tools/AgentTool/agentColorManager.js'
-import { getAgentContext, isSubagentContext } from '../../../utils/agentContext.js'
+import { getAgentContext, isSubagentContext } from '../../../utils/task/agentContext.js'
 
 /**
  * Worker badge for a subagent's permission prompt (official 2.1.186):

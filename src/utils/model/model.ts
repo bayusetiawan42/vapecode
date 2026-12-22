@@ -28,7 +28,7 @@ import { resolveAntModel } from './antModels.js'
 import { LIGHTNING_BOLT } from '../../constants/figures.js'
 import { isModelAllowed } from './modelAllowlist.js'
 import { type ModelAlias, isModelAlias } from './aliases.js'
-import { capitalize } from '../stringUtils.js'
+import { capitalize } from '../ui/stringUtils.js'
 import {
   getDefaultOpenCodeModelString,
   getSmallFastOpenCodeModelString,

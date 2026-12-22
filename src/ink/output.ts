@@ -6,7 +6,7 @@ import {
 } from '@alcalzone/ansi-tokenize'
 import { logForDebugging } from '../utils/debug.js'
 import { getGraphemeSegmenter } from '../utils/intl.js'
-import sliceAnsi from '../utils/sliceAnsi.js'
+import sliceAnsi from '../utils/ui/sliceAnsi.js'
 import { reorderBidi } from './bidi.js'
 import { type Rectangle, unionRect } from './layout/geometry.js'
 import {

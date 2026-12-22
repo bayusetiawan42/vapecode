@@ -10,8 +10,8 @@ import {
   deleteTask,
   getTaskListId,
   isTodoV2Enabled,
-} from '../../utils/tasks.js'
-import { getAgentName, getTeamName } from '../../utils/teammate.js'
+} from '../../utils/task/tasks.js'
+import { getAgentName, getTeamName } from '../../utils/swarm/teammate.js'
 import { TASK_CREATE_TOOL_NAME } from './constants.js'
 import { DESCRIPTION, getPrompt } from './prompt.js'
 

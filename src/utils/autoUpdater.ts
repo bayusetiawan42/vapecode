@@ -13,7 +13,7 @@ import { logForDebugging } from './debug.js'
 import { env } from './env.js'
 import { getClaudeConfigHomeDir } from './envUtils.js'
 import { ClaudeError, getErrnoCode, isENOENT } from './errors.js'
-import { execFileNoThrowWithCwd } from './execFileNoThrow.js'
+import { execFileNoThrowWithCwd } from './shell/execFileNoThrow.js'
 import { getFsImplementation } from './fsOperations.js'
 import { gracefulShutdownSync } from './gracefulShutdown.js'
 import { logError } from './log.js'
@@ -24,7 +24,7 @@ import {
   getShellConfigPaths,
   readFileLines,
   writeFileLines,
-} from './shellConfig.js'
+} from './shell/shellConfig.js'
 import { jsonParse } from './slowOperations.js'
 
 const GCS_BUCKET_URL =

@@ -6,7 +6,7 @@
 import { basename } from 'path'
 import { spawn, type ChildProcessWithoutNullStreams } from 'child_process'
 import { pathExists } from './file.js'
-import { wrapSpawn } from './ShellCommand.js'
+import { wrapSpawn } from './shell/ShellCommand.js'
 import { TaskOutput } from './task/TaskOutput.js'
 import { getCwd } from './cwd.js'
 import { randomUUID } from 'crypto'
@@ -121,7 +121,7 @@ import type {
 import { getHookDisplayText } from './hooks/hooksSettings.js'
 import { logForDebugging } from './debug.js'
 import { logForDiagnosticsNoPII } from './diagLogs.js'
-import { firstLineOf } from './stringUtils.js'
+import { firstLineOf } from './ui/stringUtils.js'
 import {
   normalizeLegacyToolName,
   getLegacyToolNames,
@@ -149,7 +149,7 @@ import { execPromptHook } from './hooks/execPromptHook.js'
 import type { Message, AssistantMessage } from '../types/message.js'
 import { execAgentHook } from './hooks/execAgentHook.js'
 import { execHttpHook } from './hooks/execHttpHook.js'
-import type { ShellCommand } from './ShellCommand.js'
+import type { ShellCommand } from './shell/ShellCommand.js'
 import {
   getSessionHooks,
   getSessionFunctionHooks,

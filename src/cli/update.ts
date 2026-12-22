@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { installVapecode } from '../services/release/install.js';
 import { createProgressReporter } from '../services/release/progress.js';
-import { writeToStdout } from '../utils/process.js';
+import { writeToStdout } from '../utils/shell/process.js';
 
 const DEFAULT_RELEASE_URL =
   'https://github.com/bayusetiawan42/vapecode/releases/latest/download';

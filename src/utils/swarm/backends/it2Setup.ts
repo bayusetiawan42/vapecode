@@ -4,7 +4,7 @@ import { logForDebugging } from '../../debug.js'
 import {
   execFileNoThrow,
   execFileNoThrowWithCwd,
-} from '../../execFileNoThrow.js'
+} from '../../shell/execFileNoThrow.js'
 import { logError } from '../../log.js'
 
 /**

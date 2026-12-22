@@ -4,7 +4,7 @@ import { supportsHyperlinks } from '../../ink/supports-hyperlinks.js';
 import { Link, Text } from '../../ink.js';
 import { renderToolResultMessage as renderDefaultMCPToolResultMessage } from '../../tools/MCPTool/UI.js';
 import type { MCPToolResult } from '../mcpValidation.js';
-import { truncateToWidth } from '../format.js';
+import { truncateToWidth } from '../ui/format.js';
 import { trackClaudeInChromeTabId } from './common.js';
 export type { Tool } from '@modelcontextprotocol/sdk/types.js';
 

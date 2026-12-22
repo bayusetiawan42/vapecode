@@ -11,7 +11,7 @@ import {
   type Announcement,
 } from '../../utils/announcements.js';
 import { color } from '../design-system/color.js';
-import { resolveThemeSetting } from 'src/utils/systemTheme.js';
+import { resolveThemeSetting } from 'src/utils/ui/systemTheme.js';
 import { getGlobalConfig } from 'src/utils/config.js';
 import { UP_ARROW } from '../../constants/figures.js';
 

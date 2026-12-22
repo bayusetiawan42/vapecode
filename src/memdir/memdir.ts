@@ -20,7 +20,7 @@ import { isReplModeEnabled } from '../tools/REPLTool/constants.js'
 import { logForDebugging } from '../utils/debug.js'
 import { hasEmbeddedSearchTools } from '../utils/embeddedTools.js'
 import { isEnvTruthy } from '../utils/envUtils.js'
-import { formatFileSize } from '../utils/format.js'
+import { formatFileSize } from '../utils/ui/format.js'
 import { getProjectDir } from '../utils/session/sessionStorage.js'
 import { getInitialSettings } from '../utils/settings/settings.js'
 import {

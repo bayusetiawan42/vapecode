@@ -10,7 +10,7 @@ import { isEmptyMessageText, NO_RESPONSE_REQUESTED } from '../../utils/messages.
 import { getUpgradeMessage } from '../../utils/model/contextWindowUpgradeCheck.js';
 import { useSettings } from '../../hooks/useSettings.js';
 import { getDefaultSonnetModel, renderModelName } from '../../utils/model/model.js';
-import { isScreenReaderEnabled } from '../../utils/screenReader.js';
+import { isScreenReaderEnabled } from '../../utils/ui/screenReader.js';
 import { isMacOsKeychainLocked } from '../../utils/secureStorage/macOsKeychainStorage.js';
 import { CtrlOToExpand } from '../CtrlOToExpand.js';
 import { InterruptedByUser } from '../InterruptedByUser.js';

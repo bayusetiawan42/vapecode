@@ -35,8 +35,8 @@ import {
   createUserMessage,
 } from '../utils/messages.js'
 import type { SystemPrompt } from '../utils/systemPromptType.js'
-import { getTaskListId, listTasks } from '../utils/tasks.js'
-import { getAgentName, getTeamName, isTeammate } from '../utils/teammate.js'
+import { getTaskListId, listTasks } from '../utils/task/tasks.js'
+import { getAgentName, getTeamName, isTeammate } from '../utils/swarm/teammate.js'
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const extractMemoriesModule = feature('EXTRACT_MEMORIES')
@@ -55,7 +55,7 @@ import { isBareMode, isEnvDefinedFalsy } from '../utils/envUtils.js'
 import {
   createCacheSafeParams,
   saveCacheSafeParams,
-} from '../utils/forkedAgent.js'
+} from '../utils/task/forkedAgent.js'
 
 type StopHookResult = {
   blockingErrors: Message[]

@@ -9,7 +9,7 @@ import { getContextWindowForModel } from '../../utils/model/context.js'
 import { logForDebugging } from '../../utils/debug.js'
 import { isEnvTruthy } from '../../utils/envUtils.js'
 import { hasExactErrorMessage } from '../../utils/errors.js'
-import type { CacheSafeParams } from '../../utils/forkedAgent.js'
+import type { CacheSafeParams } from '../../utils/task/forkedAgent.js'
 import { logError } from '../../utils/log.js'
 import { getRuntimeMainLoopModel } from '../../utils/model/model.js'
 import {

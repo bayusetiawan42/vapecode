@@ -108,7 +108,7 @@ const settingsCache = await import('../src/utils/settings/settingsCache.ts')
 const growthbook = await import('../src/services/analytics/growthbook.ts')
 const Tool = await import('../src/Tool.ts')
 const modelUtil = await import('../src/utils/model/model.ts')
-const betas = await import('../src/utils/betas.ts')
+const betas = await import('../src/utils/model/betas.ts')
 const messagesUtil = await import('../src/utils/messages.ts')
 
 function resetAll() {
@@ -658,7 +658,7 @@ try {
     assert.equal(body.reasoning_effort, 'low', 'classifier uses low reasoning effort')
     assert.equal(body.tool_choice.function.name, 'classify_result')
     assert.ok(body.tools.some((t: any) => t.function?.name === 'classify_result'))
-    assert.match(body.messages[0].content, /x-anthropic-billing-header: cc_version=0\.5\.3-opencode\./)
+    assert.match(body.messages[0].content, /x-anthropic-billing-header: cc_version=0\.5\.4-opencode\./)
     // block result
     requests = []
     respondWith = classifierResponse({ thinking: 'destructive', shouldBlock: true, reason: 'deletes files' })

@@ -21,7 +21,7 @@ import {
   searchSessionsByCustomTitle,
 } from '../../utils/session/sessionStorage.js'
 import { jsonStringify } from '../../utils/slowOperations.js'
-import { escapeRegExp } from '../../utils/stringUtils.js'
+import { escapeRegExp } from '../../utils/ui/stringUtils.js'
 
 type TranscriptEntry = TranscriptMessage & {
   forkedFrom?: {

@@ -16,7 +16,7 @@ import type { InputEvent } from '../ink/events/input-event.js';
 import { type Key, useInput } from '../ink.js';
 import { count } from '../utils/array.js';
 import { logForDebugging } from '../utils/debug.js';
-import { plural } from '../utils/stringUtils.js';
+import { plural } from '../utils/ui/stringUtils.js';
 import { KeybindingProvider } from './KeybindingContext.js';
 import { initializeKeybindingWatcher, type KeybindingsLoadResult, loadKeybindingsSyncWithWarnings, subscribeToKeybindingChanges } from './loadUserBindings.js';
 import { resolveKeyWithChordState } from './resolver.js';

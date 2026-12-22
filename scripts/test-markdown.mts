@@ -9,19 +9,19 @@ process.env.FORCE_COLOR = '3'
 // @ts-expect-error -- runtime module under src/, no .d.ts surface needed here
 const { hasMarkdownSyntax } = await import('../src/components/Markdown.tsx')
 // @ts-expect-error -- runtime module under src/, no .d.ts surface needed here
-const { applyMarkdown } = await import('../src/utils/markdown.ts')
+const { applyMarkdown } = await import('../src/utils/ui/markdown.ts')
 // @ts-expect-error -- runtime module under src/, no .d.ts surface needed here
-const { createHyperlink, isSafeHyperlinkTarget } = await import('../src/utils/hyperlink.ts')
+const { createHyperlink, isSafeHyperlinkTarget } = await import('../src/utils/ui/hyperlink.ts')
 // @ts-expect-error -- runtime module under src/, no .d.ts surface needed here
-const { getCliHighlightPromise } = await import('../src/utils/cliHighlight.ts')
+const { getCliHighlightPromise } = await import('../src/utils/ui/cliHighlight.ts')
 // @ts-expect-error -- runtime module under src/, no .d.ts surface needed here
 const { shouldUseVerticalFormat } = await import('../src/components/MarkdownTable.tsx')
 // @ts-expect-error -- runtime module under src/, no .d.ts surface needed here
 const { supportsHyperlinks } = await import('../src/ink/supports-hyperlinks.ts')
 // @ts-expect-error -- runtime module under src/, no .d.ts surface needed here
-const { isScreenReaderEnabled } = await import('../src/utils/screenReader.ts')
+const { isScreenReaderEnabled } = await import('../src/utils/ui/screenReader.ts')
 // @ts-expect-error -- runtime module under src/, no .d.ts surface needed here
-const { formatScreenReaderTable } = await import('../src/utils/markdown.ts')
+const { formatScreenReaderTable } = await import('../src/utils/ui/markdown.ts')
 // @ts-expect-error -- runtime module under src/, no .d.ts surface needed here
 const { SettingsSchema } = await import('../src/utils/settings/types.ts')
 

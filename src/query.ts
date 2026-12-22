@@ -116,7 +116,7 @@ const snipModule = feature('HISTORY_SNIP')
   ? (require('./services/compact/snipCompact.js') as typeof import('./services/compact/snipCompact.js'))
   : null
 const taskSummaryModule = feature('BG_SESSIONS')
-  ? (require('./utils/taskSummary.js') as typeof import('./utils/taskSummary.js'))
+  ? (require('./utils/task/taskSummary.js') as typeof import('./utils/task/taskSummary.js'))
   : null
 /* eslint-enable @typescript-eslint/no-require-imports */
 

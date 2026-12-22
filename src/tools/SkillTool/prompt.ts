@@ -14,7 +14,7 @@ import {
 import { count } from '../../utils/array.js'
 import { logForDebugging } from '../../utils/debug.js'
 import { toError } from '../../utils/errors.js'
-import { truncate } from '../../utils/format.js'
+import { truncate } from '../../utils/ui/format.js'
 import { logError } from '../../utils/log.js'
 
 // Skill listing gets 1% of the context window (in characters)

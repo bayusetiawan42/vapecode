@@ -65,7 +65,7 @@ import { evictTaskOutput } from '../task/diskOutput.js'
 import { evictTerminalTask } from '../task/framework.js'
 import { tokenCountWithEstimation } from '../model/tokens.js'
 import { createAbortController } from '../abortController.js'
-import { type AgentContext, runWithAgentContext } from '../agentContext.js'
+import { type AgentContext, runWithAgentContext } from '../task/agentContext.js'
 import { count } from '../array.js'
 import { logForDebugging } from '../debug.js'
 import { cloneFileStateCache } from '../session/fileStateCache.js'
@@ -84,9 +84,9 @@ import { emitTaskTerminatedSdk } from '../sdkEventQueue.js'
 import { sleep } from '../sleep.js'
 import { jsonStringify } from '../slowOperations.js'
 import { asSystemPrompt } from '../systemPromptType.js'
-import { claimTask, listTasks, type Task, updateTask } from '../tasks.js'
-import type { TeammateContext } from '../teammateContext.js'
-import { runWithTeammateContext } from '../teammateContext.js'
+import { claimTask, listTasks, type Task, updateTask } from '../task/tasks.js'
+import type { TeammateContext } from './teammateContext.js'
+import { runWithTeammateContext } from './teammateContext.js'
 import {
   createIdleNotification,
   getLastPeerDmSummary,
@@ -95,7 +95,7 @@ import {
   markMessageAsReadByIndex,
   readMailbox,
   writeToMailbox,
-} from '../teammateMailbox.js'
+} from './teammateMailbox.js'
 import { unregisterAgent as unregisterPerfettoAgent } from '../telemetry/perfettoTracing.js'
 import { createContentReplacementState } from '../toolResultStorage.js'
 import { TEAM_LEAD_NAME } from './constants.js'

@@ -16,7 +16,7 @@ import { saveCurrentProjectConfig } from '../config.js'
 import { getCwd } from '../cwd.js'
 import { logForDebugging } from '../debug.js'
 import { errorMessage, getErrnoCode } from '../errors.js'
-import { execFileNoThrow, execFileNoThrowWithCwd } from '../execFileNoThrow.js'
+import { execFileNoThrow, execFileNoThrowWithCwd } from '../shell/execFileNoThrow.js'
 import { parseGitConfigValue } from './gitConfigParser.js'
 import {
   getCommonDir,

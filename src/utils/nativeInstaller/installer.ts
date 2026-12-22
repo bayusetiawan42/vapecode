@@ -43,7 +43,7 @@ import { env } from '../env.js'
 import { envDynamic } from '../envDynamic.js'
 import { isEnvTruthy } from '../envUtils.js'
 import { errorMessage, getErrnoCode, isENOENT, toError } from '../errors.js'
-import { execFileNoThrowWithCwd } from '../execFileNoThrow.js'
+import { execFileNoThrowWithCwd } from '../shell/execFileNoThrow.js'
 import { getShellType } from '../localInstaller.js'
 import * as lockfile from '../lockfile.js'
 import { logError } from '../log.js'
@@ -53,7 +53,7 @@ import {
   getShellConfigPaths,
   readFileLines,
   writeFileLines,
-} from '../shellConfig.js'
+} from '../shell/shellConfig.js'
 import { sleep } from '../sleep.js'
 import {
   getUserBinDir,

@@ -14,8 +14,8 @@ import {
   formatDuration,
   formatFileSize,
   formatRelativeTimeAgo,
-} from '../../utils/format.js'
-import type { Theme } from '../../utils/theme.js'
+} from '../../utils/ui/format.js'
+import type { Theme } from '../../utils/ui/theme.js'
 
 const REFRESH_MS = 1000
 const SCROLL_LINES = 3

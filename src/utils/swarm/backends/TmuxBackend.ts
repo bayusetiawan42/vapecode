@@ -1,6 +1,6 @@
 import type { AgentColorName } from '../../../tools/AgentTool/agentColorManager.js'
 import { logForDebugging } from '../../debug.js'
-import { execFileNoThrow } from '../../execFileNoThrow.js'
+import { execFileNoThrow } from '../../shell/execFileNoThrow.js'
 import { logError } from '../../log.js'
 import { count } from '../../array.js'
 import { sleep } from '../../sleep.js'

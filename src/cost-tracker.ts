@@ -42,7 +42,7 @@ import {
   getModelMaxOutputTokens,
 } from './utils/model/context.js'
 import { isFastModeEnabled } from './utils/model/fastMode.js'
-import { formatDuration, formatNumber } from './utils/format.js'
+import { formatDuration, formatNumber } from './utils/ui/format.js'
 import type { FpsMetrics } from './utils/fpsTracker.js'
 import { getCanonicalName } from './utils/model/model.js'
 import { calculateUSDCost } from './utils/model/modelCost.js'

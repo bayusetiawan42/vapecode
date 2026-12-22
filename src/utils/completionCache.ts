@@ -7,9 +7,9 @@ import { color } from '../components/design-system/color.js'
 import { supportsHyperlinks } from '../ink/supports-hyperlinks.js'
 import { logForDebugging } from './debug.js'
 import { isENOENT } from './errors.js'
-import { execFileNoThrow } from './execFileNoThrow.js'
+import { execFileNoThrow } from './shell/execFileNoThrow.js'
 import { logError } from './log.js'
-import type { ThemeName } from './theme.js'
+import type { ThemeName } from './ui/theme.js'
 
 const EOL = '\n'
 

@@ -12,7 +12,7 @@ import { Box, Text } from '../../ink.js';
 import type { Tools } from '../../Tool.js';
 import type { ProgressMessage } from '../../types/message.js';
 import { buildSubagentLookups, EMPTY_LOOKUPS } from '../../utils/messages.js';
-import { plural } from '../../utils/stringUtils.js';
+import { plural } from '../../utils/ui/stringUtils.js';
 import type { inputSchema, Output, Progress } from './SkillTool.js';
 type Input = z.infer<ReturnType<typeof inputSchema>>;
 const MAX_PROGRESS_MESSAGES_TO_SHOW = 3;

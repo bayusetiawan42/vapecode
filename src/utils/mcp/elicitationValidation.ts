@@ -6,7 +6,7 @@ import type {
 } from '@modelcontextprotocol/sdk/types.js'
 import { z } from 'zod/v4'
 import { jsonStringify } from '../slowOperations.js'
-import { plural } from '../stringUtils.js'
+import { plural } from '../ui/stringUtils.js'
 import {
   looksLikeISO8601,
   parseNaturalLanguageDateTime,

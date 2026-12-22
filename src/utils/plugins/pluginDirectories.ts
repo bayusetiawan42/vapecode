@@ -16,7 +16,7 @@ import { getUseCoworkPlugins } from '../../bootstrap/state.js'
 import { logForDebugging } from '../debug.js'
 import { getClaudeConfigHomeDir, isEnvTruthy } from '../envUtils.js'
 import { errorMessage, isFsInaccessible } from '../errors.js'
-import { formatFileSize } from '../format.js'
+import { formatFileSize } from '../ui/format.js'
 import { expandTilde } from '../permissions/pathValidation.js'
 
 const PLUGINS_DIR = 'plugins'

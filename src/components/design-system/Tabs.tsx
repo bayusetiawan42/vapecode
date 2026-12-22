@@ -7,7 +7,7 @@ import type { KeyboardEvent } from '../../ink/events/keyboard-event.js';
 import { stringWidth } from '../../ink/stringWidth.js';
 import { Box, Text } from '../../ink.js';
 import { useKeybindings } from '../../keybindings/useKeybinding.js';
-import type { Theme } from '../../utils/theme.js';
+import type { Theme } from '../../utils/ui/theme.js';
 type TabsProps = {
   children: Array<React.ReactElement<TabProps>>;
   title?: string;

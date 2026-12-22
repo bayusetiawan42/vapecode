@@ -3,7 +3,7 @@ import {
   getCatalog,
   refreshCatalog,
 } from '../../services/provider/catalogSync.js';
-import { writeToStdout } from '../../utils/process.js';
+import { writeToStdout } from '../../utils/shell/process.js';
 
 function formatTimestamp(ms: number | undefined): string {
   if (!ms) return 'unknown';

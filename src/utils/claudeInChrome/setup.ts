@@ -18,7 +18,7 @@ import {
   isEnvDefinedFalsy,
   isEnvTruthy,
 } from '../envUtils.js'
-import { execFileNoThrowWithCwd } from '../execFileNoThrow.js'
+import { execFileNoThrowWithCwd } from '../shell/execFileNoThrow.js'
 import { getPlatform } from '../platform.js'
 import { jsonStringify } from '../slowOperations.js'
 import {

@@ -85,7 +85,7 @@ import type { AgentId } from './types/ids.js'
 import type { DeepImmutable } from './types/utils.js'
 import type { AttributionState } from './utils/commitAttribution.js'
 import type { FileHistoryState } from './utils/session/fileHistory.js'
-import type { Theme, ThemeName } from './utils/theme.js'
+import type { Theme, ThemeName } from './utils/ui/theme.js'
 
 export type QueryChainTracking = {
   chainId: string

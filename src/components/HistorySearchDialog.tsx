@@ -8,7 +8,7 @@ import { wrapAnsi } from '../ink/wrapAnsi.js';
 import { Box, Text } from '../ink.js';
 import { logEvent } from '../services/analytics/index.js';
 import type { HistoryEntry } from '../utils/config.js';
-import { formatRelativeTimeAgo, truncateToWidth } from '../utils/format.js';
+import { formatRelativeTimeAgo, truncateToWidth } from '../utils/ui/format.js';
 import { FuzzyPicker } from './design-system/FuzzyPicker.js';
 type Props = {
   initialQuery?: string;

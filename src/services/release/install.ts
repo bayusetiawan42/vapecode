@@ -22,7 +22,7 @@ import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { promisify } from 'node:util';
 import { createGunzip } from 'node:zlib';
-import { whichSync } from '../../utils/which.js';
+import { whichSync } from '../../utils/shell/which.js';
 import type { VapecodeProgress } from './progress.js';
 import { ensureWarp, isWarpSetupSkipped } from './warpSetup.js';
 

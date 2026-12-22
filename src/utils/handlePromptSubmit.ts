@@ -30,7 +30,7 @@ import type { ProcessUserInputContext } from './processUserInput/processUserInpu
 import { processUserInput } from './processUserInput/processUserInput.js'
 import type { QueryGuard } from './QueryGuard.js'
 import { queryCheckpoint, startQueryProfile } from './queryProfiler.js'
-import { runWithWorkload } from './workloadContext.js'
+import { runWithWorkload } from './task/workloadContext.js'
 
 function exit(): void {
   gracefulShutdownSync(0)

@@ -17,7 +17,7 @@ import {
 } from '../tools/FileReadTool/FileReadTool.js'
 import { FileTooLargeError, readFileInRange } from './readFileInRange.js'
 import { expandPath } from './path.js'
-import { countCharInString } from './stringUtils.js'
+import { countCharInString } from './ui/stringUtils.js'
 import { count, uniq } from './array.js'
 import { getFsImplementation } from './fsOperations.js'
 import { readdir, stat } from 'fs/promises'
@@ -33,7 +33,7 @@ import {
   listTasks,
   getTaskListId,
   isTodoV2Enabled,
-} from './tasks.js'
+} from './task/tasks.js'
 import { getPlanFilePath, getPlan } from './plans.js'
 import { getConnectedIdeName } from './ide.js'
 import {
@@ -228,7 +228,7 @@ import { isPDFExtension } from './pdfUtils.js'
 import { getLocalISODate } from '../constants/common.js'
 import { getPDFPageCount } from './pdf.js'
 import { PDF_AT_MENTION_INLINE_THRESHOLD } from '../constants/apiLimits.js'
-import { isAgentSwarmsEnabled } from './agentSwarmsEnabled.js'
+import { isAgentSwarmsEnabled } from './swarm/agentSwarmsEnabled.js'
 import { findRelevantMemories } from '../memdir/findRelevantMemories.js'
 import { memoryAge, memoryFreshnessText } from '../memdir/memoryAge.js'
 import { getAutoMemPath, isAutoMemoryEnabled } from '../memdir/paths.js'
@@ -239,16 +239,16 @@ import {
   isShutdownApproved,
   isStructuredProtocolMessage,
   isIdleNotification,
-} from './teammateMailbox.js'
+} from './swarm/teammateMailbox.js'
 import {
   getAgentName,
   getAgentId,
   getTeamName,
   isTeamLead,
-} from './teammate.js'
-import { isInProcessTeammate } from './teammateContext.js'
+} from './swarm/teammate.js'
+import { isInProcessTeammate } from './swarm/teammateContext.js'
 import { removeTeammateFromTeamFile } from './swarm/teamHelpers.js'
-import { unassignTeammateTasks } from './tasks.js'
+import { unassignTeammateTasks } from './task/tasks.js'
 import { getCompanionIntroAttachment } from '../buddy/prompt.js'
 
 export const TODO_REMINDER_CONFIG = {

@@ -3,8 +3,8 @@ import { feature } from 'bun:bundle';
 import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
 import useStdin from '../../ink/hooks/use-stdin.js';
 import { getGlobalConfig, saveGlobalConfig } from '../../utils/config.js';
-import { getSystemThemeName, type SystemTheme } from '../../utils/systemTheme.js';
-import type { ThemeName, ThemeSetting } from '../../utils/theme.js';
+import { getSystemThemeName, type SystemTheme } from '../../utils/ui/systemTheme.js';
+import type { ThemeName, ThemeSetting } from '../../utils/ui/theme.js';
 type ThemeContextValue = {
   /** The saved user preference. May be 'auto'. */
   themeSetting: ThemeSetting;
@@ -66,7 +66,7 @@ export function ThemeProvider({
       if (activeSetting !== 'auto' || !internal_querier) return;
       let cleanup: (() => void) | undefined;
       let cancelled = false;
-      void import('../../utils/systemThemeWatcher.js').then(({
+      void import('../../utils/ui/systemThemeWatcher.js').then(({
         watchSystemTheme
       }) => {
         if (cancelled) return;

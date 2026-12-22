@@ -1,5 +1,5 @@
 import { logForDebugging } from '../../utils/debug.js'
-import { truncate } from '../../utils/format.js'
+import { truncate } from '../../utils/ui/format.js'
 import { getFsImplementation } from '../../utils/fsOperations.js'
 import { expandPath } from '../../utils/path.js'
 
