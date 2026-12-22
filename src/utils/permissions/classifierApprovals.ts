@@ -7,7 +7,7 @@ import { feature } from 'bun:bundle'
 import { createSignal } from '../signal.js'
 
 type ClassifierApproval = {
-  classifier: 'bash' | 'auto-mode'
+  classifier: 'bash' | 'auto-mode' | 'user-override'
   matchedRule?: string
   reason?: string
 }
@@ -57,6 +57,27 @@ export function getYoloClassifierApproval(
   const approval = CLASSIFIER_APPROVALS.get(toolUseID)
   if (!approval || approval.classifier !== 'auto-mode') return undefined
   return approval.reason
+}
+
+/**
+ * Mark a tool use as allowed by the user after the auto-mode classifier
+ * denied (or was unavailable and failed closed) and the interactive
+ * dialog let the user override it. The success line reads
+ * "Allowed by user" for these — and only these — instead of stamping
+ * "Allowed by auto mode classifier" on every classifier pass.
+ */
+export function setUserOverrideApproval(toolUseID: string): void {
+  if (!feature('TRANSCRIPT_CLASSIFIER')) {
+    return
+  }
+  CLASSIFIER_APPROVALS.set(toolUseID, { classifier: 'user-override' })
+}
+
+export function getUserOverrideApproval(toolUseID: string): boolean {
+  if (!feature('TRANSCRIPT_CLASSIFIER')) {
+    return false
+  }
+  return CLASSIFIER_APPROVALS.get(toolUseID)?.classifier === 'user-override'
 }
 
 export function setClassifierChecking(toolUseID: string): void {

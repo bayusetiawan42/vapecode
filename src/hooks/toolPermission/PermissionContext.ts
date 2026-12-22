@@ -20,7 +20,10 @@ import type {
   PermissionDecisionReason,
   PermissionDenyDecision,
 } from '../../types/permissions.js'
-import { setClassifierApproval } from '../../utils/permissions/classifierApprovals.js'
+import {
+  setClassifierApproval,
+  setUserOverrideApproval,
+} from '../../utils/permissions/classifierApprovals.js'
 import { logForDebugging } from '../../utils/telemetry/debug.js'
 import { executePermissionRequestHooks } from '../../utils/hooks.js'
 import {
@@ -309,6 +312,12 @@ function createPermissionContext(
         ? !tool.inputsEquivalent(input, updatedInput)
         : false
       const trimmedFeedback = feedback?.trim()
+      // User overrode an auto-mode classifier denial (the dialog carried
+      // the classifier reason): label the success "Allowed by user".
+      // Plain classifier allows never reach handleUserAllow.
+      if (decisionReason?.type === 'classifier' && decisionReason.classifier === 'auto-mode') {
+        setUserOverrideApproval(toolUseID)
+      }
       return this.buildAllow(updatedInput, {
         userModified,
         decisionReason,
