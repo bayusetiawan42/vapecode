@@ -8,7 +8,7 @@ import {
   executeFileChangedHooks,
   type HookOutsideReplResult,
 } from '../hooks.js'
-import { clearCwdEnvFiles } from '../sessionEnvironment.js'
+import { clearCwdEnvFiles } from '../session/sessionEnvironment.js'
 import { getHooksConfigFromSnapshot } from './hooksConfigSnapshot.js'
 
 let watcher: FSWatcher | null = null

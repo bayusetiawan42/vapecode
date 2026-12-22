@@ -4,8 +4,8 @@ import type { HybridTransport } from '../cli/transports/HybridTransport.js'
 import { SSETransport } from '../cli/transports/SSETransport.js'
 import { logForDebugging } from '../utils/debug.js'
 import { errorMessage } from '../utils/errors.js'
-import { updateSessionIngressAuthToken } from '../utils/sessionIngressAuth.js'
-import type { SessionState } from '../utils/sessionState.js'
+import { updateSessionIngressAuthToken } from '../utils/session/sessionIngressAuth.js'
+import type { SessionState } from '../utils/session/sessionState.js'
 import { registerWorker } from './workSecret.js'
 
 /**

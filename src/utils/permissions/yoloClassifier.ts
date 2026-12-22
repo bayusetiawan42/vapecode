@@ -30,10 +30,10 @@ import { extractTextContent } from '../messages.js'
 import { resolveAntModel } from '../model/antModels.js'
 import { getMainLoopModel } from '../model/model.js'
 import { getAutoModeConfig } from '../settings/settings.js'
-import { modelSupportsEffort } from '../effort.js'
-import { sideQuery } from '../sideQuery.js'
+import { modelSupportsEffort } from '../model/effort.js'
+import { sideQuery } from '../model/sideQuery.js'
 import { jsonStringify } from '../slowOperations.js'
-import { tokenCountWithEstimation } from '../tokens.js'
+import { tokenCountWithEstimation } from '../model/tokens.js'
 import {
   getBashPromptAllowDescriptions,
   getBashPromptDenyDescriptions,

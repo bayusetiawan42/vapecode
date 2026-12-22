@@ -25,9 +25,9 @@ import {
   registerRemoteAgentTask,
 } from '../../tasks/RemoteAgentTask/RemoteAgentTask.js'
 import { isEnterpriseSubscriber, isTeamSubscriber } from '../../utils/auth.js'
-import { detectCurrentRepositoryWithHost } from '../../utils/detectRepository.js'
+import { detectCurrentRepositoryWithHost } from '../../utils/git/detectRepository.js'
 import { execFileNoThrow } from '../../utils/execFileNoThrow.js'
-import { getDefaultBranch, gitExe } from '../../utils/git.js'
+import { getDefaultBranch, gitExe } from '../../utils/git/git.js'
 import { teleportToRemote } from '../../utils/teleport.js'
 
 // One-time session flag: once the user confirms overage billing via the

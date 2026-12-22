@@ -139,7 +139,7 @@ export function isInProtectedNamespace(): boolean {
   if (process.env.USER_TYPE === 'ant') {
     /* eslint-disable @typescript-eslint/no-require-imports */
     return (
-      require('./protectedNamespace.js') as typeof import('./protectedNamespace.js')
+      require('./permissions/protectedNamespace.js') as typeof import('./permissions/protectedNamespace.js')
     ).checkProtectedNamespace()
     /* eslint-enable @typescript-eslint/no-require-imports */
   }

@@ -32,7 +32,7 @@ import {
   type AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
   logEvent,
 } from './services/analytics/index.js'
-import { getAdvisorUsage } from './utils/advisor.js'
+import { getAdvisorUsage } from './utils/model/advisor.js'
 import {
   getCurrentProjectConfig,
   saveCurrentProjectConfig,
@@ -40,12 +40,12 @@ import {
 import {
   getContextWindowForModel,
   getModelMaxOutputTokens,
-} from './utils/context.js'
-import { isFastModeEnabled } from './utils/fastMode.js'
+} from './utils/model/context.js'
+import { isFastModeEnabled } from './utils/model/fastMode.js'
 import { formatDuration, formatNumber } from './utils/format.js'
 import type { FpsMetrics } from './utils/fpsTracker.js'
 import { getCanonicalName } from './utils/model/model.js'
-import { calculateUSDCost } from './utils/modelCost.js'
+import { calculateUSDCost } from './utils/model/modelCost.js'
 export {
   getTotalCostUSD as getTotalCost,
   getTotalDuration,

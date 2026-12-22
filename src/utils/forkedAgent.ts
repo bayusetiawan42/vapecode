@@ -26,7 +26,7 @@ import type { AgentId } from '../types/ids.js'
 import type { Message } from '../types/message.js'
 import { createChildAbortController } from './abortController.js'
 import { logForDebugging } from './debug.js'
-import { cloneFileStateCache } from './fileStateCache.js'
+import { cloneFileStateCache } from './session/fileStateCache.js'
 import type { REPLHookContext } from './hooks/postSamplingHooks.js'
 import {
   createUserMessage,
@@ -35,7 +35,7 @@ import {
 } from './messages.js'
 import { createDenialTrackingState } from './permissions/denialTracking.js'
 import { parseToolListFromCLI } from './permissions/permissionSetup.js'
-import { recordSidechainTranscript } from './sessionStorage.js'
+import { recordSidechainTranscript } from './session/sessionStorage.js'
 import type { SystemPrompt } from './systemPromptType.js'
 import {
   type ContentReplacementState,

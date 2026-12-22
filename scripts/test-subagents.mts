@@ -48,7 +48,7 @@ const { getAgentModel, isSubagentModelForced } =
   await import('../src/utils/model/agent.ts')
 // @ts-expect-error -- runtime module under src/
 const { resolveSubagentEffort, getSubagentEffortEnv } =
-  await import('../src/utils/effort.ts')
+  await import('../src/utils/model/effort.ts')
 // @ts-expect-error -- runtime module under src/
 const { parseAgentFromMarkdown, parseAgentFromJson } =
   await import('../src/tools/AgentTool/loadAgentsDir.ts')

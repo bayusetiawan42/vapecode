@@ -1,6 +1,6 @@
 import chalk from 'chalk'
 import { logForDebugging } from 'src/utils/debug.js'
-import { fileHistoryEnabled } from 'src/utils/fileHistory.js'
+import { fileHistoryEnabled } from 'src/utils/session/fileHistory.js'
 import {
   getInitialSettings,
   getSettings_DEPRECATED,
@@ -13,15 +13,15 @@ import { shouldShowOverageCreditUpsell } from '../../components/LogoV2/OverageCr
 import { getShortcutDisplay } from '../../keybindings/shortcutFormat.js'
 import { isKairosCronEnabled } from '../../tools/ScheduleCronTool/prompt.js'
 import { is1PApiCustomer } from '../../utils/auth.js'
-import { countConcurrentSessions } from '../../utils/concurrentSessions.js'
+import { countConcurrentSessions } from '../../utils/session/concurrentSessions.js'
 import { getGlobalConfig } from '../../utils/config.js'
 import {
   getEffortEnvOverride,
   modelSupportsEffort,
-} from '../../utils/effort.js'
+} from '../../utils/model/effort.js'
 import { env } from '../../utils/env.js'
-import { cacheKeys } from '../../utils/fileStateCache.js'
-import { getWorktreeCount } from '../../utils/git.js'
+import { cacheKeys } from '../../utils/session/fileStateCache.js'
+import { getWorktreeCount } from '../../utils/git/git.js'
 import {
   detectRunningIDEsCached,
   getSortedIdeLockfiles,
@@ -42,7 +42,7 @@ import { OFFICIAL_MARKETPLACE_NAME } from '../../utils/plugins/officialMarketpla
 import {
   getCurrentSessionAgentColor,
   isCustomTitleEnabled,
-} from '../../utils/sessionStorage.js'
+} from '../../utils/session/sessionStorage.js'
 import { getFeatureValue_CACHED_MAY_BE_STALE } from '../analytics/growthbook.js'
 import {
   formatGrantAmount,

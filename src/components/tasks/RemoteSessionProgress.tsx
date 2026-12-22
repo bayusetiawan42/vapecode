@@ -6,7 +6,7 @@ import { DIAMOND_FILLED, DIAMOND_OPEN } from '../../constants/figures.js';
 import { useSettings } from '../../hooks/useSettings.js';
 import { Text, useAnimationFrame } from '../../ink.js';
 import { count } from '../../utils/array.js';
-import { getRainbowColor } from '../../utils/thinking.js';
+import { getRainbowColor } from '../../utils/model/thinking.js';
 const TICK_MS = 80;
 type ReviewStage = NonNullable<NonNullable<RemoteAgentTaskState['reviewProgress']>['stage']>;
 

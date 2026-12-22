@@ -18,14 +18,14 @@ import type { Tools, ToolUseContext } from '../Tool.js'
 import type { AgentDefinition } from '../tools/AgentTool/loadAgentsDir.js'
 import type { Message } from '../types/message.js'
 import { createAbortController } from './abortController.js'
-import type { FileStateCache } from './fileStateCache.js'
+import type { FileStateCache } from './session/fileStateCache.js'
 import type { CacheSafeParams } from './forkedAgent.js'
 import { getMainLoopModel } from './model/model.js'
 import { asSystemPrompt } from './systemPromptType.js'
 import {
   shouldEnableThinkingByDefault,
   type ThinkingConfig,
-} from './thinking.js'
+} from './model/thinking.js'
 
 /**
  * Fetch the three context pieces that form the API cache-key prefix:

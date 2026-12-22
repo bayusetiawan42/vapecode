@@ -47,7 +47,7 @@ import {
   cloneFileStateCache,
   createFileStateCacheWithSizeLimit,
   READ_FILE_STATE_CACHE_SIZE,
-} from '../../utils/fileStateCache.js'
+} from '../../utils/session/fileStateCache.js'
 import {
   type CacheSafeParams,
   createSubagentContext,
@@ -63,7 +63,7 @@ import {
   recordSidechainTranscript,
   setAgentTranscriptSubdir,
   writeAgentMetadata,
-} from '../../utils/sessionStorage.js'
+} from '../../utils/session/sessionStorage.js'
 import {
   isRestrictedToPluginOnly,
   isSourceAdminTrusted,
@@ -82,8 +82,8 @@ import { createAgentId } from '../../utils/uuid.js'
 import { setAgentCacheTtl } from './agentCacheTtl.js'
 import { resolveAgentTools } from './agentToolUtils.js'
 import { setAgentAutoCompactWindow } from '../../services/compact/autoCompact.js'
-import { resolveSubagentEffort } from '../../utils/effort.js'
-import type { EffortValue } from '../../utils/effort.js'
+import { resolveSubagentEffort } from '../../utils/model/effort.js'
+import type { EffortValue } from '../../utils/model/effort.js'
 import { type AgentDefinition, isBuiltInAgent } from './loadAgentsDir.js'
 
 /**

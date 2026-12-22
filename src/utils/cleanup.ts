@@ -11,14 +11,14 @@ import * as lockfile from './lockfile.js'
 import { logError } from './log.js'
 import { cleanupOldVersions } from './nativeInstaller/index.js'
 import { cleanupOldPastes } from './pasteStore.js'
-import { getProjectsDir } from './sessionStorage.js'
+import { getProjectsDir } from './session/sessionStorage.js'
 import { getSettingsWithAllErrors } from './settings/allErrors.js'
 import {
   getSettings_DEPRECATED,
   rawSettingsContainsKey,
 } from './settings/settings.js'
 import { TOOL_RESULTS_SUBDIR } from './toolResultStorage.js'
-import { cleanupStaleAgentWorktrees } from './worktree.js'
+import { cleanupStaleAgentWorktrees } from './git/worktree.js'
 
 const DEFAULT_CLEANUP_PERIOD_DAYS = 30
 

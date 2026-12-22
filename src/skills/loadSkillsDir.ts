@@ -28,7 +28,7 @@ import {
   EFFORT_LEVELS,
   type EffortValue,
   parseEffortValue,
-} from '../utils/effort.js'
+} from '../utils/model/effort.js'
 import {
   getClaudeConfigHomeDir,
   isBareMode,

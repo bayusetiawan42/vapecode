@@ -10,7 +10,7 @@ import { extname } from 'path'
 import memoize from 'lodash-es/memoize.js'
 import { env, getHostPlatformForAnalytics } from '../../utils/env.js'
 import { envDynamic } from '../../utils/envDynamic.js'
-import { getModelBetas } from '../../utils/betas.js'
+import { getModelBetas } from '../../utils/model/betas.js'
 import { getMainLoopModel } from '../../utils/model/model.js'
 import {
   getSessionId,
@@ -22,7 +22,7 @@ import {
 import { isEnvTruthy } from '../../utils/envUtils.js'
 import { isOfficialMcpUrl } from '../mcp/officialRegistry.js'
 import { isClaudeAISubscriber, getSubscriptionType } from '../../utils/auth.js'
-import { getRepoRemoteHash } from '../../utils/git.js'
+import { getRepoRemoteHash } from '../../utils/git/git.js'
 import {
   getWslVersion,
   getLinuxDistroInfo,

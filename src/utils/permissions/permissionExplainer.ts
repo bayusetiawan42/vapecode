@@ -8,7 +8,7 @@ import { errorMessage } from '../errors.js'
 import { lazySchema } from '../lazySchema.js'
 import { logError } from '../log.js'
 import { getMainLoopModel } from '../model/model.js'
-import { sideQuery } from '../sideQuery.js'
+import { sideQuery } from '../model/sideQuery.js'
 import { jsonStringify } from '../slowOperations.js'
 
 export type RiskLevel = 'LOW' | 'MEDIUM' | 'HIGH'

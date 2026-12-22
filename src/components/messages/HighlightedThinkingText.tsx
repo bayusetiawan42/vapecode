@@ -9,7 +9,7 @@ import { Box, Text, useTheme } from '../../ink.js';
 import { applyMarkdown } from '../../utils/markdown.js';
 import { isScreenReaderEnabled } from '../../utils/screenReader.js';
 import { formatBriefTimestamp } from '../../utils/formatBriefTimestamp.js';
-import { findThinkingTriggerPositions, getRainbowColor, isUltrathinkEnabled } from '../../utils/thinking.js';
+import { findThinkingTriggerPositions, getRainbowColor, isUltrathinkEnabled } from '../../utils/model/thinking.js';
 import { MessageActionsSelectedContext } from '../messageActions.js';
 import { hasMarkdownSyntax, Markdown } from '../Markdown.js';
 type Props = {

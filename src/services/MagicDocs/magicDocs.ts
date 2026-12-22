@@ -16,7 +16,7 @@ import {
   registerFileReadListener,
 } from '../../tools/FileReadTool/FileReadTool.js'
 import { isFsInaccessible } from '../../utils/errors.js'
-import { cloneFileStateCache } from '../../utils/fileStateCache.js'
+import { cloneFileStateCache } from '../../utils/session/fileStateCache.js'
 import {
   type REPLHookContext,
   registerPostSamplingHook,

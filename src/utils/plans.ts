@@ -389,7 +389,7 @@ export async function persistFileSnapshotIfRemote(): Promise<void> {
       snapshotFiles,
     }
 
-    const { recordTranscript } = await import('./sessionStorage.js')
+    const { recordTranscript } = await import('./session/sessionStorage.js')
     await recordTranscript([message])
   } catch (error) {
     logError(error)

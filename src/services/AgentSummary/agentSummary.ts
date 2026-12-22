@@ -21,7 +21,7 @@ import {
 } from '../../utils/forkedAgent.js'
 import { logError } from '../../utils/log.js'
 import { createUserMessage } from '../../utils/messages.js'
-import { getAgentTranscript } from '../../utils/sessionStorage.js'
+import { getAgentTranscript } from '../../utils/session/sessionStorage.js'
 
 const SUMMARY_INTERVAL_MS = 30_000
 

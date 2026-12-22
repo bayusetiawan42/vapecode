@@ -21,7 +21,7 @@ import { errorMessage } from '../../utils/errors.js';
 import { type CacheSafeParams, getLastCacheSafeParams } from '../../utils/forkedAgent.js';
 import { getMessagesAfterCompactBoundary } from '../../utils/messages.js';
 import type { ProcessUserInputContext } from '../../utils/processUserInput/processUserInput.js';
-import { runSideQuestion } from '../../utils/sideQuestion.js';
+import { runSideQuestion } from '../../utils/model/sideQuestion.js';
 import { asSystemPrompt } from '../../utils/systemPromptType.js';
 type BtwComponentProps = {
   question: string;

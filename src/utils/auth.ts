@@ -40,7 +40,7 @@ import {
   isValidAwsStsOutput,
 } from './aws.js'
 import { AwsAuthStatusManager } from './awsAuthStatusManager.js'
-import { clearBetasCaches } from './betas.js'
+import { clearBetasCaches } from './model/betas.js'
 import {
   type AccountInfo,
   checkHasTrustDialogAccepted,

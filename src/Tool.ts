@@ -10,7 +10,7 @@ import type { UUID } from 'crypto'
 import type { z } from 'zod/v4'
 import type { Command } from './commands.js'
 import type { CanUseToolFn } from './hooks/useCanUseTool.js'
-import type { ThinkingConfig } from './utils/thinking.js'
+import type { ThinkingConfig } from './utils/model/thinking.js'
 
 export type ToolInputJSONSchema = {
   [x: string]: unknown
@@ -56,7 +56,7 @@ import type {
   ToolProgressData,
   WebSearchProgress,
 } from './types/tools.js'
-import type { FileStateCache } from './utils/fileStateCache.js'
+import type { FileStateCache } from './utils/session/fileStateCache.js'
 import type { DenialTrackingState } from './utils/permissions/denialTracking.js'
 import type { SystemPrompt } from './utils/systemPromptType.js'
 import type { ContentReplacementState } from './utils/toolResultStorage.js'
@@ -84,7 +84,7 @@ import type {
 import type { AgentId } from './types/ids.js'
 import type { DeepImmutable } from './types/utils.js'
 import type { AttributionState } from './utils/commitAttribution.js'
-import type { FileHistoryState } from './utils/fileHistory.js'
+import type { FileHistoryState } from './utils/session/fileHistory.js'
 import type { Theme, ThemeName } from './utils/theme.js'
 
 export type QueryChainTracking = {

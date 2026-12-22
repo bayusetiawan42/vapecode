@@ -59,13 +59,13 @@ import { logForDiagnosticsNoPII } from './diagLogs.js'
 import { getClaudeConfigHomeDir, isEnvTruthy } from './envUtils.js'
 import { getErrnoCode } from './errors.js'
 import { normalizePathForComparison } from './file.js'
-import { cacheKeys, type FileStateCache } from './fileStateCache.js'
+import { cacheKeys, type FileStateCache } from './session/fileStateCache.js'
 import {
   parseFrontmatter,
   splitPathInFrontmatter,
 } from './frontmatterParser.js'
 import { getFsImplementation, safeResolvePath } from './fsOperations.js'
-import { findCanonicalGitRoot, findGitRoot } from './git.js'
+import { findCanonicalGitRoot, findGitRoot } from './git/git.js'
 import {
   executeInstructionsLoadedHooks,
   hasInstructionsLoadedHook,

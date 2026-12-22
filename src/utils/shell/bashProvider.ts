@@ -14,8 +14,8 @@ import {
 } from '../bash/shellQuoting.js'
 import { logForDebugging } from '../debug.js'
 import { getPlatform } from '../platform.js'
-import { getSessionEnvironmentScript } from '../sessionEnvironment.js'
-import { getSessionEnvVars } from '../sessionEnvVars.js'
+import { getSessionEnvironmentScript } from '../session/sessionEnvironment.js'
+import { getSessionEnvVars } from '../session/sessionEnvVars.js'
 import {
   ensureSocketInitialized,
   getClaudeTmuxEnv,

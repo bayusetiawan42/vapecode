@@ -14,7 +14,7 @@ import { formatShellPrefixCommand } from './bash/shellPrefix.js'
 import {
   getHookEnvFilePath,
   invalidateSessionEnvCache,
-} from './sessionEnvironment.js'
+} from './session/sessionEnvironment.js'
 import { subprocessEnv } from './subprocessEnv.js'
 import { getPlatform } from './platform.js'
 import { findGitBashPath, windowsPathToPosixPath } from './windowsPaths.js'
@@ -45,7 +45,7 @@ import {
 import {
   getTranscriptPathForSession,
   getAgentTranscriptPath,
-} from './sessionStorage.js'
+} from './session/sessionStorage.js'
 import type { AgentId } from '../types/ids.js'
 import {
   getSettings_DEPRECATED,

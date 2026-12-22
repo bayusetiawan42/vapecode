@@ -28,10 +28,10 @@ import type { Message } from '../types/message.js'
 import {
   countToolDefinitionTokens,
   TOOL_TOKEN_COUNT_OVERHEAD,
-} from './analyzeContext.js'
+} from './model/analyzeContext.js'
 import { count } from './array.js'
-import { getMergedBetas } from './betas.js'
-import { getContextWindowForModel } from './context.js'
+import { getMergedBetas } from './model/betas.js'
+import { getContextWindowForModel } from './model/context.js'
 import { logForDebugging } from './debug.js'
 import { isEnvDefinedFalsy, isEnvTruthy } from './envUtils.js'
 import {

@@ -26,7 +26,7 @@ import { readFileSyncWithMetadata } from './fileRead.js'
 import {
   createFileStateCacheWithSizeLimit,
   type FileStateCache,
-} from './fileStateCache.js'
+} from './session/fileStateCache.js'
 import { isNotEmptyMessage, normalizeMessages } from './messages.js'
 import { expandPath } from './path.js'
 import type {
@@ -34,7 +34,7 @@ import type {
   outputSchema as permissionToolOutputSchema,
 } from './permissions/PermissionPromptToolResultSchema.js'
 import type { ProcessUserInputContext } from './processUserInput/processUserInput.js'
-import { recordTranscript } from './sessionStorage.js'
+import { recordTranscript } from './session/sessionStorage.js'
 
 export type PermissionPromptTool = Tool<
   ReturnType<typeof permissionToolInputSchema>,

@@ -4,7 +4,7 @@ import { logForDebugging } from '../../utils/debug.js'
 import { errorMessage } from '../../utils/errors.js'
 import { safeParseJSON } from '../../utils/json.js'
 import { extractTextContent } from '../../utils/messages.js'
-import { extractConversationText } from '../../utils/sessionTitle.js'
+import { extractConversationText } from '../../utils/session/sessionTitle.js'
 import { asSystemPrompt } from '../../utils/systemPromptType.js'
 
 export async function generateSessionName(

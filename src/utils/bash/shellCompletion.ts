@@ -3,7 +3,7 @@ import {
   type ParseEntry,
   quote,
   tryParseShellCommand,
-} from '../bash/shellQuote.js'
+} from './shellQuote.js'
 import { logForDebugging } from '../debug.js'
 import { getShellType } from '../localInstaller.js'
 import * as Shell from '../Shell.js'
