@@ -6,7 +6,8 @@ import { dirname, resolve } from "node:path";
 
 const versionArg = (process.env.VERSION || "").replace(/^v/i, "");
 const scriptDir = dirname(fileURLToPath(import.meta.url));
-const repoRoot = resolve(scriptDir, "..");
+// This script lives in scripts/release/, so two levels up is the repo root.
+const repoRoot = resolve(scriptDir, "../..");
 
 const lines = readFileSync(resolve(repoRoot, "CHANGELOG"), "utf8").split(/\r?\n/);
 const notes = [];
