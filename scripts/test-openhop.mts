@@ -57,6 +57,8 @@ let freeLimitHits = 0
 let torFreeLimitHits = 0
 let directReplayHits = 0
 let plain429Hits = 0
+let alwaysLimitHits = 0
+let turboCapHits = 0
 let torControlCommands = ''
 let traceDelayMs = 0
 const traceQueue: Array<{ ip: string; warp?: string; colo?: string }> = []
@@ -129,10 +131,24 @@ const upstreamServer = createHttpServer(async (req, res) => {
     res.end(JSON.stringify({ error: { message: 'Too Many Requests' } }))
     return
   }
+  if (bodyText.includes('turbo cap limit')) {
+    turboCapHits += 1
+    res.writeHead(429, { 'content-type': 'application/json' })
+    res.end(
+      JSON.stringify({
+        error: {
+          type: 'FreeUsageLimitError',
+          message: 'Free usage limit reached. https://opencode.ai/go?utm_campaign=free-limit',
+        },
+      }),
+    )
+    return
+  }
   if (
     bodyText.includes('always limit') ||
     bodyText.includes('non-replayable')
   ) {
+    alwaysLimitHits += 1
     res.writeHead(429, { 'content-type': 'application/json' })
     res.end(
       JSON.stringify({
@@ -390,6 +406,11 @@ try {
   process.env.VAPECODE_WARP_POST_CONNECT_SETTLE_MS = '0'
   process.env.FAKE_WARP_LOG = fakeWarpLog
   process.env.VAPECODE_OPENHOP_MAX_ROTATIONS = '2'
+  // Most scenarios pin the bounded (non-turbo) rotation policy explicitly;
+  // turbo coverage sets VAPECODE_OPENHOP_TURBO=1 in its own blocks. Without
+  // this, the config-throw fallback (turbo defaults ON) makes the legacy
+  // expectations below nondeterministic.
+  process.env.VAPECODE_OPENHOP_TURBO = '0'
   // Tests target loopback mock servers through the gateway; allowlist them.
   process.env.VAPECODE_OPENHOP_ALLOW_PRIVATE = '1'
   delete process.env.OPENCODE_API_KEY
@@ -414,6 +435,31 @@ try {
   const catalog = await import('../src/services/provider/catalogSync.ts')
   const egress = await import('../src/services/openhop/egress.ts')
   const identity = await import('../src/services/openhop/identity.ts')
+
+  // 0a0. Turbo resolution: with no env override and an unreadable global
+  //      config (standalone tests never enableConfigs), turbo defaults ON
+  //      instead of silently downgrading — and the fallback is logged once.
+  {
+    const savedTurboFallbackEnv = process.env.VAPECODE_OPENHOP_TURBO
+    delete process.env.VAPECODE_OPENHOP_TURBO
+    try {
+      assert.equal(egress.isOpenHopTurboModeEnabled(), true)
+      assert.equal(egress.isOpenHopTurboModeEnabled(), true)
+      const fallbackEvents = egress
+        .getOpenHopStats()
+        .recent.filter(event => event.message.includes('defaulting to ON'))
+      assert.equal(fallbackEvents.length, 1)
+      // Opting out stays explicit via env.
+      process.env.VAPECODE_OPENHOP_TURBO = '0'
+      assert.equal(egress.isOpenHopTurboModeEnabled(), false)
+      process.env.VAPECODE_OPENHOP_TURBO = '1'
+      assert.equal(egress.isOpenHopTurboModeEnabled(), true)
+    } finally {
+      if (savedTurboFallbackEnv === undefined) delete process.env.VAPECODE_OPENHOP_TURBO
+      else process.env.VAPECODE_OPENHOP_TURBO = savedTurboFallbackEnv
+    }
+  }
+  console.log('PASS turbo defaults ON when global config is unreadable, logged once')
 
   // 0a. Egress identity helpers: block normalisation, trace parsing, reset time,
   //     and the burnt-block ledger.
@@ -1051,9 +1097,15 @@ try {
     method: 'POST',
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ message: 'proactive check' }),
+    refreshHeaders: headers => {
+      headers.set('x-opencode-session-id', 'ses_proactive')
+    },
   })
   assert.equal(response.status, 200)
   await response.text()
+  // The proactive hop lands before the first attempt, so the refreshed
+  // session header must be on that first attempt (defect E), not a retry.
+  assert.equal(upstreamRequests[upstreamRequests.length - 1].sessionId, 'ses_proactive')
   const warpLogAfterProactive = readFileSync(fakeWarpLog, 'utf8').split('\n').filter(Boolean).length
   assert(warpLogAfterProactive > warpLogBeforeProactive)
   delete process.env.VAPECODE_OPENHOP_PROACTIVE_MS
@@ -1371,6 +1423,34 @@ try {
       String(egress.getOpenHopStats().lastRotationError ?? ''),
       /leaves on your own address/i,
     )
+    // Turbo must not cycle rotations on a warp:'off' leak either (defect C):
+    // the outer loop breaks with the current 429 instead of re-rotating.
+    process.env.VAPECODE_OPENHOP_TURBO = '1'
+    delete process.env.VAPECODE_OPENHOP_MAX_ROTATIONS
+    identity.clearBurnedBlocks()
+    freeLimitHits = 0
+    resetTrace()
+    const before18eTurbo = '2a09:bac5:1805:1001::1'
+    const leaked18eTurbo = '2a09:bac5:1805:1002::1'
+    traceQueue.push({ ip: before18eTurbo, warp: 'on' }, { ip: leaked18eTurbo, warp: 'off' })
+    const hopsBefore18eTurbo = warpHopCount()
+    const leakedTurboStartedAt = Date.now()
+    response = await egress.openHopFetch(directUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ message: 'rotate me' }),
+    })
+    const leakedTurboElapsed = Date.now() - leakedTurboStartedAt
+    assert.equal(response.status, 429)
+    assert.equal(response.headers.get('x-should-retry'), 'false')
+    await response.text()
+    assert.equal(warpHopCount(), hopsBefore18eTurbo + 1)
+    assert(
+      leakedTurboElapsed < 5000,
+      `expected turbo warp-off to break promptly, took ${leakedTurboElapsed}ms`,
+    )
+    process.env.VAPECODE_OPENHOP_TURBO = '0'
+    process.env.VAPECODE_OPENHOP_MAX_ROTATIONS = '2'
     console.log('PASS probe rotation stops when WARP traffic still leaks')
 
     // 18f. A burned current block rotates before the request is sent.
@@ -1527,6 +1607,185 @@ try {
     resetTrace()
     identity.clearBurnedBlocks()
   }
+
+  // 20a. Effective rotation caps are part of the status surface (defect F):
+  //      /openhop-stats can show whether turbo is on and which caps apply.
+  {
+    const status = egress.getOpenHopStatus() as any
+    assert.equal(status.turbo, false) // harness pins TURBO=0
+    assert.equal(status.maxRotations, 2)
+    assert.equal(typeof status.hopTries, 'number')
+    assert.equal(typeof status.rotationBudgetMs, 'number')
+    assert.equal(status.maxElapsedMs, null) // elapsed cap applies only in turbo
+    const stats = egress.getOpenHopStats() as any
+    assert.equal(stats.turbo, false)
+    assert.equal(stats.maxRotations, 2)
+    assert.equal(typeof stats.hopTries, 'number')
+    assert.equal(typeof stats.rotationBudgetMs, 'number')
+    assert.equal(stats.maxElapsedMs, null)
+    // Existing fields stay backward compatible.
+    assert.equal(typeof status.enabled, 'boolean')
+    assert.equal(stats.rotationMode, 'warp')
+  }
+  console.log('PASS status/stats expose effective rotation caps')
+
+  // 20b. Turbo terminal budget (defect D): with the upstream always returning
+  //      the free limit and hops succeeding, the fetch returns the last 429
+  //      with x-openhop-exhausted once the wall-clock cap passes instead of
+  //      cycling until the caller aborts.
+  {
+    process.env.VAPECODE_OPENHOP_TURBO = '1'
+    delete process.env.VAPECODE_OPENHOP_MAX_ROTATIONS
+    process.env.VAPECODE_OPENHOP_MAX_ELAPSED_MS = '300'
+    const startedAt = Date.now()
+    const capped = await egress.openHopFetch(directUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ message: 'turbo cap limit' }),
+    })
+    const elapsed = Date.now() - startedAt
+    assert.equal(capped.status, 429)
+    assert.equal(capped.headers.get('x-should-retry'), 'false')
+    assert.equal(capped.headers.get('x-openhop-exhausted'), 'true')
+    await capped.text()
+    assert(turboCapHits >= 2, `expected at least 2 capped attempts, got ${turboCapHits}`)
+    assert(elapsed < 4000, `expected bounded turbo-cap return, took ${elapsed}ms`)
+    delete process.env.VAPECODE_OPENHOP_MAX_ELAPSED_MS
+    process.env.VAPECODE_OPENHOP_TURBO = '0'
+    process.env.VAPECODE_OPENHOP_MAX_ROTATIONS = '2'
+  }
+  console.log('PASS turbo max-elapsed cap returns exhausted 429 within bounded time')
+
+  // 20c. WARP repair during rotation (defect B): the hop succeeds (fake
+  //      warp-cli reports Connected) but the SOCKS proxy port is dead, so
+  //      waitForEgressProxy fails after the hop. The rotation must attempt
+  //      ONE recoverWarpProxy({fromRotation:true}) — previously suppressed
+  //      because rotationPromise was in flight — then keep hopping within
+  //      the rotation budget and finally return the bounded 429.
+  {
+    const savedRotationRepairEnv = {
+      socks: process.env.VAPECODE_OPENHOP_SOCKS,
+      openhopSocks: process.env.OPENHOP_SOCKS_PROXY,
+      warpSocks: process.env.VAPECODE_OPENHOP_WARP_SOCKS,
+      rotation: process.env.VAPECODE_OPENHOP_ROTATION,
+      probe: process.env.VAPECODE_OPENHOP_PROBE,
+      traceUrl: process.env.VAPECODE_OPENHOP_TRACE_URL,
+      budget: process.env.VAPECODE_OPENHOP_ROTATION_BUDGET_MS,
+      backoff: process.env.VAPECODE_OPENHOP_ROTATION_BACKOFF_MS,
+      hopTries: process.env.VAPECODE_OPENHOP_HOP_TRIES,
+      proxyWait: process.env.VAPECODE_OPENHOP_PROXY_WAIT_MS,
+      repairWait: process.env.VAPECODE_WARP_REPAIR_WAIT_MS,
+      settle: process.env.VAPECODE_WARP_POST_CONNECT_SETTLE_MS,
+      turbo: process.env.VAPECODE_OPENHOP_TURBO,
+      maxRotations: process.env.VAPECODE_OPENHOP_MAX_ROTATIONS,
+      maxElapsed: process.env.VAPECODE_OPENHOP_MAX_ELAPSED_MS,
+    }
+    try {
+      identity.clearBurnedBlocks()
+      resetTrace()
+      delete process.env.VAPECODE_OPENHOP_SOCKS
+      delete process.env.OPENHOP_SOCKS_PROXY
+      delete process.env.VAPECODE_OPENHOP_PROBE
+      process.env.VAPECODE_OPENHOP_TRACE_URL = `http://127.0.0.1:${tracePort}/cdn-cgi/trace`
+      process.env.VAPECODE_OPENHOP_ROTATION = 'warp'
+      process.env.VAPECODE_OPENHOP_WARP_SOCKS = `127.0.0.1:${socksPort}`
+      process.env.VAPECODE_OPENHOP_PROXY_WAIT_MS = '300'
+      process.env.VAPECODE_WARP_REPAIR_WAIT_MS = '2000'
+      process.env.VAPECODE_WARP_POST_CONNECT_SETTLE_MS = '0'
+      process.env.VAPECODE_WARP_CLI = fakeWarpCli
+      process.env.VAPECODE_OPENHOP_ROTATION_BACKOFF_MS = '0'
+      process.env.VAPECODE_OPENHOP_ROTATION_BUDGET_MS = '3000'
+      delete process.env.VAPECODE_OPENHOP_HOP_TRIES
+      process.env.VAPECODE_OPENHOP_TURBO = '0'
+      delete process.env.VAPECODE_OPENHOP_MAX_ROTATIONS
+      delete process.env.VAPECODE_OPENHOP_MAX_ELAPSED_MS
+      traceQueue.push(
+        { ip: '2a09:bac5:1901:0001::1', warp: 'on' },
+        { ip: '2a09:bac5:1901:0002::1', warp: 'on' },
+      )
+      const upstreamBeforeRepair = upstreamRequests.length
+      const repairStartedAt = Date.now()
+      const repairFetch = egress.openHopFetch(directUrl, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ message: 'always limit' }),
+      })
+      // Once the first attempt has hit the upstream limit, kill the SOCKS
+      // listener so the hop's waitForEgressProxy sees a dead proxy port.
+      const limitDeadline = Date.now() + 3000
+      while (
+        !upstreamRequests
+          .slice(upstreamBeforeRepair)
+          .some(record => JSON.stringify(record.body).includes('always limit')) &&
+        Date.now() < limitDeadline
+      ) {
+        await new Promise(resolve => setTimeout(resolve, 10))
+      }
+      socksServer.close(() => {})
+      let repairResponse: Response | undefined
+      let repairError: unknown
+      try {
+        repairResponse = await repairFetch
+      } catch (error) {
+        repairError = error
+      }
+      const repairElapsed = Date.now() - repairStartedAt
+      assert(
+        repairElapsed < 15000,
+        `expected bounded repair-during-rotation outcome, took ${repairElapsed}ms`,
+      )
+      const proxyEvents = () =>
+        egress
+          .getOpenHopStats()
+          .recent.filter(event => event.kind === 'proxy')
+          .map(event => event.message)
+      let events = proxyEvents()
+      assert(
+        events.some(message => message.includes('WARP proxy') && message.includes('restoring')),
+        `expected WARP repair attempt during rotation, got: ${events.join(' | ')}`,
+      )
+      if (repairResponse) {
+        assert.equal(repairResponse.status, 429)
+        assert.equal(repairResponse.headers.get('x-should-retry'), 'false')
+        await repairResponse.text()
+      } else {
+        assert.match(String((repairError as any)?.message ?? repairError), /429|limit/i)
+      }
+      assert.match(
+        events.join('\n'),
+        /not accepting connections after hop|repair failed/i,
+      )
+    } finally {
+      for (const [key, value] of [
+        ['VAPECODE_OPENHOP_SOCKS', savedRotationRepairEnv.socks],
+        ['OPENHOP_SOCKS_PROXY', savedRotationRepairEnv.openhopSocks],
+        ['VAPECODE_OPENHOP_WARP_SOCKS', savedRotationRepairEnv.warpSocks],
+        ['VAPECODE_OPENHOP_ROTATION', savedRotationRepairEnv.rotation],
+        ['VAPECODE_OPENHOP_PROBE', savedRotationRepairEnv.probe],
+        ['VAPECODE_OPENHOP_TRACE_URL', savedRotationRepairEnv.traceUrl],
+        ['VAPECODE_OPENHOP_ROTATION_BUDGET_MS', savedRotationRepairEnv.budget],
+        ['VAPECODE_OPENHOP_ROTATION_BACKOFF_MS', savedRotationRepairEnv.backoff],
+        ['VAPECODE_OPENHOP_HOP_TRIES', savedRotationRepairEnv.hopTries],
+        ['VAPECODE_OPENHOP_PROXY_WAIT_MS', savedRotationRepairEnv.proxyWait],
+        ['VAPECODE_WARP_REPAIR_WAIT_MS', savedRotationRepairEnv.repairWait],
+        ['VAPECODE_WARP_POST_CONNECT_SETTLE_MS', savedRotationRepairEnv.settle],
+        ['VAPECODE_OPENHOP_TURBO', savedRotationRepairEnv.turbo],
+        ['VAPECODE_OPENHOP_MAX_ROTATIONS', savedRotationRepairEnv.maxRotations],
+        ['VAPECODE_OPENHOP_MAX_ELAPSED_MS', savedRotationRepairEnv.maxElapsed],
+      ] as const) {
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      }
+      try {
+        socksServer.listen(socksPort, '127.0.0.1', () => {})
+      } catch {
+        // Already listening; the shared suite listener stays as-is.
+      }
+      resetTrace()
+      identity.clearBurnedBlocks()
+    }
+  }
+  console.log('PASS WARP proxy repair is attempted once during rotation when proxy is down')
 } catch (error) {
   exitCode = 1
   console.error(error)

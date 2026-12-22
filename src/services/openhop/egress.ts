@@ -18,7 +18,10 @@ const DEFAULT_HOP_TRIES = 8
 const TURBO_HOP_TRIES = 50
 const TURBO_BASE_BUDGET_MS = 10 * 60_000
 const TURBO_MAX_FAILED_ROTATIONS = 60
+const DEFAULT_TURBO_MAX_ELAPSED_MS = 120_000
 let turboBudgetScale = 1
+let turboFallbackLogged = false
+let rotationWarpOff = false
 interface TraceEndpoint {
   host: string
   port: number
@@ -95,6 +98,11 @@ export interface OpenHopStats {
   burnedBlocks: number
   bytesUp: number
   bytesDown: number
+  turbo: boolean
+  maxRotations: 'infinity' | number
+  hopTries: number
+  rotationBudgetMs: number
+  maxElapsedMs: number | null
   recent: OpenHopEvent[]
 }
 
@@ -229,8 +237,17 @@ export function isOpenHopTurboModeEnabled(): boolean {
     return getGlobalConfig().openhopTurboMode !== false
   } catch {
     // getGlobalConfig() throws before enableConfigs() runs in standalone
-    // scripts/tests; fall back to non-turbo to preserve legacy test hooks.
-    return false
+    // scripts/tests. The config default is turbo ON, so a config-read failure
+    // must not silently downgrade to the bounded legacy mode; scripts/tests
+    // that need the old behavior opt out via VAPECODE_OPENHOP_TURBO=0.
+    if (!turboFallbackLogged) {
+      turboFallbackLogged = true
+      recordEvent(
+        'error',
+        'OpenHop turbo mode: global config unreadable — defaulting to ON (set VAPECODE_OPENHOP_TURBO=0 to opt out)',
+      )
+    }
+    return true
   }
 }
 
@@ -548,8 +565,14 @@ function canRepairWarpProxy(proxyAddress: string): boolean {
 async function recoverWarpProxy(
   forceReconnect: boolean,
   signal?: AbortSignal,
+  opts?: { fromRotation?: boolean },
 ): Promise<boolean> {
-  if (isOpenHopDisabled() || rotationPromise) return false
+  // A rotation already in flight must not suppress the one repair that can
+  // unblock it when the proxy itself is down; {fromRotation} skips only the
+  // rotationPromise check. Single-flight (warpRecoveryPromise) and the
+  // cooldown after a failed attempt still apply, and repair never starts a
+  // rotation of its own.
+  if (isOpenHopDisabled() || (rotationPromise && !opts?.fromRotation)) return false
   if (warpRecoveryPromise) {
     try {
       return await raceWithAbort(warpRecoveryPromise, signal)
@@ -1612,6 +1635,12 @@ async function rotateForFreeLimit(confirmedBurn = false): Promise<boolean> {
         const beforeBlock = normalizeEgressBlock(before?.address)
         if (confirmedBurn && beforeBlock) markBurnedBlock(beforeBlock)
         const tries = hopTries()
+        // At most one WARP-proxy repair per rotation invocation (defect B):
+        // when the proxy port itself is down every hop fails for that reason
+        // alone, and the repair suppressed during rotation is exactly what
+        // would unblock it. Repair never triggers another rotation.
+        let warpRepairAttempted = false
+        rotationWarpOff = false
         for (let attempt = 1; attempt <= tries; attempt++) {
           if (Date.now() >= deadline) {
             lastRotationError = `rotation budget (${rotationBudgetMs()}ms) exhausted`
@@ -1631,12 +1660,23 @@ async function rotateForFreeLimit(confirmedBurn = false): Promise<boolean> {
             break
           }
           const proxyAddress = selectedProxyAddress()
-          const ready = await waitForEgressProxy(proxyAddress)
+          let ready = await waitForEgressProxy(proxyAddress)
           if (!ready) {
-            lastRotationError = `egress proxy (${proxyAddress}) is not accepting connections`
-            recordEvent('error', `Rotation failed: ${lastRotationError}`)
-            await pauseBeforeNextHop(attempt, tries, deadline)
-            continue
+            // warp-cli reporting Connected (hop.ok) does not mean the local
+            // SOCKS proxy accepts connections again; say exactly that instead
+            // of claiming the hop failed or succeeded. One repair attempt per
+            // rotation invocation, then give the proxy a fresh wait.
+            lastRotationError = `egress proxy (${proxyAddress}) is not accepting connections after hop`
+            recordEvent('error', `Rotation try ${attempt}: ${lastRotationError}`)
+            if (!warpRepairAttempted && canRepairWarpProxy(proxyAddress)) {
+              warpRepairAttempted = true
+              await recoverWarpProxy(true, undefined, { fromRotation: true })
+              ready = await waitForEgressProxy(proxyAddress)
+            }
+            if (!ready) {
+              await pauseBeforeNextHop(attempt, tries, deadline)
+              continue
+            }
           }
           proxyAvailability.set(proxyAddress, { available: true, checkedAt: Date.now() })
           let after = canProbe
@@ -1672,7 +1712,9 @@ async function rotateForFreeLimit(confirmedBurn = false): Promise<boolean> {
           }
           if (mode === 'warp' && after?.warp === 'off') {
             // warp-cli says "Connected" while the traffic leaves on the real
-            // address. Another hop will not change that.
+            // address. Another hop will not change that. Flag it so the
+            // caller stops cycling rotations instead of re-hitting this.
+            rotationWarpOff = true
             lastRotationError =
               'WARP reports connected but traffic still leaves on your own address'
             recordEvent('error', `Rotation stopped: ${lastRotationError}`)
@@ -1764,6 +1806,20 @@ function maxFreeLimitRotations(): number {
   return isOpenHopTurboModeEnabled()
     ? Number.POSITIVE_INFINITY
     : DEFAULT_MAX_FREE_LIMIT_ROTATIONS
+}
+
+/**
+ * Per-fetch wall-clock cap for turbo mode. Turbo rotation is unbounded, and a
+ * hop that keeps landing on already-burnt blocks resets the failed-rotation
+ * counter, so without a terminal budget openHopFetch would cycle until the
+ * caller's abort signal fires. The cap applies only in turbo mode (non-turbo
+ * keeps its existing bounded behavior); 0 disables it.
+ */
+function turboMaxElapsedMs(): number | null {
+  if (!isOpenHopTurboModeEnabled()) return null
+  const raw = Number(process.env.VAPECODE_OPENHOP_MAX_ELAPSED_MS)
+  if (Number.isFinite(raw) && raw >= 0) return Math.floor(raw) || null
+  return DEFAULT_TURBO_MAX_ELAPSED_MS
 }
 
 function abortReason(signal: AbortSignal): unknown {
@@ -1962,11 +2018,23 @@ export async function openHopFetch(
   const prepared = normalizeFetchInput(input, init)
   const maxRotations = maxFreeLimitRotations()
   const turbo = isOpenHopTurboModeEnabled()
+  // Turbo-only terminal budget (defect D): failedRotations resets on every
+  // successful hop, including hops into already-burnt blocks, so the loop
+  // needs a wall-clock cap that fails bounded instead of hanging to abort.
+  const fetchStartedAt = Date.now()
+  const maxElapsedMs = turboMaxElapsedMs()
+  const epochBeforeProactive = getEgressRotationEpoch()
   const proactive = maybeProactiveRotate()
   if (proactive) {
     await raceWithAbort(proactive, signal).catch(() => false)
   }
   await rotateIfCurrentBlockBurned(signal).catch(() => undefined)
+  // A proactive/pre-request rotation happens after headers were prepared but
+  // before the first attempt; refresh identity headers now (defect E) so the
+  // first attempt does not carry the stale session of the old egress.
+  if (getEgressRotationEpoch() !== epochBeforeProactive) {
+    prepared.init = applyRefreshedHeaders(prepared.init, refreshHeaders)
+  }
   let failedRotations = 0
   for (let rotations = 0; ; rotations++) {
     throwIfAborted(signal)
@@ -2025,6 +2093,24 @@ export async function openHopFetch(
     hopStats.freeLimitHits += 1
     hopStats.lastLimitAt = Date.now()
     recordEvent('limit', `Free usage limit hit (HTTP ${response.status})`)
+    if (
+      maxElapsedMs !== null &&
+      Date.now() - fetchStartedAt >= maxElapsedMs
+    ) {
+      headers.set('x-should-retry', 'false')
+      headers.set('x-openhop-exhausted', 'true')
+      recordEvent(
+        'error',
+        `OpenHop fetch exceeded ${maxElapsedMs}ms turbo budget — returning last ${response.status} as exhausted`,
+      )
+      return trackActiveResponse(
+        new Response(text, {
+          status: response.status,
+          statusText: response.statusText,
+          headers,
+        }),
+      )
+    }
     if (rotations >= maxRotations) {
       headers.set('x-should-retry', 'false')
       return trackActiveResponse(
@@ -2050,11 +2136,14 @@ export async function openHopFetch(
     }
     // Turbo never surfaces a free-limit 429 while rotation can still make
     // progress; give up only when rotation is disabled or keeps failing.
+    // A warp:'off' leak is terminal too: no further hop changes it, so stop
+    // cycling rotations here instead of re-entering the loop (defect C).
     if (
       !rotated &&
       (!turbo ||
         failedRotations >= TURBO_MAX_FAILED_ROTATIONS ||
-        !turboCanRotate())
+        !turboCanRotate() ||
+        rotationWarpOff)
     ) {
       headers.set('x-should-retry', 'false')
       return trackActiveResponse(
@@ -2079,13 +2168,24 @@ export function getOpenHopStatus(): {
   gatewayUrl?: string
   warpConfigured: boolean
   warpAvailable: boolean | undefined
+  turbo: boolean
+  maxRotations: 'infinity' | number
+  hopTries: number
+  rotationBudgetMs: number
+  maxElapsedMs: number | null
   lastRotationError?: string
 } {
+  const rotations = maxFreeLimitRotations()
   return {
     enabled: !isOpenHopDisabled(),
     gatewayUrl: gatewayPort ? `http://127.0.0.1:${gatewayPort}` : undefined,
     warpConfigured: Boolean(resolveEgressProxyAddress()),
     warpAvailable: getProxyAvailable(),
+    turbo: isOpenHopTurboModeEnabled(),
+    maxRotations: rotations === Number.POSITIVE_INFINITY ? 'infinity' : rotations,
+    hopTries: hopTries(),
+    rotationBudgetMs: rotationBudgetMs(),
+    maxElapsedMs: turboMaxElapsedMs(),
     lastRotationError,
   }
 }
@@ -2121,6 +2221,14 @@ export function getOpenHopStats(): OpenHopStats {
     burnedBlocks: burnedBlockCount(),
     bytesUp: hopStats.bytesUp,
     bytesDown: hopStats.bytesDown,
+    turbo: isOpenHopTurboModeEnabled(),
+    maxRotations:
+      maxFreeLimitRotations() === Number.POSITIVE_INFINITY
+        ? 'infinity'
+        : maxFreeLimitRotations(),
+    hopTries: hopTries(),
+    rotationBudgetMs: rotationBudgetMs(),
+    maxElapsedMs: turboMaxElapsedMs(),
     recent: hopStats.recent.slice(),
   }
 }
