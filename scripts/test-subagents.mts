@@ -459,7 +459,7 @@ check('denyInsteadOfPrompting: converts ask to deny', async () => {
   // @ts-expect-error -- runtime module under src/
   const { hasPermissionsToUseTool } = await import('../src/utils/permissions/permissions.ts')
   // @ts-expect-error -- runtime module under src/
-  const { getEmptyToolPermissionContext } = await import('../src/Tool.ts')
+  const { getEmptyToolPermissionContext } = await import('../src/tools/Tool.ts')
   const tool: any = {
     name: 'Bash',
     aliases: [],

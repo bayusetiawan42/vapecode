@@ -4,8 +4,8 @@ import {
   getAllowedChannels,
   handlePlanModeTransition,
 } from '../../bootstrap/state.js'
-import type { Tool } from '../../Tool.js'
-import { buildTool, type ToolDef } from '../../Tool.js'
+import type { Tool } from '../Tool.js'
+import { buildTool, type ToolDef } from '../Tool.js'
 import { lazySchema } from '../../utils/lazySchema.js'
 import { applyPermissionUpdate } from '../../utils/permissions/PermissionUpdate.js'
 import { prepareContextForPlanMode } from '../../utils/permissions/permissionSetup.js'

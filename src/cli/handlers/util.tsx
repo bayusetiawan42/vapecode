@@ -56,7 +56,7 @@ export async function installHandler(target: string | undefined, options: {
 }): Promise<void> {
   const {
     setup
-  } = await import('../../setup.js');
+  } = await import('../../bootstrap/setup.js');
   await setup(cwd(), 'default', false, false, undefined, false);
   const {
     install

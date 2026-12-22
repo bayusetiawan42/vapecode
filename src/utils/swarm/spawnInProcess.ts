@@ -18,7 +18,7 @@ import { getSessionId } from '../../bootstrap/state.js'
 import { getSpinnerVerbs } from '../../constants/spinnerVerbs.js'
 import { TURN_COMPLETION_VERBS } from '../../constants/turnCompletionVerbs.js'
 import type { AppState } from '../../state/AppState.js'
-import { createTaskStateBase, generateTaskId } from '../../Task.js'
+import { createTaskStateBase, generateTaskId } from '../../tasks/Task.js'
 import type {
   InProcessTeammateTaskState,
   TeammateIdentity,

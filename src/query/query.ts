@@ -3,30 +3,30 @@ import type {
   ToolResultBlockParam,
   ToolUseBlock,
 } from '@anthropic-ai/sdk/resources/index.mjs'
-import type { CanUseToolFn } from './hooks/useCanUseTool.js'
-import { FallbackTriggeredError } from './services/api/withRetry.js'
+import type { CanUseToolFn } from '../hooks/useCanUseTool.js'
+import { FallbackTriggeredError } from '../services/api/withRetry.js'
 import {
   calculateTokenWarningState,
   isAutoCompactEnabled,
   type AutoCompactTrackingState,
-} from './services/compact/autoCompact.js'
-import { buildPostCompactMessages } from './services/compact/compact.js'
+} from '../services/compact/autoCompact.js'
+import { buildPostCompactMessages } from '../services/compact/compact.js'
 /* eslint-disable @typescript-eslint/no-require-imports */
 const reactiveCompact = feature('REACTIVE_COMPACT')
-  ? (require('./services/compact/reactiveCompact.js') as typeof import('./services/compact/reactiveCompact.js'))
+  ? (require('../services/compact/reactiveCompact.js') as typeof import('../services/compact/reactiveCompact.js'))
   : null
 const contextCollapse = feature('CONTEXT_COLLAPSE')
-  ? (require('./services/contextCollapse/index.js') as typeof import('./services/contextCollapse/index.js'))
+  ? (require('../services/contextCollapse/index.js') as typeof import('../services/contextCollapse/index.js'))
   : null
 /* eslint-enable @typescript-eslint/no-require-imports */
 import {
   logEvent,
   type AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
 } from 'src/services/analytics/index.js'
-import { ImageSizeError } from './utils/ui/images/imageValidation.js'
-import { ImageResizeError } from './utils/ui/images/imageResizer.js'
-import { findToolByName, type ToolUseContext } from './Tool.js'
-import { asSystemPrompt, type SystemPrompt } from './utils/messages/systemPromptType.js'
+import { ImageSizeError } from '../utils/ui/images/imageValidation.js'
+import { ImageResizeError } from '../utils/ui/images/imageResizer.js'
+import { findToolByName, type ToolUseContext } from '../tools/Tool.js'
+import { asSystemPrompt, type SystemPrompt } from '../utils/messages/systemPromptType.js'
 import type {
   AssistantMessage,
   AttachmentMessage,
@@ -37,12 +37,12 @@ import type {
   UserMessage,
   TombstoneMessage,
 } from './types/message.js'
-import { logError } from './utils/telemetry/log.js'
+import { logError } from '../utils/telemetry/log.js'
 import {
   PROMPT_TOO_LONG_ERROR_MESSAGE,
   isPromptTooLongMessage,
-} from './services/api/errors.js'
-import { logAntError, logForDebugging } from './utils/telemetry/debug.js'
+} from '../services/api/errors.js'
+import { logAntError, logForDebugging } from '../utils/telemetry/debug.js'
 import {
   createUserMessage,
   createUserInterruptionMessage,
@@ -53,70 +53,70 @@ import {
   createToolUseSummaryMessage,
   createMicrocompactBoundaryMessage,
   stripSignatureBlocks,
-} from './utils/messages.js'
-import { generateToolUseSummary } from './services/toolUseSummary/toolUseSummaryGenerator.js'
-import { prependUserContext, appendSystemContext } from './utils/api.js'
+} from '../utils/messages.js'
+import { generateToolUseSummary } from '../services/toolUseSummary/toolUseSummaryGenerator.js'
+import { prependUserContext, appendSystemContext } from '../utils/api.js'
 import {
   createAttachmentMessage,
   filterDuplicateMemoryAttachments,
   getAttachmentMessages,
   startRelevantMemoryPrefetch,
-} from './utils/attachments.js'
+} from '../utils/attachments.js'
 /* eslint-disable @typescript-eslint/no-require-imports */
 const skillPrefetch = feature('EXPERIMENTAL_SKILL_SEARCH')
-  ? (require('./services/skillSearch/prefetch.js') as typeof import('./services/skillSearch/prefetch.js'))
+  ? (require('../services/skillSearch/prefetch.js') as typeof import('../services/skillSearch/prefetch.js'))
   : null
 const jobClassifier = feature('TEMPLATES')
-  ? (require('./jobs/classifier.js') as typeof import('./jobs/classifier.js'))
+  ? (require('../jobs/classifier.js') as typeof import('../jobs/classifier.js'))
   : null
 /* eslint-enable @typescript-eslint/no-require-imports */
 import {
   remove as removeFromQueue,
   getCommandsByMaxPriority,
   isSlashCommand,
-} from './utils/messages/messageQueueManager.js'
-import { notifyCommandLifecycle } from './utils/commandLifecycle.js'
-import { headlessProfilerCheckpoint } from './utils/telemetry/headlessProfiler.js'
+} from '../utils/messages/messageQueueManager.js'
+import { notifyCommandLifecycle } from '../utils/commandLifecycle.js'
+import { headlessProfilerCheckpoint } from '../utils/telemetry/headlessProfiler.js'
 import {
   getRuntimeMainLoopModel,
   renderModelName,
-} from './utils/model/model.js'
+} from '../utils/model/model.js'
 import {
   doesMostRecentAssistantMessageExceed200k,
   finalContextTokensFromLastResponse,
   tokenCountWithEstimation,
-} from './utils/model/tokens.js'
-import { ESCALATED_MAX_TOKENS } from './utils/model/context.js'
-import { getFeatureValue_CACHED_MAY_BE_STALE } from './services/analytics/growthbook.js'
-import { SLEEP_TOOL_NAME } from './tools/SleepTool/prompt.js'
-import { executePostSamplingHooks } from './utils/hooks/postSamplingHooks.js'
-import { executeStopFailureHooks } from './utils/hooks.js'
+} from '../utils/model/tokens.js'
+import { ESCALATED_MAX_TOKENS } from '../utils/model/context.js'
+import { getFeatureValue_CACHED_MAY_BE_STALE } from '../services/analytics/growthbook.js'
+import { SLEEP_TOOL_NAME } from '../tools/SleepTool/prompt.js'
+import { executePostSamplingHooks } from '../utils/hooks/postSamplingHooks.js'
+import { executeStopFailureHooks } from '../utils/hooks.js'
 import type { QuerySource } from './constants/querySource.js'
-import { createDumpPromptsFetch } from './services/api/dumpPrompts.js'
-import { StreamingToolExecutor } from './services/tools/StreamingToolExecutor.js'
-import { queryCheckpoint } from './utils/telemetry/queryProfiler.js'
-import { runTools } from './services/tools/toolOrchestration.js'
-import { applyToolResultBudget } from './utils/toolResultStorage.js'
-import { recordContentReplacement } from './utils/session/sessionStorage.js'
-import { handleStopHooks } from './query/stopHooks.js'
-import { buildQueryConfig } from './query/config.js'
-import { productionDeps, type QueryDeps } from './query/deps.js'
+import { createDumpPromptsFetch } from '../services/api/dumpPrompts.js'
+import { StreamingToolExecutor } from '../services/tools/StreamingToolExecutor.js'
+import { queryCheckpoint } from '../utils/telemetry/queryProfiler.js'
+import { runTools } from '../services/tools/toolOrchestration.js'
+import { applyToolResultBudget } from '../utils/toolResultStorage.js'
+import { recordContentReplacement } from '../utils/session/sessionStorage.js'
+import { handleStopHooks } from './stopHooks.js'
+import { buildQueryConfig } from './config.js'
+import { productionDeps, type QueryDeps } from './deps.js'
 import type { Terminal, Continue } from './query/transitions.js'
 import { feature } from 'bun:bundle'
 import {
   getCurrentTurnTokenBudget,
   getTurnOutputTokens,
   incrementBudgetContinuationCount,
-} from './bootstrap/state.js'
-import { createBudgetTracker, checkTokenBudget } from './query/tokenBudget.js'
-import { count } from './utils/array.js'
+} from '../bootstrap/state.js'
+import { createBudgetTracker, checkTokenBudget } from './tokenBudget.js'
+import { count } from '../utils/array.js'
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const snipModule = feature('HISTORY_SNIP')
-  ? (require('./services/compact/snipCompact.js') as typeof import('./services/compact/snipCompact.js'))
+  ? (require('../services/compact/snipCompact.js') as typeof import('../services/compact/snipCompact.js'))
   : null
 const taskSummaryModule = feature('BG_SESSIONS')
-  ? (require('./utils/task/taskSummary.js') as typeof import('./utils/task/taskSummary.js'))
+  ? (require('../utils/task/taskSummary.js') as typeof import('../utils/task/taskSummary.js'))
   : null
 /* eslint-enable @typescript-eslint/no-require-imports */
 
@@ -1041,7 +1041,7 @@ async function* queryLoop(
       if (feature('CHICAGO_MCP') && !toolUseContext.agentId) {
         try {
           const { cleanupComputerUseAfterTurn } = await import(
-            './utils/computerUse/cleanup.js'
+            '../utils/computerUse/cleanup.js'
           )
           await cleanupComputerUseAfterTurn(toolUseContext)
         } catch {
@@ -1497,7 +1497,7 @@ async function* queryLoop(
       if (feature('CHICAGO_MCP') && !toolUseContext.agentId) {
         try {
           const { cleanupComputerUseAfterTurn } = await import(
-            './utils/computerUse/cleanup.js'
+            '../utils/computerUse/cleanup.js'
           )
           await cleanupComputerUseAfterTurn(toolUseContext)
         } catch {

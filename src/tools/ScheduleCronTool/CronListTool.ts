@@ -1,5 +1,5 @@
 import { z } from 'zod/v4'
-import { buildTool, type ToolDef } from '../../Tool.js'
+import { buildTool, type ToolDef } from '../Tool.js'
 import { cronToHuman } from '../../utils/task/cron.js'
 import { listAllCronTasks } from '../../utils/task/cronTasks.js'
 import { truncate } from '../../utils/ui/format.js'

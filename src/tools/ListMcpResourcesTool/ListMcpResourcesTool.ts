@@ -3,7 +3,7 @@ import {
   ensureConnectedClient,
   fetchResourcesForClient,
 } from '../../services/mcp/client.js'
-import { buildTool, type ToolDef } from '../../Tool.js'
+import { buildTool, type ToolDef } from '../Tool.js'
 import { errorMessage } from '../../utils/telemetry/errors.js'
 import { lazySchema } from '../../utils/lazySchema.js'
 import { logMCPError } from '../../utils/telemetry/log.js'

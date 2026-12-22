@@ -10,7 +10,7 @@ import {
   switchSession,
 } from '../../bootstrap/state.js'
 import { clearSystemPromptSections } from '../../constants/systemPromptSections.js'
-import { restoreCostStateForSession } from '../../cost-tracker.js'
+import { restoreCostStateForSession } from '../../bootstrap/cost-tracker.js'
 import type { AppState } from '../../state/AppState.js'
 import type { AgentColorName } from '../../tools/AgentTool/agentColorManager.js'
 import {

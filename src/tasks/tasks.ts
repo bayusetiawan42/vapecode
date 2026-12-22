@@ -1,16 +1,16 @@
 import { feature } from 'bun:bundle'
 import type { Task, TaskType } from './Task.js'
-import { DreamTask } from './tasks/DreamTask/DreamTask.js'
-import { LocalAgentTask } from './tasks/LocalAgentTask/LocalAgentTask.js'
-import { LocalShellTask } from './tasks/LocalShellTask/LocalShellTask.js'
-import { RemoteAgentTask } from './tasks/RemoteAgentTask/RemoteAgentTask.js'
+import { DreamTask } from './DreamTask/DreamTask.js'
+import { LocalAgentTask } from './LocalAgentTask/LocalAgentTask.js'
+import { LocalShellTask } from './LocalShellTask/LocalShellTask.js'
+import { RemoteAgentTask } from './RemoteAgentTask/RemoteAgentTask.js'
 
 /* eslint-disable @typescript-eslint/no-require-imports */
 const LocalWorkflowTask: Task | null = feature('WORKFLOW_SCRIPTS')
-  ? require('./tasks/LocalWorkflowTask/LocalWorkflowTask.js').LocalWorkflowTask
+  ? require('./LocalWorkflowTask/LocalWorkflowTask.js').LocalWorkflowTask
   : null
 const MonitorMcpTask: Task | null = feature('MONITOR_TOOL')
-  ? require('./tasks/MonitorMcpTask/MonitorMcpTask.js').MonitorMcpTask
+  ? require('./MonitorMcpTask/MonitorMcpTask.js').MonitorMcpTask
   : null
 /* eslint-enable @typescript-eslint/no-require-imports */
 

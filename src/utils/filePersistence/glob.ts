@@ -1,5 +1,5 @@
 import { basename, dirname, isAbsolute, join, sep } from 'path'
-import type { ToolPermissionContext } from '../../Tool.js'
+import type { ToolPermissionContext } from '../../tools/Tool.js'
 import { isEnvTruthy } from '../settings/envUtils.js'
 import {
   getFileReadIgnorePatterns,

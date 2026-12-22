@@ -1,7 +1,7 @@
 import type { BetaToolUseBlock } from '@anthropic-ai/sdk/resources/beta/messages/messages.mjs'
 import type { ToolResultBlockParam } from '@anthropic-ai/sdk/resources/messages/messages.mjs'
 import { AGENT_TOOL_NAME, LEGACY_AGENT_TOOL_NAME } from '../tools/AgentTool/constants.js'
-import type { Tools } from '../Tool.js'
+import type { Tools } from '../tools/Tool.js'
 import type {
   GroupedToolUseMessage,
   NormalizedAssistantMessage,

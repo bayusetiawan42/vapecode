@@ -19,10 +19,10 @@ import {
   TASK_NOTIFICATION_TAG,
   TOOL_USE_ID_TAG,
 } from '../constants/xml.js'
-import { type QueryParams, query } from '../query.js'
+import { type QueryParams, query } from '../query/query.js'
 import { roughTokenCountEstimation } from '../services/tokenEstimation.js'
-import type { SetAppState } from '../Task.js'
-import { createTaskStateBase } from '../Task.js'
+import type { SetAppState } from './Task.js'
+import { createTaskStateBase } from './Task.js'
 import type {
   AgentDefinition,
   CustomAgentDefinition,

@@ -14,7 +14,7 @@ import type {
   McpSSEServerConfig,
   ScopedMcpServerConfig,
 } from '../../services/mcp/types.js'
-import type { Tool } from '../../Tool.js'
+import type { Tool } from '../Tool.js'
 import { errorMessage } from '../../utils/telemetry/errors.js'
 import { lazySchema } from '../../utils/lazySchema.js'
 import { logMCPDebug, logMCPError } from '../../utils/telemetry/log.js'

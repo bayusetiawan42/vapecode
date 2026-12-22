@@ -49,7 +49,7 @@ import {
   type Tool,
   type ToolCallProgress,
   toolMatchesName,
-} from '../../Tool.js'
+} from '../../tools/Tool.js'
 import { ListMcpResourcesTool } from '../../tools/ListMcpResourcesTool/ListMcpResourcesTool.js'
 import { type MCPProgress, MCPTool } from '../../tools/MCPTool/MCPTool.js'
 import { createMcpAuthTool } from '../../tools/McpAuthTool/McpAuthTool.js'

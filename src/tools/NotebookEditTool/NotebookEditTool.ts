@@ -5,7 +5,7 @@ import {
   fileHistoryTrackEdit,
 } from 'src/utils/session/fileHistory.js'
 import { z } from 'zod/v4'
-import { buildTool, type ToolDef, type ToolUseContext } from '../../Tool.js'
+import { buildTool, type ToolDef, type ToolUseContext } from '../Tool.js'
 import type { NotebookCell, NotebookContent } from '../../types/notebook.js'
 import { getCwd } from '../../utils/cwd.js'
 import { isENOENT } from '../../utils/telemetry/errors.js'

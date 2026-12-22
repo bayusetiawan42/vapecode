@@ -1,5 +1,5 @@
 import { getSessionId } from '../../../bootstrap/state.js'
-import type { ToolUseContext } from '../../../Tool.js'
+import type { ToolUseContext } from '../../../tools/Tool.js'
 import { formatAgentId, parseAgentId } from '../../task/agentId.js'
 import { quote } from '../../bash/shellQuote.js'
 import { registerCleanup } from '../../cleanupRegistry.js'

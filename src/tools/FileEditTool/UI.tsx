@@ -10,7 +10,7 @@ import { FallbackToolUseErrorMessage } from '../../components/FallbackToolUseErr
 import { FileEditToolUpdatedMessage } from '../../components/FileEditToolUpdatedMessage.js';
 import { FilePathLink } from '../../components/FilePathLink.js';
 import { Text } from '../../ink.js';
-import type { Tools } from '../../Tool.js';
+import type { Tools } from '../Tool.js';
 import type { Message, ProgressMessage } from '../../types/message.js';
 import { adjustHunkLineNumbers, CONTEXT_LINES } from '../../utils/filePersistence/diff.js';
 import { FILE_NOT_FOUND_CWD_NOTE, getDisplayPath } from '../../utils/filePersistence/file.js';

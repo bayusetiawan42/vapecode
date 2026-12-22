@@ -11,8 +11,8 @@ import {
   addSkillDirectories,
   discoverSkillDirsForPaths,
 } from '../../skills/loadSkillsDir.js'
-import type { ToolUseContext } from '../../Tool.js'
-import { buildTool, type ToolDef } from '../../Tool.js'
+import type { ToolUseContext } from '../Tool.js'
+import { buildTool, type ToolDef } from '../Tool.js'
 import { getCwd } from '../../utils/cwd.js'
 import { logForDebugging } from '../../utils/telemetry/debug.js'
 import { countLinesChanged } from '../../utils/filePersistence/diff.js'

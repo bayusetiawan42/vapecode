@@ -1,4 +1,4 @@
-import type { ToolUseContext } from '../../Tool.js'
+import type { ToolUseContext } from '../../tools/Tool.js'
 import type {
   LocalJSXCommandCall,
   LocalJSXCommandOnDone,

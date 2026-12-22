@@ -12,7 +12,7 @@ import {
   isTerminalTaskStatus,
   type TaskStatus,
   type TaskType,
-} from '../../Task.js'
+} from '../../tasks/Task.js'
 import type { TaskState } from '../../tasks/types.js'
 import { enqueuePendingNotification } from '../messages/messageQueueManager.js'
 import { enqueueSdkEvent } from '../sdkEventQueue.js'

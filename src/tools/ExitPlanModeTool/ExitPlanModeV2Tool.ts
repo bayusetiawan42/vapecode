@@ -15,7 +15,7 @@ import {
   type Tool,
   type ToolDef,
   toolMatchesName,
-} from '../../Tool.js'
+} from '../Tool.js'
 import { formatAgentId, generateRequestId } from '../../utils/task/agentId.js'
 import { isAgentSwarmsEnabled } from '../../utils/swarm/agentSwarmsEnabled.js'
 import { logForDebugging } from '../../utils/telemetry/debug.js'

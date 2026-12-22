@@ -4,7 +4,7 @@ import { mkdir, readFile, writeFile } from 'fs/promises'
 import isPlainObject from 'lodash-es/isPlainObject.js'
 import mapValues from 'lodash-es/mapValues.js'
 import { dirname, join } from 'path'
-import { addToTotalSessionCost } from 'src/cost-tracker.js'
+import { addToTotalSessionCost } from 'src/bootstrap/cost-tracker.js'
 import { calculateUSDCost } from 'src/utils/model/modelCost.js'
 import type {
   AssistantMessage,

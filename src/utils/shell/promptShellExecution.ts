@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto'
-import type { Tool, ToolUseContext } from '../../Tool.js'
+import type { Tool, ToolUseContext } from '../../tools/Tool.js'
 import { BashTool } from '../../tools/BashTool/BashTool.js'
 import { logForDebugging } from '../telemetry/debug.js'
 import { errorMessage, MalformedCommandError, ShellError } from '../telemetry/errors.js'

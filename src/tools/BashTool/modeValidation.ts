@@ -1,5 +1,5 @@
 import type { z } from 'zod/v4'
-import type { ToolPermissionContext } from '../../Tool.js'
+import type { ToolPermissionContext } from '../Tool.js'
 import { splitCommand_DEPRECATED } from '../../utils/bash/commands.js'
 import type { PermissionResult } from '../../utils/permissions/PermissionResult.js'
 import type { BashTool } from './BashTool.js'

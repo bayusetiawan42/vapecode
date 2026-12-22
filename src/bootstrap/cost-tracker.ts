@@ -26,26 +26,26 @@ import {
   resetStateForTests,
   setCostStateForRestore,
   setHasUnknownModelCost,
-} from './bootstrap/state.js'
-import type { ModelUsage } from './entrypoints/agentSdkTypes.js'
+} from './state.js'
+import type { ModelUsage } from '../entrypoints/agentSdkTypes.js'
 import {
   type AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
   logEvent,
-} from './services/analytics/index.js'
-import { getAdvisorUsage } from './utils/model/advisor.js'
+} from '../services/analytics/index.js'
+import { getAdvisorUsage } from '../utils/model/advisor.js'
 import {
   getCurrentProjectConfig,
   saveCurrentProjectConfig,
-} from './utils/settings/config.js'
+} from '../utils/settings/config.js'
 import {
   getContextWindowForModel,
   getModelMaxOutputTokens,
-} from './utils/model/context.js'
-import { isFastModeEnabled } from './utils/model/fastMode.js'
-import { formatDuration, formatNumber } from './utils/ui/format.js'
-import type { FpsMetrics } from './utils/telemetry/fpsTracker.js'
-import { getCanonicalName } from './utils/model/model.js'
-import { calculateUSDCost } from './utils/model/modelCost.js'
+} from '../utils/model/context.js'
+import { isFastModeEnabled } from '../utils/model/fastMode.js'
+import { formatDuration, formatNumber } from '../utils/ui/format.js'
+import type { FpsMetrics } from '../utils/telemetry/fpsTracker.js'
+import { getCanonicalName } from '../utils/model/model.js'
+import { calculateUSDCost } from '../utils/model/modelCost.js'
 export {
   getTotalCostUSD as getTotalCost,
   getTotalDuration,

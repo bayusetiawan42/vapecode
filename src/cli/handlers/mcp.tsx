@@ -59,7 +59,7 @@ export async function mcpServeHandler({
   try {
     const {
       setup
-    } = await import('../../setup.js');
+    } = await import('../../bootstrap/setup.js');
     await setup(providedCwd, 'default', false, false, undefined, false);
     const {
       startMCPServer

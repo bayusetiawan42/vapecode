@@ -14,8 +14,8 @@ import {
   findToolByName,
   getEmptyToolPermissionContext,
   type ToolUseContext,
-} from '../Tool.js'
-import { getTools } from '../tools.js'
+} from '../tools/Tool.js'
+import { getTools } from '../tools/tools.js'
 import { createAbortController } from '../utils/abortController.js'
 import { createFileStateCacheWithSizeLimit } from '../utils/session/fileStateCache.js'
 import { logError } from '../utils/telemetry/log.js'

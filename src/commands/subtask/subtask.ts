@@ -15,7 +15,7 @@ import { getAgentModel } from '../../utils/model/agent.js'
 import { hasPermissionsToUseTool } from '../../utils/permissions/permissions.js'
 import { buildEffectiveSystemPrompt } from '../../utils/messages/systemPrompt.js'
 import { createAgentId } from '../../utils/uuid.js'
-import type { ToolUseContext } from '../../Tool.js'
+import type { ToolUseContext } from '../../tools/Tool.js'
 
 /**
  * `/subtask <directive>` — start a fork subagent in the background.

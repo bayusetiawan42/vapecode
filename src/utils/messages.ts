@@ -36,7 +36,7 @@ import {
   getPdfTooLargeErrorMessage,
   getRequestTooLargeErrorMessage,
 } from '../services/api/errors.js'
-import type { AnyObject, Progress } from '../Tool.js'
+import type { AnyObject, Progress } from '../tools/Tool.js'
 import { isConnectorTextBlock } from '../types/connectorText.js'
 import type {
   AssistantMessage,
@@ -134,7 +134,7 @@ import {
   type Tool,
   type Tools,
   toolMatchesName,
-} from '../Tool.js'
+} from '../tools/Tool.js'
 import {
   FileReadTool,
   type Output as FileReadToolOutput,

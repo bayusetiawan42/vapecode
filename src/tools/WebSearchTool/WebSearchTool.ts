@@ -4,7 +4,7 @@ import type { PermissionResult } from "../../utils/permissions/PermissionResult.
 import { z } from "zod/v4";
 import { getFeatureValue_CACHED_MAY_BE_STALE } from "../../services/analytics/growthbook.js";
 import { queryModelWithStreaming } from "../../services/api/claude.js";
-import { buildTool, type ToolDef } from "../../Tool.js";
+import { buildTool, type ToolDef } from "../Tool.js";
 import { lazySchema } from "../../utils/lazySchema.js";
 import { logError } from "../../utils/telemetry/log.js";
 import { createUserMessage } from "../../utils/messages.js";

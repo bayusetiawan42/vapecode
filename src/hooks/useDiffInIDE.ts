@@ -10,7 +10,7 @@ import type {
   McpSSEIDEServerConfig,
   McpWebSocketIDEServerConfig,
 } from '../services/mcp/types.js'
-import type { ToolUseContext } from '../Tool.js'
+import type { ToolUseContext } from '../tools/Tool.js'
 import type { FileEdit } from '../tools/FileEditTool/types.js'
 import {
   getEditsForPatch,

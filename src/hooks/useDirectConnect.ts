@@ -13,8 +13,8 @@ import {
   type DirectConnectConfig,
   DirectConnectSessionManager,
 } from '../server/directConnectManager.js'
-import type { Tool } from '../Tool.js'
-import { findToolByName } from '../Tool.js'
+import type { Tool } from '../tools/Tool.js'
+import { findToolByName } from '../tools/Tool.js'
 import type { Message as MessageType } from '../types/message.js'
 import type { PermissionAskDecision } from '../types/permissions.js'
 import { logForDebugging } from '../utils/telemetry/debug.js'

@@ -11,7 +11,7 @@ import {
   type Tool,
   type ToolDef,
   type Tools,
-} from '../../Tool.js'
+} from '../Tool.js'
 import { logForDebugging } from '../../utils/telemetry/debug.js'
 import { lazySchema } from '../../utils/lazySchema.js'
 import { escapeRegExp } from '../../utils/ui/stringUtils.js'

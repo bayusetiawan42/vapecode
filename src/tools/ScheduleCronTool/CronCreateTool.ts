@@ -1,7 +1,7 @@
 import { z } from 'zod/v4'
 import { setScheduledTasksEnabled } from '../../bootstrap/state.js'
-import type { ValidationResult } from '../../Tool.js'
-import { buildTool, type ToolDef } from '../../Tool.js'
+import type { ValidationResult } from '../Tool.js'
+import { buildTool, type ToolDef } from '../Tool.js'
 import { cronToHuman, parseCronExpression } from '../../utils/task/cron.js'
 import {
   addCronTask,

@@ -1,4 +1,4 @@
-import type { Tools } from '../../Tool.js'
+import type { Tools } from '../../tools/Tool.js'
 import { resolveAgentTools } from '../../tools/AgentTool/agentToolUtils.js'
 import type {
   AgentDefinition,

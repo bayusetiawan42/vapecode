@@ -25,8 +25,8 @@ import {
   addSkillDirectories,
   discoverSkillDirsForPaths,
 } from '../../skills/loadSkillsDir.js'
-import type { ToolUseContext } from '../../Tool.js'
-import { buildTool, type ToolDef } from '../../Tool.js'
+import type { ToolUseContext } from '../Tool.js'
+import { buildTool, type ToolDef } from '../Tool.js'
 import { getCwd } from '../../utils/cwd.js'
 import { isVodkaModeEnabled } from '../../commands/vodka-mode/fewshot.js'
 import { getClaudeConfigHomeDir, isEnvTruthy } from '../../utils/settings/envUtils.js'

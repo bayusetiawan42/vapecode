@@ -1,6 +1,6 @@
 import { randomUUID } from 'crypto'
 import type { SDKControlPermissionRequest } from '../entrypoints/sdk/controlTypes.js'
-import type { Tool } from '../Tool.js'
+import type { Tool } from '../tools/Tool.js'
 import type { AssistantMessage } from '../types/message.js'
 import { jsonStringify } from '../utils/telemetry/slowOperations.js'
 

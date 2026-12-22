@@ -41,9 +41,9 @@ import { prefetchOfficialMcpUrls } from './services/mcp/officialRegistry.js';
 import type { McpSdkServerConfig, McpServerConfig, ScopedMcpServerConfig } from './services/mcp/types.js';
 import { isPolicyAllowed, loadPolicyLimits, waitForPolicyLimitsToLoad } from './services/policyLimits/index.js';
 import { loadRemoteManagedSettings } from './services/remoteManagedSettings/index.js';
-import type { ToolInputJSONSchema } from './Tool.js';
+import type { ToolInputJSONSchema } from './tools/Tool.js';
 import { createSyntheticOutputTool, isSyntheticOutputToolEnabled } from './tools/SyntheticOutputTool/SyntheticOutputTool.js';
-import { getTools } from './tools.js';
+import { getTools } from './tools/tools.js';
 import { canUserConfigureAdvisor, getInitialAdvisorSetting, isAdvisorEnabled, isValidAdvisorModel, modelSupportsAdvisor } from './utils/model/advisor.js';
 import { isAgentSwarmsEnabled } from './utils/swarm/agentSwarmsEnabled.js';
 import { count, uniq } from './utils/array.js';
@@ -1944,7 +1944,7 @@ async function run(): Promise<CommanderCommand> {
     const setupStart = Date.now();
     const {
       setup
-    } = await import('./setup.js');
+    } = await import('./bootstrap/setup.js');
     const messagingSocketPath = feature('UDS_INBOX') ? (options as {
       messagingSocketPath?: string;
     }).messagingSocketPath : undefined;

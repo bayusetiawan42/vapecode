@@ -18,41 +18,41 @@ import {
   setOriginalCwd,
   setProjectRoot,
   switchSession,
-} from './bootstrap/state.js'
-import { getCommands } from './commands.js'
-import { initSessionMemory } from './services/SessionMemory/sessionMemory.js'
-import { asSessionId } from './types/ids.js'
-import { isAgentSwarmsEnabled } from './utils/swarm/agentSwarmsEnabled.js'
-import { checkAndRestoreTerminalBackup } from './utils/editor/appleTerminalBackup.js'
-import { prefetchApiKeyFromApiKeyHelperIfSafe } from './utils/settings/auth.js'
-import { clearMemoryFileCaches } from './utils/memory/claudemd.js'
-import { getCurrentProjectConfig, getGlobalConfig } from './utils/settings/config.js'
-import { logForDiagnosticsNoPII } from './utils/telemetry/diagLogs.js'
-import { env } from './utils/settings/env.js'
-import { envDynamic } from './utils/settings/envDynamic.js'
-import { isBareMode, isEnvTruthy } from './utils/settings/envUtils.js'
-import { errorMessage } from './utils/telemetry/errors.js'
-import { findCanonicalGitRoot, findGitRoot, getIsGit } from './utils/git/git.js'
-import { initializeFileChangedWatcher } from './utils/hooks/fileChangedWatcher.js'
+} from './state.js'
+import { getCommands } from '../commands.js'
+import { initSessionMemory } from '../services/SessionMemory/sessionMemory.js'
+import { asSessionId } from '../types/ids.js'
+import { isAgentSwarmsEnabled } from '../utils/swarm/agentSwarmsEnabled.js'
+import { checkAndRestoreTerminalBackup } from '../utils/editor/appleTerminalBackup.js'
+import { prefetchApiKeyFromApiKeyHelperIfSafe } from '../utils/settings/auth.js'
+import { clearMemoryFileCaches } from '../utils/memory/claudemd.js'
+import { getCurrentProjectConfig, getGlobalConfig } from '../utils/settings/config.js'
+import { logForDiagnosticsNoPII } from '../utils/telemetry/diagLogs.js'
+import { env } from '../utils/settings/env.js'
+import { envDynamic } from '../utils/settings/envDynamic.js'
+import { isBareMode, isEnvTruthy } from '../utils/settings/envUtils.js'
+import { errorMessage } from '../utils/telemetry/errors.js'
+import { findCanonicalGitRoot, findGitRoot, getIsGit } from '../utils/git/git.js'
+import { initializeFileChangedWatcher } from '../utils/hooks/fileChangedWatcher.js'
 import {
   captureHooksConfigSnapshot,
   updateHooksConfigSnapshot,
-} from './utils/hooks/hooksConfigSnapshot.js'
-import { hasWorktreeCreateHook } from './utils/hooks.js'
-import { checkAndRestoreITerm2Backup } from './utils/editor/iTermBackup.js'
-import { logError } from './utils/telemetry/log.js'
-import { getRecentActivity } from './utils/ui/logoV2Utils.js'
-import { lockCurrentVersion } from './utils/nativeInstaller/index.js'
-import type { PermissionMode } from './utils/permissions/PermissionMode.js'
-import { getPlanSlug } from './utils/plans.js'
-import { saveWorktreeState } from './utils/session/sessionStorage.js'
-import { profileCheckpoint } from './utils/telemetry/startupProfiler.js'
+} from '../utils/hooks/hooksConfigSnapshot.js'
+import { hasWorktreeCreateHook } from '../utils/hooks.js'
+import { checkAndRestoreITerm2Backup } from '../utils/editor/iTermBackup.js'
+import { logError } from '../utils/telemetry/log.js'
+import { getRecentActivity } from '../utils/ui/logoV2Utils.js'
+import { lockCurrentVersion } from '../utils/nativeInstaller/index.js'
+import type { PermissionMode } from '../utils/permissions/PermissionMode.js'
+import { getPlanSlug } from '../utils/plans.js'
+import { saveWorktreeState } from '../utils/session/sessionStorage.js'
+import { profileCheckpoint } from '../utils/telemetry/startupProfiler.js'
 import {
   createTmuxSessionForWorktree,
   createWorktreeForSession,
   generateTmuxSessionName,
   worktreeBranchName,
-} from './utils/git/worktree.js'
+} from '../utils/git/worktree.js'
 
 export async function setup(
   cwd: string,
@@ -96,7 +96,7 @@ export async function setup(
     // and $CLAUDE_CODE_MESSAGING_SOCKET is exported before any hook
     // (SessionStart in particular) can spawn and snapshot process.env.
     if (feature('UDS_INBOX')) {
-      const m = await import('./utils/udsMessaging.js')
+      const m = await import('../utils/udsMessaging.js')
       await m.startUdsMessaging(
         messagingSocketPath ?? m.getDefaultUdsSocketPath(),
         { isExplicit: messagingSocketPath !== undefined },
@@ -107,7 +107,7 @@ export async function setup(
   // Teammate snapshot — SIMPLE-only gate (no escape hatch, swarm not used in bare)
   if (!isBareMode() && isAgentSwarmsEnabled()) {
     const { captureTeammateModeSnapshot } = await import(
-      './utils/swarm/backends/teammateModeSnapshot.js'
+      '../utils/swarm/backends/teammateModeSnapshot.js'
     )
     captureTeammateModeSnapshot()
   }
@@ -298,7 +298,7 @@ export async function setup(
     if (feature('CONTEXT_COLLAPSE')) {
       /* eslint-disable @typescript-eslint/no-require-imports */
       ;(
-        require('./services/contextCollapse/index.js') as typeof import('./services/contextCollapse/index.js')
+        require('../services/contextCollapse/index.js') as typeof import('../services/contextCollapse/index.js')
       ).initContextCollapse()
       /* eslint-enable @typescript-eslint/no-require-imports */
     }
@@ -324,7 +324,7 @@ export async function setup(
   if (!skipPluginPrefetch) {
     void getCommands(getProjectRoot())
   }
-  void import('./utils/plugins/loadPluginHooks.js').then(m => {
+  void import('../utils/plugins/loadPluginHooks.js').then(m => {
     if (!skipPluginPrefetch) {
       void m.loadPluginHooks() // Pre-load plugin hooks (consumed by processSessionStartHooks before render)
       m.setupPluginHookHotReload() // Set up hot reload for plugin hooks when settings change
@@ -341,10 +341,10 @@ export async function setup(
       // Prime repo classification cache for auto-undercover mode. Default is
       // undercover ON until proven internal; if this resolves to internal, clear
       // the prompt cache so the next turn picks up the OFF state.
-      void import('./utils/telemetry/commitAttribution.js').then(async m => {
+      void import('../utils/telemetry/commitAttribution.js').then(async m => {
         if (await m.isInternalModelRepo()) {
           const { clearSystemPromptSections } = await import(
-            './constants/systemPromptSections.js'
+            '../constants/systemPromptSections.js'
           )
           clearSystemPromptSections()
         }
@@ -355,18 +355,18 @@ export async function setup(
       // Defer to next tick so the git subprocess spawn runs after first render
       // rather than during the setup() microtask window.
       setImmediate(() => {
-        void import('./utils/telemetry/attributionHooks.js').then(
+        void import('../utils/telemetry/attributionHooks.js').then(
           ({ registerAttributionHooks }) => {
             registerAttributionHooks() // Register attribution tracking hooks (ant-only feature)
           },
         )
       })
     }
-    void import('./utils/session/sessionFileAccessHooks.js').then(m =>
+    void import('../utils/session/sessionFileAccessHooks.js').then(m =>
       m.registerSessionFileAccessHooks(),
     ) // Register session file access analytics hooks
     if (feature('TEAMMEM')) {
-      void import('./services/teamMemorySync/watcher.js').then(m =>
+      void import('../services/teamMemorySync/watcher.js').then(m =>
         m.startTeamMemoryWatcher(),
       ) // Start team memory sync watcher
     }

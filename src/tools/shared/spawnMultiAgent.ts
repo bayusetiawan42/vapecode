@@ -13,8 +13,8 @@ import {
   getSessionId,
 } from '../../bootstrap/state.js'
 import type { AppState } from '../../state/AppState.js'
-import { createTaskStateBase, generateTaskId } from '../../Task.js'
-import type { ToolUseContext } from '../../Tool.js'
+import { createTaskStateBase, generateTaskId } from '../../tasks/Task.js'
+import type { ToolUseContext } from '../Tool.js'
 import type { InProcessTeammateTaskState } from '../../tasks/InProcessTeammateTask/types.js'
 import { formatAgentId } from '../../utils/task/agentId.js'
 import { quote } from '../../utils/bash/shellQuote.js'

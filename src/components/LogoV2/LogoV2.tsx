@@ -15,7 +15,7 @@ import { resolveThemeSetting } from 'src/utils/ui/systemTheme.js';
 import { getInitialSettings } from 'src/utils/settings/settings.js';
 import { isDebugMode, isDebugToStdErr, getDebugLogPath } from 'src/utils/telemetry/debug.js';
 import { useEffect, useState } from 'react';
-import { getSteps, shouldShowProjectOnboarding, incrementProjectOnboardingSeenCount } from '../../projectOnboardingState.js';
+import { getSteps, shouldShowProjectOnboarding, incrementProjectOnboardingSeenCount } from '../../state/projectOnboardingState.js';
 import { CondensedLogo } from './CondensedLogo.js';
 import { OffscreenFreeze } from '../OffscreenFreeze.js';
 import { checkForReleaseNotesSync } from '../../services/release/releaseNotes.js';

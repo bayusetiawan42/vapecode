@@ -11,7 +11,7 @@ import {
 import type {
   ToolPermissionContext,
   ToolPermissionRulesBySource,
-} from '../../Tool.js'
+} from '../../tools/Tool.js'
 import { getCwd } from '../cwd.js'
 import { isEnvTruthy } from '../settings/envUtils.js'
 import type { SettingSource } from '../settings/constants.js'
@@ -57,7 +57,7 @@ import { AGENT_TOOL_NAME } from '../../tools/AgentTool/constants.js'
 import { BASH_TOOL_NAME } from '../../tools/BashTool/toolName.js'
 /* eslint-enable @typescript-eslint/no-require-imports */
 import { POWERSHELL_TOOL_NAME } from '../../tools/PowerShellTool/toolName.js'
-import { getToolsForDefaultPreset, parseToolPreset } from '../../tools.js'
+import { getToolsForDefaultPreset, parseToolPreset } from '../../tools/tools.js'
 import {
   getFsImplementation,
   safeResolvePath,

@@ -23,7 +23,7 @@ import type { MCPServerConnection, McpClaudeAIProxyServerConfig, McpHTTPServerCo
 import { filterToolsByServer } from '../../services/mcp/utils.js';
 import { disablePluginOp, enablePluginOp, getPluginInstallationFromV2, isInstallableScope, isPluginEnabledAtProjectScope, uninstallPluginOp, updatePluginOp } from '../../services/plugins/pluginOperations.js';
 import { useAppState } from '../../state/AppState.js';
-import type { Tool } from '../../Tool.js';
+import type { Tool } from '../../tools/Tool.js';
 import type { LoadedPlugin, PluginError } from '../../types/plugin.js';
 import { count } from '../../utils/array.js';
 import { openBrowser } from '../../utils/editor/browser.js';

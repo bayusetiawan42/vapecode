@@ -10,7 +10,7 @@ import {
   getSessionId,
   setCwdState,
 } from '../../bootstrap/state.js'
-import { generateTaskId } from '../../Task.js'
+import { generateTaskId } from '../../tasks/Task.js'
 import { pwd } from '../cwd.js'
 import { logForDebugging } from '../telemetry/debug.js'
 import { errorMessage, isENOENT } from '../telemetry/errors.js'

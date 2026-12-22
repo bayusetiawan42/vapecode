@@ -1,5 +1,5 @@
 import { roughTokenCountEstimation } from '../../services/tokenEstimation.js'
-import type { Tool, ToolPermissionContext } from '../../Tool.js'
+import type { Tool, ToolPermissionContext } from '../../tools/Tool.js'
 import type { AgentDefinitionsResult } from '../../tools/AgentTool/loadAgentsDir.js'
 import { countMcpToolTokens } from '../model/analyzeContext.js'
 import {

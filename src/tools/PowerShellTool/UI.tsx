@@ -7,7 +7,7 @@ import { OutputLine } from '../../components/shell/OutputLine.js';
 import { ShellProgressMessage } from '../../components/shell/ShellProgressMessage.js';
 import { ShellTimeDisplay } from '../../components/shell/ShellTimeDisplay.js';
 import { Box, Text } from '../../ink.js';
-import type { Tool } from '../../Tool.js';
+import type { Tool } from '../Tool.js';
 import type { ProgressMessage } from '../../types/message.js';
 import type { PowerShellProgress } from '../../types/tools.js';
 import type { ThemeName } from '../../utils/ui/theme.js';

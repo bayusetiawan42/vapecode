@@ -2,7 +2,7 @@ import { relative } from 'path';
 import React, { useMemo } from 'react';
 import { useDiffInIDE } from '../../../hooks/useDiffInIDE.js';
 import { Box, Text } from '../../../ink.js';
-import type { ToolUseContext } from '../../../Tool.js';
+import type { ToolUseContext } from '../../../tools/Tool.js';
 import { getLanguageName } from '../../../utils/ui/cliHighlight.js';
 import { getCwd } from '../../../utils/cwd.js';
 import { getFsImplementation, safeResolvePath } from '../../../utils/filePersistence/fsOperations.js';

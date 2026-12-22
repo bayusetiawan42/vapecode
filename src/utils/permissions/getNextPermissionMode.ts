@@ -1,5 +1,5 @@
 import { feature } from 'bun:bundle'
-import type { ToolPermissionContext } from '../../Tool.js'
+import type { ToolPermissionContext } from '../../tools/Tool.js'
 import { logForDebugging } from '../telemetry/debug.js'
 import type { PermissionMode } from './PermissionMode.js'
 import {

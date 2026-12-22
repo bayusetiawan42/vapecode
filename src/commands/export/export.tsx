@@ -1,7 +1,7 @@
 import { join } from 'path';
 import React from 'react';
 import { ExportDialog } from '../../components/ExportDialog.js';
-import type { ToolUseContext } from '../../Tool.js';
+import type { ToolUseContext } from '../../tools/Tool.js';
 import type { LocalJSXCommandOnDone } from '../../types/command.js';
 import type { Message } from '../../types/message.js';
 import { getCwd } from '../../utils/cwd.js';

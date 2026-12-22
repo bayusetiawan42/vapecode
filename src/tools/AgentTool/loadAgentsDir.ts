@@ -12,7 +12,7 @@ import {
   type McpServerConfig,
   McpServerConfigSchema,
 } from '../../services/mcp/types.js'
-import type { ToolUseContext } from '../../Tool.js'
+import type { ToolUseContext } from '../Tool.js'
 import { logForDebugging } from '../../utils/telemetry/debug.js'
 import {
   EFFORT_LEVELS,

@@ -1,6 +1,6 @@
 import { feature } from 'bun:bundle'
 import type { Command } from '../commands.js'
-import { maybeMarkProjectOnboardingComplete } from '../projectOnboardingState.js'
+import { maybeMarkProjectOnboardingComplete } from '../state/projectOnboardingState.js'
 import { isEnvTruthy } from '../utils/settings/envUtils.js'
 
 const OLD_INIT_PROMPT = `Please analyze this codebase and create a CLAUDE.md file, which will be given to future instances of Claude Code to operate in this repository.

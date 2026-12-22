@@ -8,7 +8,7 @@ import { MessageResponse } from '../../components/MessageResponse.js';
 import { linkifyUrlsInText, OutputLine } from '../../components/shell/OutputLine.js';
 import { stringWidth } from '../../ink/stringWidth.js';
 import { Ansi, Box, Text } from '../../ink.js';
-import type { ToolProgressData } from '../../Tool.js';
+import type { ToolProgressData } from '../Tool.js';
 import type { ProgressMessage } from '../../types/message.js';
 import type { MCPProgress } from '../../types/tools.js';
 import { formatNumber } from '../../utils/ui/format.js';

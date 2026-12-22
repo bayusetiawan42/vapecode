@@ -1,5 +1,5 @@
 import { useEffect } from 'react'
-import { formatTotalCost, saveCurrentSessionCosts } from './cost-tracker.js'
+import { formatTotalCost, saveCurrentSessionCosts } from './bootstrap/cost-tracker.js'
 import { hasConsoleBillingAccess } from './utils/telemetry/billing.js'
 import type { FpsMetrics } from './utils/telemetry/fpsTracker.js'
 

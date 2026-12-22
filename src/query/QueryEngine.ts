@@ -18,69 +18,69 @@ import { accumulateUsage, updateUsage } from 'src/services/api/claude.js'
 import type { NonNullableUsage } from 'src/services/api/logging.js'
 import { EMPTY_USAGE } from 'src/services/api/logging.js'
 import stripAnsi from 'strip-ansi'
-import type { Command } from './commands.js'
-import { getSlashCommandToolSkills } from './commands.js'
+import type { Command } from '../commands.js'
+import { getSlashCommandToolSkills } from '../commands.js'
 import {
   LOCAL_COMMAND_STDERR_TAG,
   LOCAL_COMMAND_STDOUT_TAG,
-} from './constants/xml.js'
+} from '../constants/xml.js'
 import {
   getModelUsage,
   getTotalAPIDuration,
   getTotalCost,
-} from './cost-tracker.js'
-import type { CanUseToolFn } from './hooks/useCanUseTool.js'
-import { loadMemoryPrompt } from './memdir/memdir.js'
-import { hasAutoMemPathOverride } from './memdir/paths.js'
+} from '../bootstrap/cost-tracker.js'
+import type { CanUseToolFn } from '../hooks/useCanUseTool.js'
+import { loadMemoryPrompt } from '../memdir/memdir.js'
+import { hasAutoMemPathOverride } from '../memdir/paths.js'
 import { query } from './query.js'
-import { categorizeRetryableAPIError } from './services/api/errors.js'
-import type { MCPServerConnection } from './services/mcp/types.js'
-import type { AppState } from './state/AppState.js'
-import { type Tools, type ToolUseContext, toolMatchesName } from './Tool.js'
-import type { AgentDefinition } from './tools/AgentTool/loadAgentsDir.js'
-import { SYNTHETIC_OUTPUT_TOOL_NAME } from './tools/SyntheticOutputTool/SyntheticOutputTool.js'
+import { categorizeRetryableAPIError } from '../services/api/errors.js'
+import type { MCPServerConnection } from '../services/mcp/types.js'
+import type { AppState } from '../state/AppState.js'
+import { type Tools, type ToolUseContext, toolMatchesName } from '../tools/Tool.js'
+import type { AgentDefinition } from '../tools/AgentTool/loadAgentsDir.js'
+import { SYNTHETIC_OUTPUT_TOOL_NAME } from '../tools/SyntheticOutputTool/SyntheticOutputTool.js'
 import type { Message } from './types/message.js'
-import type { OrphanedPermission } from './types/textInputTypes.js'
-import { createAbortController } from './utils/abortController.js'
-import type { AttributionState } from './utils/telemetry/commitAttribution.js'
-import { getGlobalConfig } from './utils/settings/config.js'
-import { getCwd } from './utils/cwd.js'
-import { isBareMode, isEnvTruthy } from './utils/settings/envUtils.js'
-import { getFastModeState } from './utils/model/fastMode.js'
+import type { OrphanedPermission } from '../types/textInputTypes.js'
+import { createAbortController } from '../utils/abortController.js'
+import type { AttributionState } from '../utils/telemetry/commitAttribution.js'
+import { getGlobalConfig } from '../utils/settings/config.js'
+import { getCwd } from '../utils/cwd.js'
+import { isBareMode, isEnvTruthy } from '../utils/settings/envUtils.js'
+import { getFastModeState } from '../utils/model/fastMode.js'
 import {
   type FileHistoryState,
   fileHistoryEnabled,
   fileHistoryMakeSnapshot,
-} from './utils/session/fileHistory.js'
+} from '../utils/session/fileHistory.js'
 import {
   cloneFileStateCache,
   type FileStateCache,
-} from './utils/session/fileStateCache.js'
-import { headlessProfilerCheckpoint } from './utils/telemetry/headlessProfiler.js'
-import { registerStructuredOutputEnforcement } from './utils/hooks/hookHelpers.js'
-import { getInMemoryErrors } from './utils/telemetry/log.js'
-import { countToolCalls, SYNTHETIC_MESSAGES } from './utils/messages.js'
+} from '../utils/session/fileStateCache.js'
+import { headlessProfilerCheckpoint } from '../utils/telemetry/headlessProfiler.js'
+import { registerStructuredOutputEnforcement } from '../utils/hooks/hookHelpers.js'
+import { getInMemoryErrors } from '../utils/telemetry/log.js'
+import { countToolCalls, SYNTHETIC_MESSAGES } from '../utils/messages.js'
 import {
   getMainLoopModel,
   parseUserSpecifiedModel,
-} from './utils/model/model.js'
-import { loadAllPluginsCacheOnly } from './utils/plugins/pluginLoader.js'
+} from '../utils/model/model.js'
+import { loadAllPluginsCacheOnly } from '../utils/plugins/pluginLoader.js'
 import {
   type ProcessUserInputContext,
   processUserInput,
-} from './utils/processUserInput/processUserInput.js'
-import { fetchSystemPromptParts } from './utils/queryContext.js'
-import { setCwd } from './utils/shell/Shell.js'
+} from '../utils/processUserInput/processUserInput.js'
+import { fetchSystemPromptParts } from '../utils/queryContext.js'
+import { setCwd } from '../utils/shell/Shell.js'
 import {
   flushSessionStorage,
   recordTranscript,
-} from './utils/session/sessionStorage.js'
-import { asSystemPrompt } from './utils/messages/systemPromptType.js'
-import { resolveThemeSetting } from './utils/ui/systemTheme.js'
+} from '../utils/session/sessionStorage.js'
+import { asSystemPrompt } from '../utils/messages/systemPromptType.js'
+import { resolveThemeSetting } from '../utils/ui/systemTheme.js'
 import {
   shouldEnableThinkingByDefault,
   type ThinkingConfig,
-} from './utils/model/thinking.js'
+} from '../utils/model/thinking.js'
 
 // Lazy: MessageSelector.tsx pulls React/ink; only needed for message filtering at query time
 /* eslint-disable @typescript-eslint/no-require-imports */
@@ -91,21 +91,21 @@ const messageSelector =
 import {
   localCommandOutputToSDKAssistantMessage,
   toSDKCompactMetadata,
-} from './utils/messages/mappers.js'
+} from '../utils/messages/mappers.js'
 import {
   buildSystemInitMessage,
   sdkCompatToolName,
-} from './utils/messages/systemInit.js'
+} from '../utils/messages/systemInit.js'
 import {
   getScratchpadDir,
   isScratchpadEnabled,
-} from './utils/permissions/filesystem.js'
+} from '../utils/permissions/filesystem.js'
 /* eslint-enable @typescript-eslint/no-require-imports */
 import {
   handleOrphanedPermission,
   isResultSuccessful,
   normalizeMessage,
-} from './utils/queryHelpers.js'
+} from '../utils/queryHelpers.js'
 
 // Dead code elimination: conditional import for coordinator mode
 /* eslint-disable @typescript-eslint/no-require-imports */
@@ -113,17 +113,17 @@ const getCoordinatorUserContext: (
   mcpClients: ReadonlyArray<{ name: string }>,
   scratchpadDir?: string,
 ) => { [k: string]: string } = feature('COORDINATOR_MODE')
-  ? require('./coordinator/coordinatorMode.js').getCoordinatorUserContext
+  ? require('../coordinator/coordinatorMode.js').getCoordinatorUserContext
   : () => ({})
 /* eslint-enable @typescript-eslint/no-require-imports */
 
 // Dead code elimination: conditional import for snip compaction
 /* eslint-disable @typescript-eslint/no-require-imports */
 const snipModule = feature('HISTORY_SNIP')
-  ? (require('./services/compact/snipCompact.js') as typeof import('./services/compact/snipCompact.js'))
+  ? (require('../services/compact/snipCompact.js') as typeof import('../services/compact/snipCompact.js'))
   : null
 const snipProjection = feature('HISTORY_SNIP')
-  ? (require('./services/compact/snipProjection.js') as typeof import('./services/compact/snipProjection.js'))
+  ? (require('../services/compact/snipProjection.js') as typeof import('../services/compact/snipProjection.js'))
   : null
 /* eslint-enable @typescript-eslint/no-require-imports */
 

@@ -10,7 +10,7 @@ import { HighlightedCode } from '../../components/HighlightedCode.js';
 import { MessageResponse } from '../../components/MessageResponse.js';
 import { NotebookEditToolUseRejectedMessage } from '../../components/NotebookEditToolUseRejectedMessage.js';
 import { Box, Text } from '../../ink.js';
-import type { Tools } from '../../Tool.js';
+import type { Tools } from '../Tool.js';
 import { getDisplayPath } from '../../utils/filePersistence/file.js';
 import type { inputSchema, Output } from './NotebookEditTool.js';
 export function getToolUseSummary(input: Partial<z.infer<ReturnType<typeof inputSchema>>> | undefined): string | null {
