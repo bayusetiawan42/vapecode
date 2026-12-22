@@ -857,6 +857,36 @@ try {
   resetAll()
   {
     respondWith = (_req, res) => {
+      res.writeHead(429, {
+        'content-type': 'application/json',
+        'retry-after': '1',
+      })
+      res.end(
+        JSON.stringify({
+          error: { type: 'api_error', message: 'Request throttled by upstream gateway' },
+        }),
+      )
+    }
+    const result = await yolo.classifyYoloAction(
+      oneUserMessage,
+      yolo.formatActionForClassifier('Bash', { command: 'ls' }),
+      [bashTool],
+      autoCtx(),
+      signal,
+    )
+    assert.equal(result.unavailable, true)
+    assert.equal(result.rateLimited, undefined, 'transient 429 without quota language is not flagged rate limited')
+    const genericMessage = messagesUtil.buildClassifierUnavailableMessage('Bash', result.model, {
+      rateLimited: result.rateLimited,
+    })
+    assert.match(genericMessage, /temporarily unavailable/)
+    assert.doesNotMatch(genericMessage, /01:05 UTC/)
+  }
+  pass('classifier transient 429 without quota language stays generic unavailable')
+
+  resetAll()
+  {
+    respondWith = (_req, res) => {
       res.writeHead(400, { 'content-type': 'application/json' })
       res.end(JSON.stringify({ error: { message: 'prompt is too long: 250000 tokens > 200000 maximum' } }))
     }

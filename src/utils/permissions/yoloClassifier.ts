@@ -15,7 +15,6 @@ import { logEvent } from '../../services/analytics/index.js'
 import type { AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS } from '../../services/analytics/metadata.js'
 import { getCacheControl } from '../../services/api/claude.js'
 import { parsePromptTooLongTokenCounts } from '../../services/api/errors.js'
-import { APIError } from '@anthropic-ai/sdk'
 import { getDefaultMaxRetries } from '../../services/api/withRetry.js'
 import type { Tool, ToolPermissionContext, Tools } from '../../Tool.js'
 import type { Message } from '../../types/message.js'
@@ -254,10 +253,11 @@ async function dumpErrorPrompts(
 
 function isClassifierRateLimitError(error: unknown): boolean {
   const message = errorMessage(error)
-  if (/free[\s_-]*(usage[\s_-]*)?limit|rate[\s_-]*limit|usage limit|quota/i.test(message)) return true
-  if (error instanceof APIError && error.status === 429) return true
-  const status = (error as { status?: unknown } | null)?.status
-  return status === 429 || status === 402
+  // Only quota-shaped messages count as free-tier exhaustion (the bridge
+  // appends "free-model quota … 01:05 UTC" guidance to such errors). A bare
+  // 429 / transient throttle — including the SDK's synthesized
+  // `type: rate_limit_error` suffix — must NOT be labeled quota exhaustion.
+  return /free[\s_-]*(usage[\s_-]*)?limit|usage limit|quota/i.test(message)
 }
 
 const yoloClassifierResponseSchema = lazySchema(() =>
