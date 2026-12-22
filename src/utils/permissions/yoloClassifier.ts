@@ -15,6 +15,7 @@ import { logEvent } from '../../services/analytics/index.js'
 import type { AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS } from '../../services/analytics/metadata.js'
 import { getCacheControl } from '../../services/api/claude.js'
 import { parsePromptTooLongTokenCounts } from '../../services/api/errors.js'
+import { APIError } from '@anthropic-ai/sdk'
 import { getDefaultMaxRetries } from '../../services/api/withRetry.js'
 import type { Tool, ToolPermissionContext, Tools } from '../../Tool.js'
 import type { Message } from '../../types/message.js'
@@ -249,6 +250,14 @@ async function dumpErrorPrompts(
   } catch {
     return null
   }
+}
+
+function isClassifierRateLimitError(error: unknown): boolean {
+  const message = errorMessage(error)
+  if (/free[\s_-]*(usage[\s_-]*)?limit|rate[\s_-]*limit|usage limit|quota/i.test(message)) return true
+  if (error instanceof APIError && error.status === 429) return true
+  const status = (error as { status?: unknown } | null)?.status
+  return status === 429 || status === 402
 }
 
 const yoloClassifierResponseSchema = lazySchema(() =>
@@ -994,6 +1003,7 @@ async function classifyYoloActionXml(
           : 'Classifier unavailable - blocking for safety',
       model,
       unavailable: stage1Usage === undefined,
+      ...(stage1Usage === undefined && isClassifierRateLimitError(error) && { rateLimited: true }),
       transcriptTooLong: Boolean(tooLong),
       stage: stage1Usage ? 'thinking' : undefined,
       durationMs: Date.now() - overallStart,
@@ -1316,6 +1326,7 @@ export async function classifyYoloAction(
         : 'Classifier unavailable - blocking for safety',
       model,
       unavailable: true,
+      ...(isClassifierRateLimitError(error) && { rateLimited: true }),
       transcriptTooLong: Boolean(tooLong),
       errorDumpPath,
     }

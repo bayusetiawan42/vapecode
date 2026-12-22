@@ -497,6 +497,8 @@ try {
   assert.equal(error.type, 'error')
   assert.equal(error.error.type, 'rate_limit_error')
   assert.match(error.error.message, /Free usage limit reached/)
+  assert.doesNotMatch(error.error.message, /Run \/connect to sign in/)
+  assert.match(error.error.message, /01:05 UTC/)
   console.log('PASS upstream error translation')
 
   // 5b. Upstream x-should-retry and retry-after headers survive translation.

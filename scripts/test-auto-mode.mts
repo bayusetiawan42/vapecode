@@ -108,6 +108,7 @@ const settingsCache = await import('../src/utils/settings/settingsCache.ts')
 const growthbook = await import('../src/services/analytics/growthbook.ts')
 const Tool = await import('../src/Tool.ts')
 const betas = await import('../src/utils/betas.ts')
+const messagesUtil = await import('../src/utils/messages.ts')
 
 function resetAll() {
   state.resetStateForTests()
@@ -792,6 +793,66 @@ try {
     assert.ok(dump.includes('=== ACTION BEING CLASSIFIED ==='))
   }
   pass('classifier HTTP failure -> unavailable + error dump')
+
+  resetAll()
+  {
+    respondWith = (_req, res) => {
+      res.writeHead(429, {
+        'content-type': 'application/json',
+        'x-should-retry': 'false',
+      })
+      res.end(
+        JSON.stringify({
+          type: 'error',
+          error: {
+            type: 'FreeUsageLimitError',
+            message: 'Free usage limit reached. https://opencode.ai/go?utm_campaign=free-limit',
+          },
+        }),
+      )
+    }
+    const result = await yolo.classifyYoloAction(
+      oneUserMessage,
+      yolo.formatActionForClassifier('Bash', { command: 'ls' }),
+      [bashTool],
+      autoCtx(),
+      signal,
+    )
+    assert.equal(result.shouldBlock, true)
+    assert.equal(result.unavailable, true)
+    assert.equal(result.rateLimited, true, '429 free-limit failure is flagged as rate limited')
+    assert.ok(result.errorDumpPath)
+    const dump = readFileSync(result.errorDumpPath, 'utf8')
+    assert.ok(dump.includes('=== ERROR ==='))
+    assert.match(dump, /Free usage limit|rate_limit|429/i)
+    const limitedMessage = messagesUtil.buildClassifierUnavailableMessage('Bash', result.model, {
+      rateLimited: result.rateLimited,
+    })
+    assert.match(limitedMessage, /rate limited|free-tier quota/)
+    assert.match(limitedMessage, /01:05 UTC/)
+    assert.doesNotMatch(limitedMessage, /temporarily unavailable/)
+    const genericMessage = messagesUtil.buildClassifierUnavailableMessage('Bash', result.model)
+    assert.match(genericMessage, /temporarily unavailable/)
+  }
+  pass('classifier 429 free usage limit -> rateLimited result + quota guidance')
+
+  resetAll()
+  {
+    respondWith = (_req, res) => {
+      res.writeHead(503, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ error: { message: 'service overloaded' } }))
+    }
+    const result = await yolo.classifyYoloAction(
+      oneUserMessage,
+      yolo.formatActionForClassifier('Bash', { command: 'ls' }),
+      [bashTool],
+      autoCtx(),
+      signal,
+    )
+    assert.equal(result.unavailable, true)
+    assert.equal(result.rateLimited, undefined, 'non-429 failure is not flagged rate limited')
+  }
+  pass('classifier 503 failure stays generic unavailable')
 
   resetAll()
   {

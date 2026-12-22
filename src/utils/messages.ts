@@ -288,7 +288,17 @@ export function buildYoloRejectionMessage(reason: string): string {
 export function buildClassifierUnavailableMessage(
   toolName: string,
   classifierModel: string,
+  options: { rateLimited?: boolean } = {},
 ): string {
+  if (options.rateLimited) {
+    return (
+      `${classifierModel} is rate limited or out of free-tier quota right now, so auto mode cannot determine the safety of ${toolName}. ` +
+      `The free-model quota is per network egress, resets daily around 01:05 UTC, and OpenHop rotates egress automatically when another egress block is available. ` +
+      `Wait briefly and try this action again, switch models with /model, or run /connect with a paid OpenCode plan for higher limits. ` +
+      `If it keeps failing, continue with other tasks that don't require this action and come back to it later. ` +
+      `Note: reading files, searching code, and other read-only operations do not require the classifier and can still be used.`
+    )
+  }
   return (
     `${classifierModel} is temporarily unavailable, so auto mode cannot determine the safety of ${toolName} right now. ` +
     `Wait briefly and then try this action again. ` +

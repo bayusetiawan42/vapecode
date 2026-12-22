@@ -859,11 +859,14 @@ export const hasPermissionsToUseTool: CanUseToolFn = async (
               decisionReason: {
                 type: 'classifier',
                 classifier: 'auto-mode',
-                reason: 'Classifier unavailable',
+                reason: classifierResult.rateLimited
+                  ? 'Classifier rate limited'
+                  : 'Classifier unavailable',
               },
               message: buildClassifierUnavailableMessage(
                 tool.name,
                 classifierResult.model,
+                { rateLimited: classifierResult.rateLimited },
               ),
             }
           }

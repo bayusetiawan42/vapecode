@@ -107,9 +107,10 @@ export async function translateUpstreamError(response: Response): Promise<Respon
     }
   } else if (
     isUpstreamFreeUsageLimit(response.status, text, parsed, error, message) &&
-    !message.includes('/connect')
+    !message.includes('01:05 UTC')
   ) {
-    message += ' Run /connect to sign in to OpenCode (and check your OpenCode plan).'
+    message +=
+      ' The free-model quota is per network egress and resets daily around 01:05 UTC; wait and retry, switch models, or run /connect with a paid OpenCode plan for higher limits.'
   }
   const type = mapErrorType(response.status, error?.type)
   const preserved = new Headers()

@@ -349,6 +349,12 @@ export type YoloClassifierResult = {
   reason: string
   unavailable?: boolean
   /**
+   * API rejected the classifier call with a rate-limit/quota error (e.g.
+   * HTTP 429 / FreeUsageLimitError). Callers use this to show quota-accurate
+   * guidance instead of a generic "temporarily unavailable" message.
+   */
+  rateLimited?: boolean
+  /**
    * API returned "prompt is too long" — the classifier transcript exceeded
    * the context window. Deterministic (same transcript → same error), so
    * callers should fall back to normal prompting rather than retry/fail-closed.
