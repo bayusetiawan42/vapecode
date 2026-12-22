@@ -113,6 +113,35 @@ check('select: priority order and max-shows/once seen gating', () => {
   assert.deepEqual(after.map(a => a.id), ['low'])
 })
 
+check('styled: title tags parse, nesting stacks, unknown tags stay literal', async () => {
+  const { parseStyledLine } = await import(
+    '../../src/components/LogoV2/Announcements.tsx'
+  )
+  assert.deepEqual(parseStyledLine('Vapecode [dim]announcement[/]'), [
+    { text: 'Vapecode ' },
+    { dim: true, text: 'announcement' },
+  ])
+  assert.deepEqual(parseStyledLine('Run [success]vapecode update[/] now'), [
+    { text: 'Run ' },
+    { color: 'success', text: 'vapecode update' },
+    { text: ' now' },
+  ])
+  // Unknown [word] is literal text, and the following [/] must not eat a
+  // segment boundary mid-text.
+  assert.deepEqual(parseStyledLine('keep [unknown]tag[/] literal'), [
+    { text: 'keep [unknown]tag' },
+    { text: ' literal' },
+  ])
+  // Nested: [dim] inside [bold] keeps bold; [/] pops back one level.
+  assert.deepEqual(parseStyledLine('[bold]a [dim]b[/] c[/] d'), [
+    { bold: true, text: 'a ' },
+    { bold: true, dim: true, text: 'b' },
+    { bold: true, text: ' c' },
+    { text: ' d' },
+  ])
+  assert.deepEqual(parseStyledLine('plain text'), [{ text: 'plain text' }])
+})
+
 check('repo file: fetches/announce.fetches parses; example stays future-gated', () => {
   const content = readFileSync(join(import.meta.dir, '../../fetches/announce.fetches'), 'utf8')
   const all = parseAnnouncements(content)

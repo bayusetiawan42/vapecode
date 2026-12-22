@@ -26,11 +26,33 @@ const ANSI_TAG_TO_THEME: Record<string, string> = {
   cyan: 'claude',
 };
 
-function parseStyledLine(line: string): Segment[] {
+/**
+ * Parse [tag]...[/] styling into segments. Tags nest via a stack: opening
+ * a tag pushes its style; [/] pops back to the enclosing style (so
+ * `[dim]` inside a bold title stays dim+bold instead of resetting).
+ * Unknown `[word]` tags are literal text, never swallowed. Exported for tests.
+ */
+export function parseStyledLine(line: string): Segment[] {
+  const known = (tag: string) =>
+    tag === 'dim' || tag === 'bold' || tag in ANSI_TAG_TO_THEME || THEME_TAGS.has(tag);
   const segments: Segment[] = [];
-  let current: Segment = { text: '' };
+  type Style = { color?: string; dim?: boolean; bold?: boolean };
+  const stack: Style[] = [{}];
+  let current: Style & { text: string } = { text: '' };
   const flush = () => {
-    if (current.text) segments.push(current);
+    if (current.text) segments.push({ ...current });
+  };
+  const open = (style: Style) => {
+    flush();
+    const parent = stack[stack.length - 1]!;
+    const next: Style = { ...parent, ...style };
+    stack.push(next);
+    current = { ...next, text: '' };
+  };
+  const close = () => {
+    flush();
+    if (stack.length > 1) stack.pop();
+    current = { ...stack[stack.length - 1]!, text: '' };
   };
   let i = 0;
   const tagRe = /\[([a-z]+)\]|\[\/\]/i;
@@ -46,23 +68,24 @@ function parseStyledLine(line: string): Segment[] {
     const tag = m[1]?.toLowerCase();
     const full = m[0]!;
     if (full === '[/]') {
-      flush();
-      current = { text: '' };
+      close();
     } else if (tag === 'dim') {
-      flush();
-      current = { text: '', dim: true };
+      open({ dim: true });
     } else if (tag === 'bold') {
-      flush();
-      current = { text: '', bold: true };
-    } else if (tag) {
-      flush();
-      current = { text: '', color: ANSI_TAG_TO_THEME[tag] ?? tag };
+      open({ bold: true });
+    } else if (tag && known(tag)) {
+      open({ color: ANSI_TAG_TO_THEME[tag] ?? tag });
+    } else {
+      // Unknown [word] — literal text.
+      current.text += full;
     }
     i += full.length;
   }
   flush();
   return segments.length > 0 ? segments : [{ text: line }];
 }
+
+const THEME_TAGS = new Set(['claude', 'success', 'error', 'warning', 'inactive']);
 
 function StyledLine({ line, theme }: { line: string; theme: string }) {
   const segments = parseStyledLine(line);
@@ -74,6 +97,27 @@ function StyledLine({ line, theme }: { line: string; theme: string }) {
         return (
           <Text key={idx} dimColor={seg.dim} bold={seg.bold}>
             {text}
+          </Text>
+        );
+      })}
+    </Text>
+  );
+}
+
+/**
+ * Title line with the same [tag] parsing as body lines. The title keeps
+ * its bold + theme color as the base style; explicit tags in the title
+ * (e.g. [dim]announcement[/]) override their own aspect only.
+ */
+function StyledTitle({ title, colorName, theme }: { title: string; colorName: string; theme: string }) {
+  const segments = parseStyledLine(title);
+  return (
+    <Text>
+      {segments.map((seg, idx) => {
+        const themed = seg.color ? color(seg.color as never, theme as never) : color(colorName as never, theme as never);
+        return (
+          <Text key={idx} dimColor={seg.dim} bold={seg.bold ?? true}>
+            {themed(seg.text)}
           </Text>
         );
       })}
@@ -128,9 +172,7 @@ export function Announcements() {
           {ann.title ? (
             <Box>
               <Text color={ann.color as never}>{'>'} </Text>
-              <Text bold={true} color={ann.color as never}>
-                {ann.title}
-              </Text>
+              <StyledTitle title={ann.title} colorName={ann.color ?? 'claude'} theme={theme} />
               <Text dimColor={true}> {UP_ARROW}</Text>
             </Box>
           ) : null}
