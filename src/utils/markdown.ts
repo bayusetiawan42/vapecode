@@ -70,18 +70,41 @@ export function formatToken(
         .join(EOL)
     }
     case 'code': {
+      // Language-less blocks (usually commands/shell snippets) are colored
+      // like inline code so they stand out from prose, instead of the plain
+      // plaintext highlight fallback which renders as unstyled text.
+      if (!token.lang) {
+        return (
+          token.text
+            .split(EOL)
+            .map(line => color('permission', theme)(line))
+            .join(EOL) + EOL
+        )
+      }
       if (!highlight) {
         return token.text + EOL
       }
       let language = 'plaintext'
-      if (token.lang) {
-        if (highlight.supportsLanguage(token.lang)) {
-          language = token.lang
-        } else {
-          logForDebugging(
-            `Language not supported while highlighting code, falling back to plaintext: ${token.lang}`,
-          )
-        }
+      if (highlight.supportsLanguage(token.lang)) {
+        language = token.lang
+      } else {
+        logForDebugging(
+          `Language not supported while highlighting code, falling back to plaintext: ${token.lang}`,
+        )
+      }
+      // Highlight cost grows superlinearly with single-line length (a 200KB
+      // line takes ~14s in typescript, ~60s in bash). A block containing
+      // such a line falls back to plaintext instead of freezing the UI;
+      // normal multi-line code is unaffected (cost is linear across lines).
+      const MAX_HIGHLIGHT_LINE_LENGTH = 4000
+      if (
+        language !== 'plaintext' &&
+        token.text.split(EOL).some(line => line.length > MAX_HIGHLIGHT_LINE_LENGTH)
+      ) {
+        logForDebugging(
+          `Skipping syntax highlighting for code block with very long line(s) (language: ${token.lang})`,
+        )
+        language = 'plaintext'
       }
       return highlight.highlight(token.text, { language }) + EOL
     }
@@ -190,20 +213,46 @@ export function formatToken(
       return EOL
     case 'br':
       return EOL
+    case 'checkbox':
+      // Rendered by the following text token (see the list_item branch
+      // below), which keys off the parent item's task/checked state. The
+      // checkbox token itself contributes no output here.
+      return ''
     case 'text':
       if (parent?.type === 'link') {
         // Already inside a markdown link — the link handler will wrap this
         // in an OSC 8 hyperlink. Linkifying here would nest a second OSC 8
         // sequence, and terminals honor the innermost one, overriding the
         // link's actual href.
-        return token.text
+        return decodeNbsp(token.text)
       }
       if (parent?.type === 'list_item') {
-        return `${orderedListNumber === null ? '-' : getListNumber(listDepth, orderedListNumber) + '.'} ${token.tokens ? token.tokens.map(_ => formatToken(_, theme, listDepth, orderedListNumber, token, highlight)).join('') : linkifyIssueReferences(token.text)}${EOL}`
+        const marker = listItemMarker(parent, listDepth, orderedListNumber)
+        const rawBody = token.tokens
+          ? token.tokens
+              .map(_ =>
+                formatToken(_, theme, listDepth, orderedListNumber, token, highlight),
+              )
+              .join('')
+          : linkifyIssueReferences(token.text)
+        // Hanging indent: continuation lines (softbreaks kept inside the
+        // text token) align under the item text, not under the marker.
+        const continuationIndent = listContinuationIndent(listDepth, marker)
+        const body = rawBody
+          .split(EOL)
+          .map((line, i) => (i === 0 || !line.trim() ? line : continuationIndent + line))
+          .join(EOL)
+        return `${marker}${body}${EOL}`
       }
       return linkifyIssueReferences(token.text)
     case 'table': {
       const tableToken = token as Tokens.Table
+      // Same 200-row cap as the grid renderer, so copied/transcribed output
+      // stays bounded too.
+      const MAX_TABLE_ROWS = 200
+      const allRows = tableToken.rows
+      const visibleRows = allRows.slice(0, MAX_TABLE_ROWS)
+      const hiddenRows = Math.max(0, allRows.length - visibleRows.length)
 
       // Helper function to get the text content that will be displayed (after stripAnsi)
       function getDisplayText(tokens: Token[] | undefined): string {
@@ -217,7 +266,7 @@ export function formatToken(
       // Determine column widths based on displayed content (without formatting)
       const columnWidths = tableToken.header.map((header, index) => {
         let maxWidth = stringWidth(getDisplayText(header.tokens))
-        for (const row of tableToken.rows) {
+        for (const row of visibleRows) {
           const cellLength = stringWidth(getDisplayText(row[index]?.tokens))
           maxWidth = Math.max(maxWidth, cellLength)
         }
@@ -249,7 +298,7 @@ export function formatToken(
       tableOutput += EOL
 
       // Format data rows
-      tableToken.rows.forEach(row => {
+      visibleRows.forEach(row => {
         tableOutput += '| '
         row.forEach((cell, index) => {
           const content =
@@ -264,6 +313,14 @@ export function formatToken(
         })
         tableOutput = tableOutput.trimEnd() + EOL
       })
+
+      if (hiddenRows > 0) {
+        // Header line width is Σw + 3n + 1; notice overhead is 4 (`| ` … ` |`).
+        const innerWidth = columnWidths.reduce((sum, w) => sum + w + 3, 0)
+        const noticeText = `… ${hiddenRows} more rows`
+        const pad = Math.max(0, innerWidth - 3 - stringWidth(noticeText))
+        tableOutput += `| ${noticeText}${' '.repeat(pad)} |` + EOL
+      }
 
       return tableOutput + EOL
     }
@@ -290,12 +347,54 @@ const ISSUE_REF_PATTERN =
   /(^|[^\w./-])([A-Za-z0-9][\w-]*\/[A-Za-z0-9][\w.-]*)#(\d+)\b/g
 
 /**
+ * Models use `&nbsp;` to indent (e.g. table row labels); in the terminal
+ * that must render as a plain space, not literal entity text.
+ */
+function decodeNbsp(text: string): string {
+  return text.includes('&')
+    ? text.replace(/&nbsp;|&#0*160;|&#x0*a0;/gi, ' ')
+    : text
+}
+
+/**
+ * Marker prefix for a list item's text: `- `/`N. ` for normal items, or the
+ * GFM task checkbox (`☐ `/`☑ `) for task items. Task rendering keys off the
+ * parent item rather than the `checkbox` token so items whose content
+ * starts with a heading/quote/list/code still get their checkbox.
+ */
+function listItemMarker(
+  parent: Token,
+  listDepth: number,
+  orderedListNumber: number | null,
+): string {
+  const item = parent as Tokens.ListItem
+  if (item.task) {
+    return item.checked ? '☑ ' : '☐ '
+  }
+  return `${orderedListNumber === null ? '-' : getListNumber(listDepth, orderedListNumber) + '.'} `
+}
+
+/**
+ * Indent for continuation lines of a list item: the item's own depth indent
+ * plus spaces matching the marker width, so wrapped text aligns under the
+ * item text (hanging indent). `listDepth` here is the depth passed to the
+ * item's children (list depth + 1), hence the -1.
+ */
+function listContinuationIndent(listDepth: number, marker: string): string {
+  return (
+    '  '.repeat(Math.max(0, listDepth - 1)) + ' '.repeat(marker.length)
+  )
+}
+
+/**
  * Replaces owner/repo#123 references with clickable hyperlinks to GitHub.
  */
 function linkifyIssueReferences(text: string): string {
+  const decoded = decodeNbsp(text)
   if (!supportsHyperlinks()) {
-    return text
+    return decoded
   }
+  text = decoded
   return text.replace(
     ISSUE_REF_PATTERN,
     (_match, prefix, repo, num) =>

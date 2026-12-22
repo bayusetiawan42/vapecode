@@ -24,6 +24,13 @@ const MIN_COLUMN_WIDTH = 3;
  */
 const MAX_ROW_LINES = 4;
 
+/**
+ * Maximum number of data rows rendered. Beyond this the first rows are
+ * shown and a "… N more rows" notice is appended, so a very long table
+ * cannot blow up scrollback or layout time.
+ */
+const MAX_TABLE_ROWS = 200;
+
 /** ANSI escape codes for text formatting */
 const ANSI_BOLD_START = '\x1b[1m';
 const ANSI_BOLD_END = '\x1b[22m';
@@ -80,6 +87,12 @@ export function MarkdownTable({
   } = useTerminalSize();
   const terminalWidth = forceWidth ?? actualTerminalWidth;
 
+  // Cap rendered rows; the rest is summarized by a "… N more rows" notice.
+  const totalRows = token.rows.length;
+  const hiddenRows = Math.max(0, totalRows - MAX_TABLE_ROWS);
+  const visibleRows = hiddenRows > 0 ? token.rows.slice(0, MAX_TABLE_ROWS) : token.rows;
+  const truncatedNotice = hiddenRows > 0 ? `… ${hiddenRows} more rows` : null;
+
   // Format cell content to ANSI string
   function formatCell(tokens: Token[] | undefined): string {
     return tokens?.map(_ => formatToken(_, theme, 0, null, null, highlight)).join('') ?? '';
@@ -107,14 +120,14 @@ export function MarkdownTable({
   // Step 1: Get minimum (longest word) and ideal (full content) widths
   const minWidths = token.header.map((header, colIndex) => {
     let maxMinWidth = getMinWidth(header.tokens);
-    for (const row of token.rows) {
+    for (const row of visibleRows) {
       maxMinWidth = Math.max(maxMinWidth, getMinWidth(row[colIndex]?.tokens));
     }
     return maxMinWidth;
   });
   const idealWidths = token.header.map((header_0, colIndex_0) => {
     let maxIdeal = getIdealWidth(header_0.tokens);
-    for (const row_0 of token.rows) {
+    for (const row_0 of visibleRows) {
       maxIdeal = Math.max(maxIdeal, getIdealWidth(row_0[colIndex_0]?.tokens));
     }
     return maxIdeal;
@@ -167,7 +180,7 @@ export function MarkdownTable({
       maxLines = Math.max(maxLines, wrapped.length);
     }
     // Check rows
-    for (const row_1 of token.rows) {
+    for (const row_1 of visibleRows) {
       for (let i_2 = 0; i_2 < row_1.length; i_2++) {
         const content_0 = formatCell(row_1[i_2]?.tokens);
         const wrapped_0 = wrapText(content_0, columnWidths[i_2]!, {
@@ -245,7 +258,7 @@ export function MarkdownTable({
     const separator = '─'.repeat(separatorWidth);
     // Small indent for wrapped lines (just 2 spaces)
     const wrapIndent = '  ';
-    token.rows.forEach((row_2, rowIndex) => {
+    visibleRows.forEach((row_2, rowIndex) => {
       if (rowIndex > 0) {
         lines_2.push(separator);
       }
@@ -284,6 +297,10 @@ export function MarkdownTable({
         }
       });
     });
+    if (truncatedNotice) {
+      lines_2.push(separator);
+      lines_2.push(truncatedNotice);
+    }
     return lines_2.join('\n');
   }
 
@@ -297,12 +314,21 @@ export function MarkdownTable({
   tableLines.push(renderBorderLine('top'));
   tableLines.push(...renderRowLines(token.header, true));
   tableLines.push(renderBorderLine('middle'));
-  token.rows.forEach((row_3, rowIndex_0) => {
+  visibleRows.forEach((row_3, rowIndex_0) => {
     tableLines.push(...renderRowLines(row_3, false));
-    if (rowIndex_0 < token.rows.length - 1) {
+    if (rowIndex_0 < visibleRows.length - 1) {
       tableLines.push(renderBorderLine('middle'));
     }
   });
+  if (truncatedNotice) {
+    // Border line width is Σw + 3n + 1; the notice line has 4 chars of
+    // overhead (`│ ` … ` │`), so pad to innerWidth - 3 to match exactly.
+    const innerWidth = columnWidths.reduce((sum, w) => sum + w + 3, 0);
+    const noticeText = truncatedNotice;
+    const pad = Math.max(0, innerWidth - 3 - stringWidth(noticeText));
+    tableLines.push(renderBorderLine('middle'));
+    tableLines.push(`│ ${noticeText}${' '.repeat(pad)} │`);
+  }
   tableLines.push(renderBorderLine('bottom'));
 
   // Safety check: verify no line exceeds terminal width.

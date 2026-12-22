@@ -26,13 +26,17 @@ const tokenCache = new Map<string, Token[]>();
 // ~3ms marked.lexer call entirely — render as a single paragraph. Covers
 // the majority of short assistant responses and user prompts that are
 // plain sentences. Checked via indexOf (not regex) for speed.
-// Single regex: matches any MD marker or ordered-list start (N. at line start).
-// One pass instead of 10× includes scans.
-const MD_SYNTAX_RE = /[#*`|[>\-_~]|\n\n|^\d+\. |\n\d+\. /;
-function hasMarkdownSyntax(s: string): boolean {
-  // Sample first 500 chars — if markdown exists it's usually early (headers,
-  // code fence, list). Long tool outputs are mostly plain text tails.
-  return MD_SYNTAX_RE.test(s.length > 500 ? s.slice(0, 500) : s);
+// Single regex: matches any MD marker or ordered-list start (N. / N) at line
+// start), `+` bullet lists, and setext heading underlines. One pass instead
+// of 10× includes scans.
+const MD_SYNTAX_RE =
+  /[#*`|[>\-_~]|\n\n|^\d+[.)] |\n\d+[.)] |(?:^|\n)\+\s|(?:^|\n)={2,}\s*(?:\n|$)/;
+export function hasMarkdownSyntax(s: string): boolean {
+  // Test the whole string, not a leading sample: a message whose first
+  // characters are plain prose but which contains markdown later (code
+  // fence, list, table) must still render as markdown. Sampling only the
+  // first 500 chars wrongly disabled markdown for such messages entirely.
+  return MD_SYNTAX_RE.test(s);
 }
 function cachedLexer(content: string): Token[] {
   // Fast path: plain text with no markdown syntax → single paragraph token.
