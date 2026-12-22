@@ -457,6 +457,9 @@ try {
   assert.equal(directReq.headers['x-api-key'], 'test-key')
   assert.equal(directReq.headers['anthropic-beta'], 'test-beta')
   assert.equal(directReq.body.model, 'claude-haiku-4-5')
+  // Paid passthrough is verbatim: no free-model <env> adaptation or dummy read.
+  assert.equal(directReq.body.system, undefined)
+  assert.equal(directReq.body.tools, undefined)
   console.log('PASS direct Anthropic Messages provider route')
 
   // 4. count_tokens is handled locally and does not hit upstream.
@@ -842,8 +845,11 @@ try {
   assert.equal(responseEvents.at(-1)?.type, 'message_stop')
   console.log('PASS free Responses API streaming translation')
 
-  // 13. Free model on Anthropic Messages API (no free-model env adaptation
-  // because messages API is passed through verbatim).
+  // 13. Free model on Anthropic Messages API: the passthrough applies the
+  // free-model request-shape adaptations (system <env> block + lowercase
+  // `read` tool with `path`) and maps wire tool_use responses back to
+  // Claude Code's original names/args. Paid passthrough (section 3) stays
+  // verbatim.
   respondWith = (_req, res) => {
     res.writeHead(200, { 'content-type': 'application/json' })
     res.end(
@@ -862,6 +868,7 @@ try {
   res = await call({
     model: 'opencode/minimax-m2.1-free',
     max_tokens: 16,
+    system: [{ type: 'text', text: 'Free messages system' }],
     messages: [{ role: 'user', content: 'hi' }],
     stream: false,
   })
@@ -871,7 +878,146 @@ try {
   const freeMsgReq = requests.at(-1)!
   assert.equal(freeMsgReq.url, '/inference/anthropic/v1/messages')
   assert.equal(freeMsgReq.headers['x-api-key'], 'test-key')
-  console.log('PASS free model via messages API passthrough')
+  assert.match(freeMsgReq.body.system, /<env>[\s\S]*Working directory:/)
+  const freeRead = freeMsgReq.body.tools.find((tool: any) => tool.name === 'read')
+  assert(freeRead, 'free messages request must carry a lowercase read tool')
+  assert(freeRead.input_schema.properties.path, 'read tool must expose a path property')
+  assert.equal(freeRead.input_schema.properties.file_path, undefined)
+
+  // 13b. Free messages tool_use round-trip: wire `read`/`path` come back as
+  // Claude Code's `Read`/`file_path`.
+  respondWith = (_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(
+      JSON.stringify({
+        id: 'msg_free_tool',
+        type: 'message',
+        role: 'assistant',
+        model: 'claude-sonnet-4-5-free',
+        content: [
+          { type: 'tool_use', id: 'toolu_free_1', name: 'read', input: { path: 'README.md' } },
+          { type: 'tool_use', id: 'toolu_free_2', name: 'EditFile', input: { file_path: 'a.txt', old_string: 'x', new_string: 'y' } },
+        ],
+        stop_reason: 'tool_use',
+        stop_sequence: null,
+        usage: { input_tokens: 5, output_tokens: 3 },
+      }),
+    )
+  }
+  res = await call({
+    model: 'opencode/minimax-m2.1-free',
+    max_tokens: 64,
+    tools: [
+      {
+        name: 'Read',
+        description: 'Read a file',
+        input_schema: {
+          type: 'object',
+          properties: { file_path: { type: 'string' } },
+          required: ['file_path'],
+        },
+      },
+      {
+        name: 'Edit',
+        description: 'Edit a file',
+        input_schema: {
+          type: 'object',
+          properties: {
+            file_path: { type: 'string' },
+            old_string: { type: 'string' },
+            new_string: { type: 'string' },
+          },
+          required: ['file_path', 'old_string', 'new_string'],
+        },
+      },
+    ],
+    messages: [{ role: 'user', content: 'read it' }],
+    stream: false,
+  })
+  assert.equal(res.status, 200)
+  const freeToolMsg = await res.json()
+  assert.equal(freeToolMsg.content[0].name, 'Read')
+  assert.deepEqual(freeToolMsg.content[0].input, { file_path: 'README.md' })
+  assert.equal(freeToolMsg.content[1].name, 'Edit')
+  assert.deepEqual(freeToolMsg.content[1].input, { file_path: 'a.txt', old_string: 'x', new_string: 'y' })
+  const freeToolReq = requests.at(-1)!
+  assert.equal(freeToolReq.body.tools[0].name, 'read')
+  assert.deepEqual(Object.keys(freeToolReq.body.tools[0].input_schema.properties), ['path'])
+  assert.equal(freeToolReq.body.tools[1].name, 'EditFile')
+  console.log('PASS free model via messages API passthrough + tool_use round-trip')
+
+  // 13c. Free messages streaming: Anthropic SSE passes through with tool_use
+  // names/inputs rewritten back to Claude Code's originals (wire `read`
+  // blocks buffer their input_json_delta fragments and re-emit mapped).
+  respondWith = (_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' })
+    const events = [
+      {
+        type: 'message_start',
+        message: { id: 'msg_free_stream', type: 'message', role: 'assistant', model: 'minimax-m2.1-free', content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 9, output_tokens: 0 } },
+      },
+      { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+      { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'Checking the file.' } },
+      { type: 'content_block_stop', index: 0 },
+      { type: 'content_block_start', index: 1, content_block: { type: 'tool_use', id: 'toolu_stream_1', name: 'read', input: {} } },
+      { type: 'content_block_delta', index: 1, delta: { type: 'input_json_delta', partial_json: '{"path":' } },
+      { type: 'content_block_delta', index: 1, delta: { type: 'input_json_delta', partial_json: '"README.md"}' } },
+      { type: 'content_block_stop', index: 1 },
+      {
+        type: 'message_delta',
+        delta: { stop_reason: 'tool_use', stop_sequence: null },
+        usage: { output_tokens: 12 },
+      },
+      { type: 'message_stop' },
+    ]
+    for (const event of events) {
+      res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`)
+    }
+    res.end()
+  }
+  res = await call({
+    model: 'opencode/minimax-m2.1-free',
+    max_tokens: 64,
+    tools: [
+      {
+        name: 'Read',
+        description: 'Read a file',
+        input_schema: {
+          type: 'object',
+          properties: { file_path: { type: 'string' } },
+          required: ['file_path'],
+        },
+      },
+    ],
+    messages: [{ role: 'user', content: 'read it' }],
+    stream: true,
+  })
+  assert.equal(res.status, 200)
+  const freeStreamReq = requests.at(-1)!
+  assert.equal(freeStreamReq.url, '/inference/anthropic/v1/messages')
+  assert.equal(freeStreamReq.body.stream, true)
+  const freeStreamEvents = parseSSE(await res.text())
+  const freeStreamText = freeStreamEvents
+    .filter((event) => event.type === 'content_block_delta' && event.delta.type === 'text_delta')
+    .map((event) => event.delta.text)
+    .join('')
+  assert.equal(freeStreamText, 'Checking the file.')
+  const freeStreamToolBlock = freeStreamEvents.find(
+    (event) => event.type === 'content_block_start' && event.content_block.type === 'tool_use',
+  )
+  assert.equal(freeStreamToolBlock.content_block.name, 'Read')
+  const freeStreamToolJson = freeStreamEvents
+    .filter(
+      (event) =>
+        event.type === 'content_block_delta' &&
+        event.delta.type === 'input_json_delta' &&
+        event.index === 1,
+    )
+    .map((event) => event.delta.partial_json)
+    .join('')
+  assert.deepEqual(JSON.parse(freeStreamToolJson), { file_path: 'README.md' })
+  assert.equal(freeStreamEvents.at(-1)?.type, 'message_stop')
+  console.log('PASS free model via messages API passthrough streaming translation')
 
   // Custom mock providers for gemini-generate-content, google-interactions, and
   // mistral-chat are configured through a temporary opencode.json.
