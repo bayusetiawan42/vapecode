@@ -13,7 +13,7 @@ import { Box, Text } from '../ink.js';
 import { useKeybinding, useKeybindings } from '../keybindings/useKeybinding.js';
 import type { Message, PartialCompactDirection, UserMessage } from '../types/message.js';
 import { stripDisplayTags } from '../utils/displayTags.js';
-import { createUserMessage, extractTag, isEmptyMessageText, isSyntheticMessage, isToolUseResultMessage } from '../utils/messages.js';
+import { createUserMessage, extractTag, isEmptyMessageText, isSyntheticApiErrorMessage, isSyntheticMessage, isToolUseResultMessage } from '../utils/messages.js';
 import { type OptionWithDescription, Select } from './CustomSelect/select.js';
 import { Spinner } from './Spinner.js';
 function isTextBlock(block: ContentBlockParam): block is TextBlockParam {
@@ -803,6 +803,10 @@ export function messagesAfterAreOnlySynthetic(messages: Message[], fromIndex: nu
 
     // Skip known non-meaningful message types
     if (isSyntheticMessage(msg)) continue;
+    // Synthetic API-error assistant messages (model <synthetic>) are
+    // system-generated, not model output — e.g. a 499 surfaced when the
+    // user interrupted. They must not block auto-restore/rewind.
+    if (isSyntheticApiErrorMessage(msg)) continue;
     if (isToolUseResultMessage(msg)) continue;
     if (msg.type === 'progress') continue;
     if (msg.type === 'system') continue;

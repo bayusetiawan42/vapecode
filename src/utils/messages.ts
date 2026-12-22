@@ -328,7 +328,7 @@ export function isSyntheticMessage(message: Message): boolean {
   )
 }
 
-function isSyntheticApiErrorMessage(
+export function isSyntheticApiErrorMessage(
   message: Message,
 ): message is AssistantMessage & { isApiErrorMessage: true } {
   return (

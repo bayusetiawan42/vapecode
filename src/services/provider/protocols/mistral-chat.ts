@@ -25,6 +25,7 @@ import {
   translateUpstreamError,
 } from '../route/errors.js'
 import {
+  isAbortError,
   postProtocolRequest,
   ProtocolRequestError,
   readSSEPayloads,
@@ -600,6 +601,8 @@ export async function handleMistralRequest(
   try {
     upstream = await postProtocolRequest(resolved, token, request, signal)
   } catch (error: any) {
+    // User abort: rethrow so the SDK sees AbortError (not a 499 response).
+    if (isAbortError(error) || signal?.aborted) throw error
     if (error instanceof ProtocolRequestError) return error.toResponse()
     return anthropicErrorResponse(502, error?.message ?? String(error), 'api_error')
   }

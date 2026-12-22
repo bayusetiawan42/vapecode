@@ -2,6 +2,7 @@ import {
   APIConnectionError,
   APIConnectionTimeoutError,
   APIError,
+  APIUserAbortError,
 } from '@anthropic-ai/sdk'
 import type {
   BetaMessage,
@@ -430,6 +431,19 @@ export function getAssistantMessageFromError(
     messagesForAPI?: (UserMessage | AssistantMessage)[]
   },
 ): AssistantMessage {
+  // User aborts are not errors: never surface them as visible API error
+  // messages. The interruption marker is emitted by query.ts, and the REPL
+  // auto-restore rewinds when nothing meaningful followed the user prompt.
+  // This covers aborts that reach here as a raw AbortError or as a 499
+  // (the provider bridge used to return HTTP 499 for aborts).
+  if (
+    error instanceof APIUserAbortError ||
+    (error instanceof Error && error.name === 'AbortError') ||
+    (error instanceof APIError && error.status === 499)
+  ) {
+    throw error
+  }
+
   // Check for SDK timeout errors
   if (
     error instanceof APIConnectionTimeoutError ||

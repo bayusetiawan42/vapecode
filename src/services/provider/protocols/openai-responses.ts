@@ -24,7 +24,7 @@ import {
   readNonStreamResponse,
   translateUpstreamError,
 } from '../route/errors.js'
-import { postProtocolRequest, readSSEPayloads } from '../route/transport.js'
+import { isAbortError, postProtocolRequest, readSSEPayloads } from '../route/transport.js'
 import { mergeUsage } from '../route/usage.js'
 
 // ---------------------------------------------------------------------------
@@ -588,6 +588,8 @@ export async function handleResponsesRequest(
   try {
     upstream = await postProtocolRequest(resolved, token, request, signal)
   } catch (error: any) {
+    // User abort: rethrow so the SDK sees AbortError (not a 499 response).
+    if (isAbortError(error) || signal?.aborted) throw error
     return anthropicErrorResponse(error?.status ?? 502, error?.message ?? String(error), 'api_error')
   }
   if (!upstream.ok) return translateUpstreamError(upstream)

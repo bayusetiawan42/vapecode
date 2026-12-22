@@ -11,6 +11,9 @@
 # `version` line belongs to that release, so the file is both easy to read and
 # trivial to parse.
 
+version 0.5.5 2026-12-22
+- Fixed interrupted prompts not rewinding: pressing Esc before any reply now restores the prompt (auto-restore) instead of leaving an "API Error: 499 OpenCode request was aborted" + "Interrupted" behind; provider-bridge aborts now propagate as AbortError (APIUserAbortError) instead of HTTP 499 responses, synthetic API-error messages no longer block the rewind guard, and getAssistantMessageFromError/withRetry never convert user aborts into visible errors or retries; added scripts/test-interrupt-rewind.mts (bun run test:interrupt-rewind)
+
 version 0.5.4 2026-12-22
 - Fixed Ctrl+V image paste on Windows: pasting a screenshot/clipboard image with Ctrl+V now attaches the image like drag-and-drop (empty bracketed paste reads the clipboard via PowerShell; ctrl+v is also bound to chat:imagePaste alongside alt+v, with a text fallback so Ctrl+V never eats a text paste); the Image in clipboard hint now appears on Windows/Linux too; added scripts/test-image-paste.mts (bun run test:image-paste)
 

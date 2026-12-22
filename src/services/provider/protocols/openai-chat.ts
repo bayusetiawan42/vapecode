@@ -22,7 +22,7 @@ import {
   readNonStreamResponse,
   translateUpstreamError,
 } from '../route/errors.js'
-import { postProtocolRequest, ProtocolRequestError } from '../route/transport.js'
+import { isAbortError, postProtocolRequest, ProtocolRequestError } from '../route/transport.js'
 import { mergeUsage, type Usage } from '../route/usage.js'
 
 // ---------------------------------------------------------------------------
@@ -750,6 +750,8 @@ export async function handleOpenAIChatRequest(
   try {
     upstream = await postProtocolRequest(resolved, token, openaiBody, signal)
   } catch (error: any) {
+    // User abort: rethrow so the SDK sees AbortError (not a 499 response).
+    if (isAbortError(error) || signal?.aborted) throw error
     if (error instanceof ProtocolRequestError) return error.toResponse()
     return anthropicErrorResponse(
       502,

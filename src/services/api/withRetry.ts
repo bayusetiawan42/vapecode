@@ -252,6 +252,12 @@ export async function* withRetry<T>(
 
       return await operation(client, attempt, retryContext)
     } catch (error) {
+      // User aborts are not retryable and must not become API errors.
+      // Re-throw immediately: callers (claude.ts) swallow APIUserAbortError
+      // silently and let query.ts emit the interruption marker instead.
+      if (error instanceof APIUserAbortError) {
+        throw error
+      }
       lastError = error
       logForDebugging(
         `API error (attempt ${attempt}/${maxRetries + 1}): ${error instanceof APIError ? `${error.status} ${error.message}` : errorMessage(error)}`,

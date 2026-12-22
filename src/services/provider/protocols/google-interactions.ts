@@ -23,6 +23,7 @@ import {
   translateUpstreamError,
 } from '../route/errors.js'
 import {
+  isAbortError,
   ProtocolRequestError,
   postProtocolRequest,
   readSSEPayloads,
@@ -420,6 +421,8 @@ export async function handleInteractionsRequest(
     try {
       return await postProtocolRequest(resolved, token, payload, requestSignal ?? signal)
     } catch (error: any) {
+      // User abort: rethrow so the SDK sees AbortError (not a 499 response).
+      if (isAbortError(error) || (requestSignal ?? signal)?.aborted) throw error
       if (error instanceof ProtocolRequestError) return error.toResponse()
       return anthropicErrorResponse(502, error?.message ?? String(error), 'api_error')
     }

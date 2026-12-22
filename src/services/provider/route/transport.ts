@@ -34,10 +34,32 @@ export async function postProtocolRequest(
     })
   } catch (error: any) {
     if (error?.name === 'AbortError' || signal?.aborted) {
-      throw new ProtocolRequestError(499, 'OpenCode request was aborted')
+      // User abort (Esc). Must propagate as an abort, NOT as an HTTP 499
+      // response: the Anthropic SDK maps a thrown AbortError to
+      // APIUserAbortError, which claude.ts swallows silently. Returning a
+      // 499 response instead surfaces as a visible "API Error: 499" and
+      // blocks the REPL auto-restore/rewind of the interrupted prompt.
+      throw abortError(signal?.reason)
     }
     throw new ProtocolRequestError(502, `OpenCode request failed: ${error?.message ?? String(error)}`)
   }
+}
+
+/** Build an `AbortError` (preserving the signal reason when available) so
+ * callers detect user aborts via `error.name === 'AbortError'`. */
+export function abortError(reason?: unknown): Error {
+  if (reason instanceof Error) return reason
+  const err = new Error('The operation was aborted')
+  err.name = 'AbortError'
+  return err
+}
+
+/** True when an error represents a user-initiated abort. */
+export function isAbortError(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    (error.name === 'AbortError' || error.message.toLowerCase().includes('aborted'))
+  )
 }
 
 export class ProtocolRequestError extends Error {
