@@ -25,6 +25,7 @@
     "test:image-paste": "bun scripts/test-image-paste.mts",
     "test:interrupt-rewind": "bun scripts/test-interrupt-rewind.mts",
     "test:announcements": "bun scripts/test-announcements.mts",
+    "test:automode-deny": "bun scripts/test-automode-deny.mts",
     "catalog:parity": "bun scripts/check-catalog-parity.mts"
   },
   "devDependencies": {

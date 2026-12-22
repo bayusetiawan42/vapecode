@@ -107,6 +107,53 @@ import {
 
 const CLASSIFIER_FAIL_CLOSED_REFRESH_MS = 30 * 60 * 1000 // 30 minutes
 
+/**
+ * When the auto-mode classifier denies (or is unavailable and fails
+ * closed), interactive sessions prompt the user with the classifier's
+ * reason instead of silently denying — the user decides whether to allow
+ * anyway. Headless sessions (shouldAvoidPermissionPrompts) have no user
+ * to ask and keep the fail-closed deny. Opt out with
+ * VAPECODE_AUTO_MODE_DENY_PROMPT=0 (or false/off/no) to restore the pure
+ * deny behavior.
+ */
+export function shouldPromptOnClassifierDeny(
+  toolPermissionContext: {
+    shouldAvoidPermissionPrompts?: boolean
+    mode?: string
+    denyInsteadOfPrompting?: boolean
+  },
+): boolean {
+  if (toolPermissionContext.shouldAvoidPermissionPrompts) return false
+  if (toolPermissionContext.mode === 'dontAsk') return false
+  if (toolPermissionContext.denyInsteadOfPrompting) return false
+  const raw = process.env.VAPECODE_AUTO_MODE_DENY_PROMPT?.trim().toLowerCase()
+  if (raw === '0' || raw === 'false' || raw === 'off' || raw === 'no') return false
+  return true
+}
+
+/**
+ * Build the interactive "ask" decision for a classifier denial: carries
+ * the classifier/model-authored reason in decisionReason so the existing
+ * permission dialog (PermissionDecisionDebugInfo) shows it and the user
+ * picks Yes/No. The original `result` (behavior ask from the inner check)
+ * is preserved so suggestions/updatedInput keep flowing.
+ */
+function buildClassifierDenyPromptDecision(
+  result: PermissionDecision,
+  reason: string,
+  classifier = 'auto-mode',
+): PermissionDecision {
+  return {
+    ...result,
+    behavior: 'ask',
+    decisionReason: {
+      type: 'classifier',
+      classifier,
+      reason,
+    },
+  } as PermissionDecision
+}
+
 const PERMISSION_RULE_SOURCES = [
   ...SETTING_SOURCES,
   'cliArg',
@@ -881,14 +928,11 @@ export const hasPermissionsToUseTool: CanUseToolFn = async (
             'Auto mode classifier transcript too long, falling back to normal permission handling',
             { level: 'warn' },
           )
-          return {
-            ...result,
-            decisionReason: {
-              type: 'other',
-              reason:
-                'Auto mode classifier transcript exceeded context window — falling back to manual approval',
-            },
-          }
+          return buildClassifierDenyPromptDecision(
+            result,
+            classifierResult.reason ||
+              'Auto mode classifier transcript exceeded context window — falling back to manual approval',
+          )
         }
         // When classifier is unavailable (API error), behavior depends on
         // the tengu_iron_gate_closed gate.
@@ -904,6 +948,16 @@ export const hasPermissionsToUseTool: CanUseToolFn = async (
               'Auto mode classifier unavailable, denying with retry guidance (fail closed)',
               { level: 'warn' },
             )
+            // Interactive: ask the user with the unavailable reason instead
+            // of a silent deny (headless keeps the fail-closed deny below).
+            if (shouldPromptOnClassifierDeny(appState.toolPermissionContext)) {
+              return buildClassifierDenyPromptDecision(
+                result,
+                classifierResult.rateLimited
+                  ? `Auto mode classifier unavailable (rate limited): ${buildClassifierUnavailableMessage(tool.name, classifierResult.model, { rateLimited: true })}`
+                  : `Auto mode classifier unavailable: ${buildClassifierUnavailableMessage(tool.name, classifierResult.model)}`,
+              )
+            }
             return {
               behavior: 'deny',
               decisionReason: {
@@ -951,6 +1005,17 @@ export const hasPermissionsToUseTool: CanUseToolFn = async (
         )
         if (denialLimitResult) {
           return denialLimitResult
+        }
+
+        // Classifier blocked the action. In interactive sessions, prompt
+        // with the classifier/model-authored reason so the user decides
+        // whether to allow anyway (the dialog shows
+        // "auto-mode classifier: <reason>"). Headless keeps the deny.
+        if (shouldPromptOnClassifierDeny(appState.toolPermissionContext)) {
+          return buildClassifierDenyPromptDecision(
+            result,
+            classifierResult.reason,
+          )
         }
 
         return {
