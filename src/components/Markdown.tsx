@@ -2,6 +2,7 @@ import { c as _c } from "react/compiler-runtime";
 import { marked, type Token, type Tokens } from 'marked';
 import React, { Suspense, use, useMemo, useRef } from 'react';
 import { useSettings } from '../hooks/useSettings.js';
+import { useTerminalSize } from '../hooks/useTerminalSize.js';
 import { Ansi, Box, Text, useTheme } from '../ink.js';
 import { type CliHighlight, getCliHighlightPromise } from '../utils/cliHighlight.js';
 import { hashContent } from '../utils/hash.js';
@@ -139,7 +140,7 @@ function MarkdownWithHighlight(props) {
   return t1;
 }
 function MarkdownBody(t0) {
-  const $ = _c(10);
+  const $ = _c(11);
   const {
     children,
     dimColor,
@@ -149,9 +150,15 @@ function MarkdownBody(t0) {
     screenReader
   } = t0;
   const [theme] = useTheme();
+  const { columns } = useTerminalSize();
+  // Pre-wrap width for list hanging indents (see formatToken textWidth).
+  // 4-col safety margin for message prefix/padding, like SAFETY_MARGIN in
+  // MarkdownTable: underestimating just wraps a few cols early, while
+  // overestimating lets Ink re-wrap continuation lines flush-left.
+  const textWidth = Math.max(20, columns - 4);
   configureMarked();
   let elements;
-  if ($[0] !== children || $[1] !== dimColor || $[2] !== highlight || $[3] !== theme || $[7] !== streaming || $[8] !== maxProseWidth || $[9] !== screenReader) {
+  if ($[0] !== children || $[1] !== dimColor || $[2] !== highlight || $[3] !== theme || $[7] !== streaming || $[8] !== maxProseWidth || $[9] !== screenReader || $[10] !== textWidth) {
     const tokens = cachedLexer(stripPromptXMLTags(children));
     if (screenReader) {
       // Plain-text accessibility rendering: no ANSI, no box-drawing,
@@ -168,6 +175,7 @@ function MarkdownBody(t0) {
       $[7] = streaming;
       $[8] = maxProseWidth;
       $[9] = screenReader;
+      $[10] = textWidth;
       $[4] = elements;
     } else {
     elements = [];
@@ -192,7 +200,7 @@ function MarkdownBody(t0) {
         const codeContent = formatToken(token, theme, 0, null, null, highlight).trimEnd();
         elements.push(<Box key={elements.length} flexDirection="column" width="100%" backgroundColor="codeBlockBackground" paddingX={1}><Ansi dimColor={dimColor}>{codeContent || " "}</Ansi></Box>);
       } else {
-        nonTableContent = nonTableContent + formatToken(token, theme, 0, null, null, highlight);
+        nonTableContent = nonTableContent + formatToken(token, theme, 0, null, null, highlight, textWidth);
         nonTableContent;
       }
     }
@@ -205,6 +213,7 @@ function MarkdownBody(t0) {
     $[7] = streaming;
     $[8] = maxProseWidth;
     $[9] = screenReader;
+    $[10] = textWidth;
     $[4] = elements;
   } else {
     elements = $[4];

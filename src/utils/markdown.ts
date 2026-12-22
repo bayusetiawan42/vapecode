@@ -4,6 +4,7 @@ import stripAnsi from 'strip-ansi'
 import { color } from '../components/design-system/color.js'
 import { BLOCKQUOTE_BAR } from '../constants/figures.js'
 import { stringWidth } from '../ink/stringWidth.js'
+import { wrapAnsi } from '../ink/wrapAnsi.js'
 import { supportsHyperlinks } from '../ink/supports-hyperlinks.js'
 import type { CliHighlight } from './cliHighlight.js'
 import { logForDebugging } from './debug.js'
@@ -37,11 +38,12 @@ export function applyMarkdown(
   content: string,
   theme: ThemeName,
   highlight: CliHighlight | null = null,
+  textWidth?: number,
 ): string {
   configureMarked()
   return marked
     .lexer(stripPromptXMLTags(content))
-    .map(_ => formatToken(_, theme, 0, null, null, highlight))
+    .map(_ => formatToken(_, theme, 0, null, null, highlight, textWidth))
     .join('')
     .trim()
 }
@@ -102,6 +104,13 @@ export function formatToken(
   orderedListNumber: number | null = null,
   parent: Token | null = null,
   highlight: CliHighlight | null = null,
+  /**
+   * Available terminal width (columns) for pre-wrapping list items so
+   * wrapped lines get a hanging indent instead of flushing to column 0
+   * when Ink wraps. Undefined = no pre-wrap (callers without a width,
+   * e.g. table cells which manage their own wrapping).
+   */
+  textWidth?: number,
 ): string {
   switch (token.type) {
     case 'blockquote': {
@@ -241,17 +250,83 @@ export function formatToken(
             token.ordered ? token.start + index : null,
             token,
             highlight,
+            textWidth,
           ),
         )
         .join('')
     }
-    case 'list_item':
-      return (token.tokens ?? [])
-        .map(
-          _ =>
-            `${'  '.repeat(listDepth)}${formatToken(_, theme, listDepth + 1, orderedListNumber, token, highlight)}`,
+    case 'list_item': {
+      // Marker + hanging indent live here (not in the text case) so loose
+      // items — whose content is a `paragraph` child, not `text` — get
+      // their bullet/number/checkbox too, and so wrapping can be done
+      // against the real terminal width with continuation lines aligned
+      // under the item text. Tight items have a `text` child; task items
+      // lead with a `checkbox` child (renders '' here; the marker below
+      // keys off the item's task/checked state).
+      const item = token as Tokens.ListItem
+      const marker = listItemMarker(item, listDepth + 1, orderedListNumber)
+      const depthIndent = '  '.repeat(listDepth)
+      const hangingIndent = depthIndent + ' '.repeat(marker.length)
+      const wrapWidth =
+        textWidth !== undefined
+          ? Math.max(10, textWidth - depthIndent.length - marker.length)
+          : undefined
+      let markerPlaced = false
+      const parts: string[] = []
+      for (const child of token.tokens ?? []) {
+        if (child.type === 'space') {
+          parts.push(EOL)
+          continue
+        }
+        if (child.type === 'checkbox') {
+          continue
+        }
+        const rendered = formatToken(
+          child,
+          theme,
+          listDepth + 1,
+          orderedListNumber,
+          token,
+          highlight,
+          textWidth,
         )
-        .join('')
+        const body = rendered.replace(/\n+$/, '')
+        if (!body.trim()) {
+          continue
+        }
+        const isTextBlock = child.type === 'text' || child.type === 'paragraph'
+        // Wrap prose to the available width; code/quote lines are only
+        // indented (wrapping code would corrupt it). Softbreaks become
+        // spaces so the wrap flows like terminal wrapping.
+        const flowed =
+          isTextBlock && wrapWidth !== undefined
+            ? wrapAnsi(body.replace(/\n/g, ' '), wrapWidth, {
+                hard: false,
+                trim: false,
+                wordWrap: true,
+              })
+                // trim:false keeps the space at each wrap point as a
+                // leading space on the next line; drop it (the hanging
+                // indent we add below provides the separation).
+                .split(EOL)
+                .map((l, i) => (i === 0 ? l : l.replace(/^ +/, '')))
+                .join(EOL)
+            : body
+        const lines = flowed.split(EOL)
+        const placed = lines
+          .map((line, i) => {
+            if (!line.trim()) return line
+            if (i === 0 && !markerPlaced) {
+              markerPlaced = true
+              return `${depthIndent}${marker}${line}`
+            }
+            return `${hangingIndent}${line}`
+          })
+          .join(EOL)
+        parts.push(placed + EOL)
+      }
+      return parts.join('')
+    }
     case 'paragraph':
       return (
         (token.tokens ?? [])
@@ -276,22 +351,16 @@ export function formatToken(
         return decodeNbsp(token.text)
       }
       if (parent?.type === 'list_item') {
-        const marker = listItemMarker(parent, listDepth, orderedListNumber)
-        const rawBody = token.tokens
+        // Body only — the list_item case adds the marker, hanging indent,
+        // terminal-width wrapping, and trailing newline (it also covers
+        // loose items whose content is a paragraph, not a text token).
+        return token.tokens
           ? token.tokens
               .map(_ =>
                 formatToken(_, theme, listDepth, orderedListNumber, token, highlight),
               )
               .join('')
           : linkifyIssueReferences(token.text)
-        // Hanging indent: continuation lines (softbreaks kept inside the
-        // text token) align under the item text, not under the marker.
-        const continuationIndent = listContinuationIndent(listDepth, marker)
-        const body = rawBody
-          .split(EOL)
-          .map((line, i) => (i === 0 || !line.trim() ? line : continuationIndent + line))
-          .join(EOL)
-        return `${marker}${body}${EOL}`
       }
       return linkifyIssueReferences(token.text)
     case 'table': {
@@ -421,18 +490,6 @@ function listItemMarker(
     return item.checked ? '☑ ' : '☐ '
   }
   return `${orderedListNumber === null ? '-' : getListNumber(listDepth, orderedListNumber) + '.'} `
-}
-
-/**
- * Indent for continuation lines of a list item: the item's own depth indent
- * plus spaces matching the marker width, so wrapped text aligns under the
- * item text (hanging indent). `listDepth` here is the depth passed to the
- * item's children (list depth + 1), hence the -1.
- */
-function listContinuationIndent(listDepth: number, marker: string): string {
-  return (
-    '  '.repeat(Math.max(0, listDepth - 1)) + ' '.repeat(marker.length)
-  )
 }
 
 /**

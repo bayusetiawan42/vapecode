@@ -80,6 +80,40 @@ check('task list checkboxes render as ☐/☑', () => {
   assert.ok(!out.includes('[x]'), 'raw checkbox syntax must not leak')
 })
 
+check('loose lists (blank-line separated) keep markers and checkboxes', () => {
+  const out = plain(
+    '- **Honeycrisp** — crisp apple text\n\n' +
+      '- **Cosmic Crisp** — second item\n\n' +
+      '1. **Granny Smith** — tart\n\n' +
+      '2. **Pink Lady** — aromatic\n\n' +
+      '- [ ] **Envy** — pending task\n\n' +
+      '- [x] **Jazz** — done task\n\n' +
+      '- outer\n\n  - **Early Fuji** — nested\n',
+  )
+  assert.ok(out.includes('- Honeycrisp'), out)
+  assert.ok(out.includes('- Cosmic Crisp'), out)
+  assert.ok(out.includes('1. Granny Smith'), out)
+  assert.ok(out.includes('2. Pink Lady'), out)
+  assert.ok(out.includes('☐ Envy'), out)
+  assert.ok(out.includes('☑ Jazz'), out)
+  assert.ok(/^\s+- Early Fuji/m.test(out), out)
+})
+
+check('terminal-width pre-wrap aligns continuation under item text', () => {
+  const md =
+    '- **Honeycrisp** — exceptionally crisp and juicy, with a balanced sweet-tart flavor and a firm bite.\n\n' +
+    '1. **Granny Smith** — a classic tart apple with bright green skin and very firm flesh for baking.\n'
+  const out = stripAnsi(applyMarkdown(md, 'dark', null, 40))
+  const lines = out.split('\n')
+  const honeyCont = lines.find(l => l.includes('juicy'))!
+  assert.ok(honeyCont.startsWith('  '), `expected 2-space hanging indent, got ${JSON.stringify(honeyCont)}`)
+  assert.ok(!honeyCont.startsWith('   '), honeyCont)
+  const grannyCont = lines.find(l => l.includes('bright green'))!
+  assert.ok(grannyCont.startsWith('   '), `expected 3-space indent after "1. ", got ${JSON.stringify(grannyCont)}`)
+  // no line exceeds the wrap width (+ marker/indent already accounted)
+  for (const l of lines) assert.ok(l.length <= 40, `line too wide (${l.length}): ${l}`)
+})
+
 check('task item starting with heading/quote/list still gets checkbox (2.1.334)', () => {
   const out = plain('- [ ] # Heading first\n- [x] > quoted first\n- [ ] - nested first\n')
   assert.ok(out.includes('☐ # Heading first') || out.includes('☐'), out)
