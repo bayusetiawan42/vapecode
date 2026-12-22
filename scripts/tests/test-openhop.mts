@@ -59,6 +59,7 @@ let directReplayHits = 0
 let plain429Hits = 0
 let alwaysLimitHits = 0
 let turboCapHits = 0
+let lateSuccessHits = 0
 let torControlCommands = ''
 let traceDelayMs = 0
 const traceQueue: Array<{ ip: string; warp?: string; colo?: string }> = []
@@ -129,6 +130,26 @@ const upstreamServer = createHttpServer(async (req, res) => {
       'retry-after': '30',
     })
     res.end(JSON.stringify({ error: { message: 'Too Many Requests' } }))
+    return
+  }
+  if (bodyText.includes('late success')) {
+    lateSuccessHits += 1
+    // Burn the first three egresses, then succeed: rotation must keep
+    // trying past multiple free-limit 429s instead of surfacing one.
+    if (lateSuccessHits <= 3) {
+      res.writeHead(429, { 'content-type': 'application/json' })
+      res.end(
+        JSON.stringify({
+          error: {
+            type: 'FreeUsageLimitError',
+            message: 'Free usage limit reached. https://opencode.ai/go?utm_campaign=free-limit',
+          },
+        }),
+      )
+      return
+    }
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({ ok: true, late: true }))
     return
   }
   if (bodyText.includes('turbo cap limit')) {
@@ -1655,6 +1676,54 @@ try {
     process.env.VAPECODE_OPENHOP_MAX_ROTATIONS = '2'
   }
   console.log('PASS turbo max-elapsed cap returns exhausted 429 within bounded time')
+
+  // 20b2. Turbo elapsed default covers real multi-rotation latency: probe
+  //       hops cost seconds each, so the old 120s wall-clock cap terminated
+  //       the fetch (429 + x-should-retry:false) long before hop tries ran
+  //       out, surfacing rate limits to agents and the classifier despite
+  //       Turbo ON. Default is now 600s; env override still wins.
+  {
+    process.env.VAPECODE_OPENHOP_TURBO = '1'
+    delete process.env.VAPECODE_OPENHOP_MAX_ELAPSED_MS
+    const status = egress.getOpenHopStatus() as any
+    assert.equal(status.maxElapsedMs, 600_000)
+    delete process.env.VAPECODE_OPENHOP_TURBO
+  }
+  console.log('PASS turbo max-elapsed default is 600s (covers multi-rotation latency)')
+
+  // 20b3. Classifier/subagent-shaped request (tiny non-streaming body)
+  //       rotates through repeated free-limit 429s to success under Turbo,
+  //       instead of surfacing the first 429. Guards the reported bug:
+  //       "Turbo ON but agents and the auto-mode classifier still hit
+  //       rate limits".
+  {
+    process.env.VAPECODE_OPENHOP_TURBO = '1'
+    delete process.env.VAPECODE_OPENHOP_MAX_ROTATIONS
+    delete process.env.VAPECODE_OPENHOP_MAX_ELAPSED_MS
+    lateSuccessHits = 0
+    identity.clearBurnedBlocks()
+    resetTrace()
+    const classifierShaped = await egress.openHopFetch(directUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        model: 'opencode/deepseek-v4.1-flash-free',
+        max_tokens: 64,
+        stream: false,
+        querySource: 'auto_mode',
+        message: 'late success',
+      }),
+    })
+    assert.equal(classifierShaped.status, 200)
+    const payload = await classifierShaped.json()
+    assert.equal(payload.ok, true)
+    assert.equal(payload.late, true)
+    assert(lateSuccessHits >= 4, `expected 3 burnt egresses then success, got ${lateSuccessHits}`)
+    delete process.env.VAPECODE_OPENHOP_TURBO
+    process.env.VAPECODE_OPENHOP_TURBO = '0'
+    process.env.VAPECODE_OPENHOP_MAX_ROTATIONS = '2'
+  }
+  console.log('PASS classifier-shaped request rotates through 429s to success under Turbo')
 
   // 20c. WARP repair during rotation (defect B): the hop succeeds (fake
   //      warp-cli reports Connected) but the SOCKS proxy port is dead, so

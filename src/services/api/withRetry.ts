@@ -67,7 +67,6 @@ const FOREGROUND_529_RETRY_SOURCES = new Set<QuerySource>([
   'sdk',
   'agent:custom',
   'agent:default',
-  'agent:builtin',
   'compact',
   'hook_agent',
   'hook_prompt',
@@ -81,11 +80,14 @@ const FOREGROUND_529_RETRY_SOURCES = new Set<QuerySource>([
   ...(feature('BASH_CLASSIFIER') ? (['bash_classifier'] as const) : []),
 ])
 
-function shouldRetry529(querySource: QuerySource | undefined): boolean {
+export function shouldRetry529(querySource: QuerySource | undefined): boolean {
   // undefined → retry (conservative for untagged call paths)
-  return (
-    querySource === undefined || FOREGROUND_529_RETRY_SOURCES.has(querySource)
-  )
+  if (querySource === undefined) return true
+  // Built-in agents carry a suffixed source (agent:builtin:Explore,
+  // agent:builtin:fork, ...) from getQuerySourceForAgent. They are
+  // foreground to the user who launched them, same as agent:custom.
+  if (querySource.startsWith('agent:builtin')) return true
+  return FOREGROUND_529_RETRY_SOURCES.has(querySource)
 }
 
 // CLAUDE_CODE_UNATTENDED_RETRY: for unattended sessions (ant-only). Retries 429/529

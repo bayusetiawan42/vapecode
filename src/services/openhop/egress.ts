@@ -18,8 +18,7 @@ const DEFAULT_HOP_TRIES = 8
 const TURBO_HOP_TRIES = 50
 const TURBO_BASE_BUDGET_MS = 10 * 60_000
 const TURBO_MAX_FAILED_ROTATIONS = 60
-const DEFAULT_TURBO_MAX_ELAPSED_MS = 120_000
-let turboBudgetScale = 1
+const DEFAULT_TURBO_MAX_ELAPSED_MS = 600_000
 let turboFallbackLogged = false
 let rotationWarpOff = false
 interface TraceEndpoint {
@@ -1594,13 +1593,16 @@ function probeDisabled(): boolean {
   return raw === '0' || raw === 'false' || raw === 'off'
 }
 
-function rotationBudgetMs(): number {
+function rotationBudgetMs(scale = 1): number {
   const raw = Number(process.env.VAPECODE_OPENHOP_ROTATION_BUDGET_MS)
   if (Number.isFinite(raw) && raw > 0) return raw
   // Turbo rotates indefinitely: grow the per-attempt budget with each rotation
-  // instead of ending rotation on a fixed deadline.
+  // instead of ending rotation on a fixed deadline. The scale is per-fetch
+  // (passed in by the caller), never module-global: concurrent main-loop,
+  // subagent, and classifier fetches must not shrink each other's budget.
+  const bounded = Math.max(1, Math.min(Math.floor(scale) || 1, 144))
   return isOpenHopTurboModeEnabled()
-    ? TURBO_BASE_BUDGET_MS * Math.min(turboBudgetScale, 144)
+    ? TURBO_BASE_BUDGET_MS * bounded
     : DEFAULT_ROTATION_BUDGET_MS
 }
 
@@ -1617,7 +1619,7 @@ function rotationBudgetMs(): number {
  * exhaustion; transient and proactive rotations must not blacklist the current
  * block for the rest of the day.
  */
-async function rotateForFreeLimit(confirmedBurn = false): Promise<boolean> {
+async function rotateForFreeLimit(confirmedBurn = false, budgetScale = 1): Promise<boolean> {
   if (isOpenHopDisabled()) return false
   if (!rotationPromise) {
     rotationPromise = (async () => {
@@ -1627,7 +1629,7 @@ async function rotateForFreeLimit(confirmedBurn = false): Promise<boolean> {
           lastRotationError = 'egress rotation is disabled'
           return false
         }
-        const deadline = Date.now() + rotationBudgetMs()
+        const deadline = Date.now() + rotationBudgetMs(budgetScale)
         const canProbe = !probeDisabled()
         const before = canProbe
           ? await probeEgressIdentity().catch(() => undefined)
@@ -1643,7 +1645,7 @@ async function rotateForFreeLimit(confirmedBurn = false): Promise<boolean> {
         rotationWarpOff = false
         for (let attempt = 1; attempt <= tries; attempt++) {
           if (Date.now() >= deadline) {
-            lastRotationError = `rotation budget (${rotationBudgetMs()}ms) exhausted`
+            lastRotationError = `rotation budget (${rotationBudgetMs(budgetScale)}ms) exhausted`
             break
           }
           const hop = await performEgressHop(mode)
@@ -1656,7 +1658,7 @@ async function rotateForFreeLimit(confirmedBurn = false): Promise<boolean> {
             continue
           }
           if (Date.now() >= deadline) {
-            lastRotationError = `rotation budget (${rotationBudgetMs()}ms) exhausted`
+            lastRotationError = `rotation budget (${rotationBudgetMs(budgetScale)}ms) exhausted`
             break
           }
           const proxyAddress = selectedProxyAddress()
@@ -2126,8 +2128,10 @@ export async function openHopFetch(
     }
     throwIfAborted(signal)
     const confirmedBurn = isQuotaExhaustionResponse(response.status, text)
-    turboBudgetScale = rotations + 1
-    const rotated = await raceWithAbort(rotateForFreeLimit(confirmedBurn), signal)
+    const rotated = await raceWithAbort(
+      rotateForFreeLimit(confirmedBurn, rotations + 1),
+      signal,
+    )
     if (rotated) {
       hopStats.retries += 1
       failedRotations = 0
