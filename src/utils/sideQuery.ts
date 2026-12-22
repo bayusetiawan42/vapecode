@@ -4,7 +4,7 @@ import {
   getLastApiCompletionTimestamp,
   setLastApiCompletionTimestamp,
 } from '../bootstrap/state.js'
-import { STRUCTURED_OUTPUTS_BETA_HEADER } from '../constants/betas.js'
+import { EFFORT_BETA_HEADER, STRUCTURED_OUTPUTS_BETA_HEADER } from '../constants/betas.js'
 import type { QuerySource } from '../constants/querySource.js'
 import {
   getAttributionHeader,
@@ -59,6 +59,8 @@ export type SideQueryOptions = {
   thinking?: number | false
   /** Stop sequences — generation stops when any of these strings is emitted */
   stop_sequences?: string[]
+  /** Effort level (output_config.effort) for reasoning models. */
+  effort?: 'low' | 'medium' | 'high' | 'xhigh' | 'max'
   /** Attributes this call in tengu_api_success for COGS joining against reporting.sampling_calls. */
   querySource: QuerySource
 }
@@ -119,6 +121,7 @@ export async function sideQuery(opts: SideQueryOptions): Promise<BetaMessage> {
     temperature,
     thinking,
     stop_sequences,
+    effort,
   } = opts
 
   const client = await getAnthropicClient({
@@ -134,6 +137,9 @@ export async function sideQuery(opts: SideQueryOptions): Promise<BetaMessage> {
     !betas.includes(STRUCTURED_OUTPUTS_BETA_HEADER)
   ) {
     betas.push(STRUCTURED_OUTPUTS_BETA_HEADER)
+  }
+  if (effort && !betas.includes(EFFORT_BETA_HEADER)) {
+    betas.push(EFFORT_BETA_HEADER)
   }
 
   // Extract first user message text for fingerprint
@@ -187,7 +193,12 @@ export async function sideQuery(opts: SideQueryOptions): Promise<BetaMessage> {
       messages,
       ...(tools && { tools }),
       ...(tool_choice && { tool_choice }),
-      ...(output_format && { output_config: { format: output_format } }),
+      ...((output_format || effort) && {
+        output_config: {
+          ...(effort && { effort }),
+          ...(output_format && { format: output_format }),
+        },
+      }),
       ...(temperature !== undefined && { temperature }),
       ...(stop_sequences && { stop_sequences }),
       ...(thinkingConfig && { thinking: thinkingConfig }),

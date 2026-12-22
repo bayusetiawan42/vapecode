@@ -653,6 +653,7 @@ try {
     const body = requests[0].body
     assert.equal(body.temperature, 0)
     assert.equal(body.max_completion_tokens, 4096)
+    assert.equal(body.reasoning_effort, 'low', 'classifier uses low reasoning effort')
     assert.equal(body.tool_choice.function.name, 'classify_result')
     assert.ok(body.tools.some((t: any) => t.function?.name === 'classify_result'))
     assert.match(body.messages[0].content, /x-anthropic-billing-header: cc_version=0\.5\.3-opencode\./)
@@ -1113,6 +1114,26 @@ r = await yolo.classifyYoloAction(
 assert.equal(r.shouldBlock, false)
 assert.equal(requests.length, 2, 'stage1 yes escalates to stage2')
 assert.equal(r.stage, 'thinking')
+
+// 6. GrowthBook tengu_auto_mode_config.model is ignored: the classifier uses
+// the current session model at low reasoning effort.
+gbOverride({ tengu_auto_mode_config: { enabled: 'enabled', model: 'claude-opus-4-6[1m]', twoStageClassifier: true } })
+state.setMainLoopModelOverride('opencode/deepseek-v4.1-flash-free')
+requests = []
+callIdx = 5
+r = await yolo.classifyYoloAction(
+  [{ type: 'user', message: { role: 'user', content: 'hi' } }],
+  yolo.formatActionForClassifier('Bash', { command: 'ls' }),
+  [{ name: 'Bash', aliases: [], toAutoClassifierInput: (i) => i.command }],
+  ctx,
+  new AbortController().signal,
+)
+assert.equal(r.model, 'opencode/deepseek-v4.1-flash-free', 'GB model ignored; session model used')
+assert.equal(r.shouldBlock, false)
+assert.equal(requests.length, 1)
+assert.notEqual(requests[0].model, 'claude-opus-4-6')
+assert.equal(requests[0].model, 'deepseek-v4.1-flash-free')
+assert.equal(requests[0].reasoning_effort, 'low', 'classifier uses low reasoning effort')
 
 server.close()
 console.log('ANT_OK')

@@ -30,6 +30,7 @@ import { extractTextContent } from '../messages.js'
 import { resolveAntModel } from '../model/antModels.js'
 import { getMainLoopModel } from '../model/model.js'
 import { getAutoModeConfig } from '../settings/settings.js'
+import { modelSupportsEffort } from '../effort.js'
 import { sideQuery } from '../sideQuery.js'
 import { jsonStringify } from '../slowOperations.js'
 import { tokenCountWithEstimation } from '../tokens.js'
@@ -694,6 +695,16 @@ function getClassifierThinkingConfig(
 }
 
 /**
+ * Low reasoning effort for classifier calls on the OpenCode backend.
+ * Classifier requests are short yes/no decisions, so the current session
+ * model should run them at low effort instead of the provider default.
+ * The bridge reads `output_config.effort` and maps it per wire protocol.
+ */
+function getClassifierEffort(model: string): 'low' | undefined {
+  return modelSupportsEffort(model) ? 'low' : undefined
+}
+
+/**
  * XML classifier for auto mode security decisions. Supports three modes:
  *
  * 'both' (default): Stage 1 ("fast") runs first with max_tokens=64 and
@@ -754,6 +765,7 @@ async function classifyYoloActionXml(
   let stage1Opts: Parameters<typeof sideQuery>[0] | undefined
   const overallStart = Date.now()
   const [disableThinking, thinkingPadding] = getClassifierThinkingConfig(model)
+  const classifierEffort = getClassifierEffort(model)
 
   // Wrap transcript entries in <transcript> tags for the XML classifier.
   // Wrap all content (transcript + action) in <transcript> tags.
@@ -784,6 +796,7 @@ async function classifyYoloActionXml(
         skipSystemPromptPrefix: true,
         temperature: 0,
         thinking: disableThinking,
+        ...(classifierEffort && { effort: classifierEffort }),
         messages: [
           ...prefixMessages,
           { role: 'user' as const, content: stage1Content },
@@ -871,6 +884,7 @@ async function classifyYoloActionXml(
       skipSystemPromptPrefix: true,
       temperature: 0,
       thinking: disableThinking,
+      ...(classifierEffort && { effort: classifierEffort }),
       messages: [
         ...prefixMessages,
         { role: 'user' as const, content: stage2Content },
@@ -1130,6 +1144,7 @@ export async function classifyYoloAction(
     )
   }
   const [disableThinking, thinkingPadding] = getClassifierThinkingConfig(model)
+  const classifierEffort = getClassifierEffort(model)
   try {
     const start = Date.now()
     const sideQueryOpts = {
@@ -1145,6 +1160,7 @@ export async function classifyYoloAction(
       skipSystemPromptPrefix: true,
       temperature: 0,
       thinking: disableThinking,
+      ...(classifierEffort && { effort: classifierEffort }),
       messages: [
         ...prefixMessages,
         { role: 'user' as const, content: userContentBlocks },
@@ -1329,21 +1345,17 @@ type AutoModeConfig = {
 
 /**
  * Get the model for the classifier.
- * Env var takes precedence, then GrowthBook JSON config override,
- * then the main loop model.
+ * Env var takes precedence, then the current session (main loop) model.
+ * Vapecode: GrowthBook's `tengu_auto_mode_config.model` (e.g.
+ * `claude-opus-4-6[1m]`) is ignored — the classifier must use the model the
+ * session is actually talking to, otherwise it points at an Anthropic model
+ * that isn't reachable on the OpenCode backend.
  */
 function getClassifierModel(): string {
   // Vapecode: official Claude Code 2.1.302+ honors this override for all
   // users, not only Anthropic-internal ones.
   const envModel = process.env.CLAUDE_CODE_AUTO_MODE_MODEL
   if (envModel) return envModel
-  const config = getFeatureValue_CACHED_MAY_BE_STALE(
-    'tengu_auto_mode_config',
-    {} as AutoModeConfig,
-  )
-  if (config?.model) {
-    return config.model
-  }
   return getMainLoopModel()
 }
 
