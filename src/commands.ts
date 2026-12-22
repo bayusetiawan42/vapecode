@@ -126,6 +126,7 @@ import permissions from './commands/permissions/index.js'
 import plan from './commands/plan/index.js'
 import yolo from './commands/yolo/index.js'
 import zenMode from './commands/zen-mode/index.js'
+import openhopTurbo from './commands/openhop-turbo/index.js'
 import vodkaMode from './commands/vodka-mode/index.js'
 import openhopStats from './commands/openhop-stats/index.js'
 import fast from './commands/fast/index.js'
@@ -308,6 +309,7 @@ const COMMANDS = memoize((): Command[] => [
   plan,
   yolo,
   zenMode,
+  openhopTurbo,
   vodkaMode,
   openhopStats,
   privacySettings,

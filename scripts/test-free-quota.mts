@@ -45,10 +45,20 @@ if (process.platform === 'win32') {
 let freeLimitHits = 0
 let freeLimitRetryAfterHits = 0
 let goActiveHits = 0
+let turboLimitHits = 0
+let turboAlwaysHits = 0
 const requestBodies: string[] = []
 const traceQueue: Array<{ ip: string; warp?: string }> = []
+let traceFallbackCounter = 0
 const traceServer = createHttpServer((_req, res) => {
-  const entry = traceQueue.shift() ?? { ip: '2a09:bac5:1111:2222::1', warp: 'on' }
+  let entry = traceQueue.shift()
+  if (!entry) {
+    traceFallbackCounter += 1
+    entry = {
+      ip: `2a09:bac5:9000:${traceFallbackCounter.toString(16).padStart(4, '0')}::1`,
+      warp: 'on',
+    }
+  }
   res.writeHead(200, { 'content-type': 'text/plain' })
   res.end(`fl=1\nip=${entry.ip}\nwarp=${entry.warp ?? 'on'}\ncolo=SJC\n`)
 })
@@ -93,6 +103,18 @@ const upstreamServer = createHttpServer(async (req, res) => {
     goActiveHits += 1
     res.writeHead(429, { 'content-type': 'application/json' })
     res.end(JSON.stringify(GO_ACTIVE_BODY))
+    return
+  }
+  if (body.includes('turbo limit always')) {
+    turboAlwaysHits += 1
+    res.writeHead(429, { 'content-type': 'application/json' })
+    res.end(JSON.stringify(FREE_USAGE_LIMIT_BODY))
+    return
+  }
+  if (body.includes('turbo limit please') && turboLimitHits < 6) {
+    turboLimitHits += 1
+    res.writeHead(429, { 'content-type': 'application/json' })
+    res.end(JSON.stringify(FREE_USAGE_LIMIT_BODY))
     return
   }
   if (body.includes('free limit retry-after') && freeLimitRetryAfterHits === 0) {
@@ -347,6 +369,159 @@ try {
   assert.equal(identity.isBurnedBlock(before5), false)
   console.log('PASS exhausted free limit without rotation returns non-retryable 429')
   process.env.VAPECODE_OPENHOP_ROTATION = 'warp'
+
+  // 6. Turbo mode resolution: explicit env wins; otherwise the global config
+  //    default (openhopTurboMode: true) applies.
+  const savedNodeEnv = process.env.NODE_ENV
+  const savedTurboEnv = process.env.VAPECODE_OPENHOP_TURBO
+  process.env.NODE_ENV = 'test'
+  for (const value of ['1', 'true', 'on', 'TRUE', ' On ']) {
+    process.env.VAPECODE_OPENHOP_TURBO = value
+    assert.equal(egress.isOpenHopTurboModeEnabled(), true, `turbo env ${JSON.stringify(value)}`)
+  }
+  for (const value of ['0', 'false', 'off', 'FALSE', ' Off ']) {
+    process.env.VAPECODE_OPENHOP_TURBO = value
+    assert.equal(egress.isOpenHopTurboModeEnabled(), false, `turbo env ${JSON.stringify(value)}`)
+  }
+  delete process.env.VAPECODE_OPENHOP_TURBO
+  assert.equal(egress.isOpenHopTurboModeEnabled(), true)
+  // Env off overrides config true.
+  process.env.VAPECODE_OPENHOP_TURBO = 'off'
+  assert.equal(egress.isOpenHopTurboModeEnabled(), false)
+  delete process.env.VAPECODE_OPENHOP_TURBO
+  if (savedNodeEnv === undefined) delete process.env.NODE_ENV
+  else process.env.NODE_ENV = savedNodeEnv
+  if (savedTurboEnv === undefined) delete process.env.VAPECODE_OPENHOP_TURBO
+  else process.env.VAPECODE_OPENHOP_TURBO = savedTurboEnv
+  console.log('PASS isOpenHopTurboModeEnabled honors env overrides and global-config default')
+
+  // 7. Turbo ON (default unlimited): FreeUsageLimitError rotates past the old
+  //    cap of 3 rotations until the upstream succeeds.
+  identity.clearBurnedBlocks()
+  turboLimitHits = 0
+  resetTrace()
+  process.env.VAPECODE_OPENHOP_TURBO = '1'
+  delete process.env.VAPECODE_OPENHOP_MAX_ROTATIONS
+  const epochBefore7 = egress.getEgressRotationEpoch()
+  const statsBefore7 = egress.getOpenHopStats()
+  const turboMarker = 'turbo limit please'
+  const hitsBefore7 = requestBodies.filter(body => body.includes(turboMarker)).length
+  const hopsBefore7 = warpHopCount()
+  response = await post(turboMarker)
+  assert.equal(response.status, 200)
+  await response.text()
+  const hitsAfter7 = requestBodies.filter(body => body.includes(turboMarker)).length
+  const statsAfter7 = egress.getOpenHopStats()
+  assert.equal(turboLimitHits, 6)
+  assert.equal(hitsAfter7 - hitsBefore7, 7)
+  assert(statsAfter7.retries >= statsBefore7.retries + 6)
+  assert(statsAfter7.freeLimitHits >= statsBefore7.freeLimitHits + 6)
+  assert(egress.getEgressRotationEpoch() >= epochBefore7 + 6)
+  assert(warpHopCount() >= hopsBefore7 + 6)
+  console.log('PASS turbo mode rotates past the default cap until upstream succeeds')
+
+  // 8. Turbo OFF restores the default cap: fail fast after 3 rotations with a
+  //    non-retryable 429.
+  identity.clearBurnedBlocks()
+  turboAlwaysHits = 0
+  resetTrace()
+  process.env.VAPECODE_OPENHOP_TURBO = 'off'
+  delete process.env.VAPECODE_OPENHOP_MAX_ROTATIONS
+  const alwaysMarker = 'turbo limit always'
+  const alwaysHitsBefore8 = requestBodies.filter(body => body.includes(alwaysMarker)).length
+  const epochBefore8 = egress.getEgressRotationEpoch()
+  response = await post(alwaysMarker)
+  assert.equal(response.status, 429)
+  assert.equal(response.headers.get('x-should-retry'), 'false')
+  await response.text()
+  const alwaysHitsAfter8 = requestBodies.filter(body => body.includes(alwaysMarker)).length
+  assert.equal(alwaysHitsAfter8 - alwaysHitsBefore8, 4)
+  assert.equal(turboAlwaysHits, 4)
+  assert.equal(egress.getEgressRotationEpoch(), epochBefore8 + 3)
+  console.log('PASS turbo off caps rotations at 3 and returns non-retryable 429')
+
+  // 9. Explicit VAPECODE_OPENHOP_MAX_ROTATIONS still wins over turbo ON.
+  identity.clearBurnedBlocks()
+  turboAlwaysHits = 0
+  resetTrace()
+  process.env.VAPECODE_OPENHOP_TURBO = '1'
+  process.env.VAPECODE_OPENHOP_MAX_ROTATIONS = '1'
+  const epochBefore9 = egress.getEgressRotationEpoch()
+  response = await post(alwaysMarker)
+  assert.equal(response.status, 429)
+  assert.equal(response.headers.get('x-should-retry'), 'false')
+  await response.text()
+  assert.equal(turboAlwaysHits, 2)
+  assert.equal(egress.getEgressRotationEpoch(), epochBefore9 + 1)
+  process.env.VAPECODE_OPENHOP_MAX_ROTATIONS = '2'
+  delete process.env.VAPECODE_OPENHOP_TURBO
+  console.log('PASS explicit VAPECODE_OPENHOP_MAX_ROTATIONS overrides turbo mode')
+
+  // 10. FreeLimitGoActiveError still returns non-retryable without rotation
+  //     when turbo mode is ON.
+  identity.clearBurnedBlocks()
+  goActiveHits = 0
+  resetTrace()
+  process.env.VAPECODE_OPENHOP_TURBO = '1'
+  delete process.env.VAPECODE_OPENHOP_MAX_ROTATIONS
+  const epochBefore10 = egress.getEgressRotationEpoch()
+  const hopsBefore10 = warpHopCount()
+  const statsBefore10 = egress.getOpenHopStats()
+  const goActiveHitsBefore10 = requestBodies.filter(body => body.includes('go active please')).length
+  response = await post('go active please')
+  assert.equal(response.status, 429)
+  assert.equal(response.headers.get('x-should-retry'), 'false')
+  const goBodyTurbo = await response.json()
+  assert.equal(goBodyTurbo.error.type, 'FreeLimitGoActiveError')
+  assert.equal(goActiveHits, 1)
+  assert.equal(
+    requestBodies.filter(body => body.includes('go active please')).length,
+    goActiveHitsBefore10 + 1,
+  )
+  assert.equal(warpHopCount(), hopsBefore10)
+  assert.equal(egress.getEgressRotationEpoch(), epochBefore10)
+  assert.equal(identity.burnedBlockCount(), 0)
+  assert.equal(egress.getOpenHopStats().freeLimitHits, statsBefore10.freeLimitHits)
+  process.env.VAPECODE_OPENHOP_MAX_ROTATIONS = '2'
+  delete process.env.VAPECODE_OPENHOP_TURBO
+  console.log('PASS turbo mode leaves FreeLimitGoActiveError non-retryable with no rotation')
+
+  // 11. /openhop-turbo command toggles AppState and (under NODE_ENV=test)
+  //     only the in-memory TEST_GLOBAL_CONFIG_FOR_TESTING.
+  const configModule = await import('../src/utils/config.ts')
+  const turboCommand = await import('../src/commands/openhop-turbo/openhopTurbo.ts')
+  const commandNodeEnv = process.env.NODE_ENV
+  process.env.NODE_ENV = 'test'
+  try {
+    const fakeState: { openhopTurboMode: boolean } = { openhopTurboMode: true }
+    const context: any = {
+      getAppState: () => fakeState,
+      setAppState: (updater: (prev: any) => any) => {
+        Object.assign(fakeState, updater(fakeState))
+      },
+    }
+    let result = await turboCommand.call('off', context)
+    assert.equal(result.type, 'text')
+    assert.equal(fakeState.openhopTurboMode, false)
+    assert.equal(configModule.getGlobalConfig().openhopTurboMode, false)
+    result = await turboCommand.call('on', context)
+    assert.equal(result.type, 'text')
+    assert.equal(fakeState.openhopTurboMode, true)
+    assert.equal(configModule.getGlobalConfig().openhopTurboMode, true)
+    result = await turboCommand.call('toggle', context)
+    assert.equal(fakeState.openhopTurboMode, false)
+    result = await turboCommand.call('bogus', context)
+    assert.equal(result.type, 'text')
+    assert.match((result as any).value, /Usage: \/openhop-turbo/)
+    assert.equal(fakeState.openhopTurboMode, false)
+    // Restore the test global config default.
+    configModule.saveGlobalConfig(current => ({ ...current, openhopTurboMode: true }))
+    assert.equal(configModule.getGlobalConfig().openhopTurboMode, true)
+  } finally {
+    if (commandNodeEnv === undefined) delete process.env.NODE_ENV
+    else process.env.NODE_ENV = commandNodeEnv
+  }
+  console.log('PASS /openhop-turbo toggles AppState and global config')
 
   console.log('Recorded decision: free model quota is per-egress on anonymous FreeUsageLimitError (rotatable); FreeLimitGoActiveError is a workspace/plan model-selection refusal and must not rotate.')
 

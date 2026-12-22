@@ -120,6 +120,7 @@ export function Config({
   const mainLoopModel = useAppState(s => s.mainLoopModel);
   const verbose = useAppState(s_0 => s_0.verbose);
   const zenMode = useAppState(s_0 => s_0.zenMode);
+  const openhopTurboMode = useAppState(s_5 => s_5.openhopTurboMode);
   const thinkingEnabled = useAppState(s_1 => s_1.thinkingEnabled);
   const isFastMode = useAppState(s_2 => isFastModeEnabled() ? s_2.fastMode : false);
   const promptSuggestionEnabled = useAppState(s_3 => s_3.promptSuggestionEnabled);
@@ -157,6 +158,7 @@ export function Config({
       mainLoopModelForSession: s_4.mainLoopModelForSession,
       verbose: s_4.verbose,
       zenMode: s_4.zenMode,
+      openhopTurboMode: s_4.openhopTurboMode,
       thinkingEnabled: s_4.thinkingEnabled,
       fastMode: s_4.fastMode,
       promptSuggestionEnabled: s_4.promptSuggestionEnabled,
@@ -285,6 +287,33 @@ export function Config({
       return {
         ...prev_2,
         zenMode: value_0
+      };
+    });
+  }
+  function onChangeOpenHopTurboMode(value_0: boolean): void {
+    saveGlobalConfig(current => ({
+      ...current,
+      openhopTurboMode: value_0
+    }));
+    setGlobalConfig({
+      ...getGlobalConfig(),
+      openhopTurboMode: value_0
+    });
+    setAppState(prev_1 => ({
+      ...prev_1,
+      openhopTurboMode: value_0
+    }));
+    setChanges(prev_2 => {
+      if ('openhopTurboMode' in prev_2) {
+        const {
+          openhopTurboMode: openhopTurboMode_0,
+          ...rest_0
+        } = prev_2;
+        return rest_0;
+      }
+      return {
+        ...prev_2,
+        openhopTurboMode: value_0
       };
     });
   }
@@ -472,6 +501,12 @@ export function Config({
     value: zenMode,
     type: 'boolean',
     onChange: onChangeZenMode
+  }, {
+    id: 'openhopTurboMode',
+    label: 'OpenHop Turbo Mode',
+    value: openhopTurboMode,
+    type: 'boolean',
+    onChange: onChangeOpenHopTurboMode
   }, {
     id: 'terminalProgressBarEnabled',
     label: 'Terminal progress bar',
@@ -1266,6 +1301,7 @@ export function Config({
       mainLoopModelForSession: ia.mainLoopModelForSession,
       verbose: ia.verbose,
       zenMode: ia.zenMode,
+      openhopTurboMode: ia.openhopTurboMode,
       thinkingEnabled: ia.thinkingEnabled,
       fastMode: ia.fastMode,
       promptSuggestionEnabled: ia.promptSuggestionEnabled,

@@ -2903,6 +2903,7 @@ async function run(): Promise<CommanderCommand> {
       agentNameRegistry: new Map(),
       verbose: verbose ?? getGlobalConfig().verbose ?? false,
       zenMode: getGlobalConfig().zenMode ?? true,
+      openhopTurboMode: getGlobalConfig().openhopTurboMode ?? true,
       mainLoopModel: initialMainLoopModel,
       mainLoopModelForSession: null,
       isBriefOnly: initialIsBriefOnly,

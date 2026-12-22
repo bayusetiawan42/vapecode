@@ -90,6 +90,7 @@ export type AppState = DeepImmutable<{
   settings: SettingsJson
   verbose: boolean
   zenMode: boolean
+  openhopTurboMode: boolean
   mainLoopModel: ModelSetting
   mainLoopModelForSession: ModelSetting
   statusLineText: string | undefined
@@ -472,6 +473,7 @@ export function getDefaultAppState(): AppState {
     agentNameRegistry: new Map(),
     verbose: false,
     zenMode: true,
+    openhopTurboMode: true,
     mainLoopModel: null, // alias, full name (as with --model or env var), or null (default)
     mainLoopModelForSession: null,
     statusLineText: undefined,

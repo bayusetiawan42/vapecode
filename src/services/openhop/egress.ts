@@ -7,6 +7,7 @@ import { fetch as undiciFetch, ProxyAgent, type Dispatcher } from 'undici'
 import { findWarpCli, hopWarpOnce, repairWarpConnection } from './warp.js'
 import { hopTorOnce, parseHostPort, torControlAddress } from './tor.js'
 import { burnedBlockCount, isBurnedBlock, markBurnedBlock, normalizeEgressBlock, parseCloudflareTrace, type EgressIdentity } from './identity.js'
+import { getGlobalConfig } from '../../utils/config.js'
 
 const DEFAULT_WARP_SOCKS = '127.0.0.1:40000'
 const DEFAULT_TOR_SOCKS = '127.0.0.1:9050'
@@ -14,6 +15,10 @@ const WARP_RECHECK_MS = 30_000
 const WARP_RECOVERY_COOLDOWN_MS = 10_000
 const DEFAULT_MAX_FREE_LIMIT_ROTATIONS = 3
 const DEFAULT_HOP_TRIES = 8
+const TURBO_HOP_TRIES = 50
+const TURBO_BASE_BUDGET_MS = 10 * 60_000
+const TURBO_MAX_FAILED_ROTATIONS = 60
+let turboBudgetScale = 1
 interface TraceEndpoint {
   host: string
   port: number
@@ -214,6 +219,19 @@ function isOpenHopDisabled(): boolean {
     process.env.VAPECODE_OPENHOP_DISABLE === '1' ||
     process.env.VAPECODE_OPENHOP_DISABLE === 'true'
   )
+}
+
+export function isOpenHopTurboModeEnabled(): boolean {
+  const raw = process.env.VAPECODE_OPENHOP_TURBO?.trim().toLowerCase()
+  if (raw === '0' || raw === 'false' || raw === 'off') return false
+  if (raw === '1' || raw === 'true' || raw === 'on') return true
+  try {
+    return getGlobalConfig().openhopTurboMode !== false
+  } catch {
+    // getGlobalConfig() throws before enableConfigs() runs in standalone
+    // scripts/tests; fall back to non-turbo to preserve legacy test hooks.
+    return false
+  }
 }
 
 function isBunRuntime(): boolean {
@@ -1521,9 +1539,13 @@ async function pauseBeforeNextHop(
 
 function hopTries(): number {
   const raw = Number(process.env.VAPECODE_OPENHOP_HOP_TRIES)
-  return Number.isFinite(raw) && raw > 0
-    ? Math.min(Math.floor(raw), 10)
-    : DEFAULT_HOP_TRIES
+  if (Number.isFinite(raw) && raw > 0) return Math.min(Math.floor(raw), 10)
+  return isOpenHopTurboModeEnabled() ? TURBO_HOP_TRIES : DEFAULT_HOP_TRIES
+}
+
+function turboCanRotate(): boolean {
+  if (rotationMode() === 'none') return false
+  return Boolean(findWarpCli()) || Boolean(process.env.VAPECODE_OPENHOP_TOR_CONTROL?.trim())
 }
 
 function applyFreshEgress(): void {
@@ -1551,7 +1573,12 @@ function probeDisabled(): boolean {
 
 function rotationBudgetMs(): number {
   const raw = Number(process.env.VAPECODE_OPENHOP_ROTATION_BUDGET_MS)
-  return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_ROTATION_BUDGET_MS
+  if (Number.isFinite(raw) && raw > 0) return raw
+  // Turbo rotates indefinitely: grow the per-attempt budget with each rotation
+  // instead of ending rotation on a fixed deadline.
+  return isOpenHopTurboModeEnabled()
+    ? TURBO_BASE_BUDGET_MS * Math.min(turboBudgetScale, 144)
+    : DEFAULT_ROTATION_BUDGET_MS
 }
 
 /**
@@ -1733,8 +1760,9 @@ function isFreeLimitResponse(
 
 function maxFreeLimitRotations(): number {
   const raw = Number(process.env.VAPECODE_OPENHOP_MAX_ROTATIONS)
-  return Number.isFinite(raw) && raw >= 0
-    ? Math.floor(raw)
+  if (Number.isFinite(raw) && raw >= 0) return Math.floor(raw)
+  return isOpenHopTurboModeEnabled()
+    ? Number.POSITIVE_INFINITY
     : DEFAULT_MAX_FREE_LIMIT_ROTATIONS
 }
 
@@ -1933,11 +1961,13 @@ export async function openHopFetch(
   throwIfAborted(signal)
   const prepared = normalizeFetchInput(input, init)
   const maxRotations = maxFreeLimitRotations()
+  const turbo = isOpenHopTurboModeEnabled()
   const proactive = maybeProactiveRotate()
   if (proactive) {
     await raceWithAbort(proactive, signal).catch(() => false)
   }
   await rotateIfCurrentBlockBurned(signal).catch(() => undefined)
+  let failedRotations = 0
   for (let rotations = 0; ; rotations++) {
     throwIfAborted(signal)
     hopStats.fetchRequests += 1
@@ -2010,9 +2040,22 @@ export async function openHopFetch(
     }
     throwIfAborted(signal)
     const confirmedBurn = isQuotaExhaustionResponse(response.status, text)
+    turboBudgetScale = rotations + 1
     const rotated = await raceWithAbort(rotateForFreeLimit(confirmedBurn), signal)
-    if (rotated) hopStats.retries += 1
-    if (!rotated) {
+    if (rotated) {
+      hopStats.retries += 1
+      failedRotations = 0
+    } else {
+      failedRotations += 1
+    }
+    // Turbo never surfaces a free-limit 429 while rotation can still make
+    // progress; give up only when rotation is disabled or keeps failing.
+    if (
+      !rotated &&
+      (!turbo ||
+        failedRotations >= TURBO_MAX_FAILED_ROTATIONS ||
+        !turboCanRotate())
+    ) {
       headers.set('x-should-retry', 'false')
       return trackActiveResponse(
         new Response(text, {

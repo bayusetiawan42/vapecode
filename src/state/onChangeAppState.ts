@@ -151,6 +151,18 @@ export function onChangeAppState({
     }))
   }
 
+  // openhopTurboMode
+  if (
+    newState.openhopTurboMode !== oldState.openhopTurboMode &&
+    getGlobalConfig().openhopTurboMode !== newState.openhopTurboMode
+  ) {
+    const openhopTurboMode = newState.openhopTurboMode
+    saveGlobalConfig(current => ({
+      ...current,
+      openhopTurboMode,
+    }))
+  }
+
   // tungstenPanelVisible (ant-only tmux panel sticky toggle)
   if (process.env.USER_TYPE === 'ant') {
     if (
