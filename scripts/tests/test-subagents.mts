@@ -490,6 +490,44 @@ check('denyInsteadOfPrompting: converts ask to deny', async () => {
   assert.equal(asked.behavior, 'ask')
 })
 
+// --- Agent panel UI (CCNVFA 2026-12-23, official 2.1.181/199/232/268/328) ---
+check('panel: visible tasks exclude panel agents from pill, hide completed', async () => {
+  // @ts-expect-error -- runtime module under src/
+  const { getVisibleAgentTasks, collapsePanelRows, panelWindow, sanitizePanelText, PANEL_MAX_ROWS } =
+    await import('../../src/components/CoordinatorAgentStatus.tsx')
+  // @ts-expect-error -- runtime module under src/
+  const { getPillLabel } = await import('../../src/tasks/pillLabel.ts')
+  const mk = (id: string, i: number, status = 'running', extra: any = {}) => ({
+    id, type: 'local_agent', agentType: 'general-purpose', status,
+    startTime: i * 1000, description: `d${i}`, pendingMessages: [], retain: false, ...extra,
+  })
+  const tasks: any = {
+    a: mk('a', 0), b: mk('b', 1, 'completed'), c: mk('c', 2, 'failed'), d: mk('d', 3, 'running', { retain: true }),
+    m: { ...mk('m', 4), agentType: 'main-session' },
+  }
+  const vis = getVisibleAgentTasks(tasks)
+  assert.deepEqual(vis.map((t: any) => t.id), ['a', 'c', 'd']) // completed hidden (2.1.232), main excluded
+  assert.equal(PANEL_MAX_ROWS, 5)
+  // Window: 8 rows, selection at end -> last 5, 3 above, 0 below (2.1.181)
+  const eight = Array.from({ length: 8 }, (_, i) => mk(`t${i}`, i))
+  const win = panelWindow(eight as any, 7)
+  assert.deepEqual(win.slice.map((t: any) => t.id), ['t3', 't4', 't5', 't6', 't7'])
+  assert.equal(win.above, 3)
+  assert.equal(win.below, 0)
+  const win0 = panelWindow(eight as any, 0)
+  assert.deepEqual(win0.slice.map((t: any) => t.id), ['t0', 't1', 't2', 't3', 't4'])
+  assert.equal(win0.below, 3)
+  // Idle collapse: >5 with surplus terminal -> summary count (2.1.199)
+  const mixed = [...Array.from({ length: 3 }, (_, i) => mk(`r${i}`, i)), ...Array.from({ length: 5 }, (_, i) => mk(`i${i}`, 3 + i, 'failed'))]
+  const collapsed = collapsePanelRows(mixed as any, false)
+  assert.equal(collapsed.rows.length, 5)
+  assert.equal(collapsed.idleFolded, 3)
+  assert.equal(sanitizePanelText('a\nb\tc\x01d'), 'a b cd')
+  // Pill: homogeneous keeps label; mixed is one unified count (2.1.328)
+  assert.equal(getPillLabel([mk('x', 0) as any]), '1 local agent')
+  assert.equal(getPillLabel([mk('x', 0) as any, { id: 's', type: 'local_bash', kind: 'shell' } as any]), '2 background tasks')
+})
+
 await checkChain
 restoreEnv()
 console.log(`\n${passed} checks passed`)

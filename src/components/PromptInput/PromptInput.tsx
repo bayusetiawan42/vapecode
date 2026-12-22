@@ -323,7 +323,13 @@ function PromptInput({
   const isFastMode = useAppState(s => isFastModeEnabled() ? s.fastMode : false);
   const effortValue = useAppState(s => s.effortValue);
   const viewedTeammate = getViewedTeammateTask(store.getState());
-  const viewingAgentName = viewedTeammate?.identity.agentName;
+  // Official 2.1.251: while viewing a background subagent (panel task),
+  // the placeholder reads `Message @name…`. Local-agent tasks aren't
+  // teammates, so resolve the name via agentNameRegistry (same reverse
+  // lookup as useSwarmBanner / CoordinatorAgentStatus).
+  const viewedAgentTask = viewingAgentTaskId && tasks[viewingAgentTaskId]?.type === 'local_agent' ? tasks[viewingAgentTaskId] : undefined;
+  const viewedAgentRegistryName = viewedAgentTask ? [...store.getState().agentNameRegistry].find(([, id]) => id === viewedAgentTask.id)?.[0] : undefined;
+  const viewingAgentName = viewedTeammate?.identity.agentName ?? viewedAgentRegistryName ?? viewedAgentTask?.agentType;
   // identity.color is typed as `string | undefined` (not AgentColorName) because
   // teammate identity comes from file-based config. Validate before casting to
   // ensure we only use valid color names (falls back to cyan if invalid).
@@ -386,7 +392,7 @@ function PromptInput({
   // exist. When only local_agent tasks are running (coordinator/fork mode), the
   // pill is absent, so the -1 sentinel would leave nothing visually selected.
   // In that case, skip -1 and treat 0 as the minimum selectable index.
-  const hasBgTaskPill = useMemo(() => Object.values(tasks).some(t => isBackgroundTask(t) && !("external" === 'ant' && isPanelAgentTask(t))), [tasks]);
+  const hasBgTaskPill = useMemo(() => Object.values(tasks).some(t => isBackgroundTask(t) && !isPanelAgentTask(t)), [tasks]);
   const minCoordinatorIndex = hasBgTaskPill ? -1 : 0;
   // Clamp index when tasks complete and the list shrinks beneath the cursor
   useEffect(() => {
@@ -455,7 +461,7 @@ function PromptInput({
   // Panel shows retained-completed agents too (getVisibleAgentTasks), so the
   // pill must stay navigable whenever the panel has rows — not just when
   // something is running.
-  const tasksFooterVisible = (runningTaskCount > 0 || "external" === 'ant' && coordinatorTaskCount > 0) && !shouldHideTasksFooter(tasks, showSpinnerTree);
+  const tasksFooterVisible = (runningTaskCount > 0 || coordinatorTaskCount > 1) && !shouldHideTasksFooter(tasks, showSpinnerTree);
   const teamsFooterVisible = cachedTeams.length > 0;
   const footerItems = useMemo(() => [tasksFooterVisible && 'tasks', tmuxFooterVisible && 'tmux', bagelFooterVisible && 'bagel', teamsFooterVisible && 'teams', bridgeFooterVisible && 'bridge', companionFooterVisible && 'companion'].filter(Boolean) as FooterItem[], [tasksFooterVisible, tmuxFooterVisible, bagelFooterVisible, teamsFooterVisible, bridgeFooterVisible, companionFooterVisible]);
 
@@ -1629,7 +1635,7 @@ function PromptInput({
   useKeybindings({
     'footer:up': () => {
       // ↑ scrolls within the coordinator task list before leaving the pill
-      if (tasksSelected && "external" === 'ant' && coordinatorTaskCount > 0 && coordinatorTaskIndex > minCoordinatorIndex) {
+      if (tasksSelected && coordinatorTaskCount > 1 && coordinatorTaskIndex > minCoordinatorIndex) {
         setCoordinatorTaskIndex(prev => prev - 1);
         return;
       }
@@ -1637,7 +1643,7 @@ function PromptInput({
     },
     'footer:down': () => {
       // ↓ scrolls within the coordinator task list, never leaves the pill
-      if (tasksSelected && "external" === 'ant' && coordinatorTaskCount > 0) {
+      if (tasksSelected && coordinatorTaskCount > 1) {
         if (coordinatorTaskIndex < coordinatorTaskCount - 1) {
           setCoordinatorTaskIndex(prev => prev + 1);
         }
@@ -1687,12 +1693,22 @@ function PromptInput({
               const teammate = inProcessTeammates[teammateFooterIndex - 1];
               if (teammate) enterTeammateView(teammate.id, setAppState);
             }
-          } else if (coordinatorTaskIndex === 0 && coordinatorTaskCount > 0) {
+          } else if (coordinatorTaskIndex === 0 && coordinatorTaskCount > 1) {
             exitTeammateView(setAppState);
           } else {
-            const selectedTaskId = getVisibleAgentTasks(tasks)[coordinatorTaskIndex - 1]?.id;
-            if (selectedTaskId) {
-              enterTeammateView(selectedTaskId, setAppState);
+            // Official 2.1.314: resolve from fresh state so a burst
+            // (↓+Enter in one packet) acts on the CURRENT row, not the
+            // closure-captured previous one.
+            let opened = false;
+            setAppState(prev => {
+              const idx = prev.coordinatorTaskIndex;
+              const taskId = getVisibleAgentTasks(prev.tasks)[idx - 1]?.id;
+              if (taskId) opened = true;
+              return prev;
+            });
+            if (opened) {
+              const taskId = getVisibleAgentTasks(store.getState().tasks)[store.getState().coordinatorTaskIndex - 1]?.id;
+              if (taskId) enterTeammateView(taskId, setAppState);
             } else {
               setShowBashesDialog(true);
               selectFooterItem(null);
@@ -1726,14 +1742,19 @@ function PromptInput({
       selectFooterItem(null);
     },
     'footer:close': () => {
-      if (tasksSelected && coordinatorTaskIndex >= 1) {
-        const task = getVisibleAgentTasks(tasks)[coordinatorTaskIndex - 1];
+      // Official 2.1.314/2.1.281: resolve task from fresh store state (burst
+      // input must hit the current row), and when the selected row IS the
+      // viewed agent the bound key types into the steering input — never a
+      // hardcoded literal (2.1.284: rebound keys must type themselves).
+      const fresh = store.getState();
+      const freshIndex = fresh.coordinatorTaskIndex;
+      if (tasksSelected && freshIndex >= 1) {
+        const task = getVisibleAgentTasks(fresh.tasks)[freshIndex - 1];
         if (!task) return false;
-        // When the selected row IS the viewed agent, 'x' types into the
-        // steering input. Any other row — dismiss it.
-        if (viewSelectionMode === 'viewing-agent' && task.id === viewingAgentTaskId) {
-          onChange(input.slice(0, cursorOffset) + 'x' + input.slice(cursorOffset));
-          setCursorOffset(cursorOffset + 1);
+        if (fresh.viewSelectionMode === 'viewing-agent' && task.id === fresh.viewingAgentTaskId) {
+          const closeKey = keybindingContext?.getDisplayText('footer:close', 'Footer')?.toLowerCase() ?? 'x';
+          onChange(input.slice(0, cursorOffset) + closeKey + input.slice(cursorOffset));
+          setCursorOffset(cursorOffset + closeKey.length);
           return;
         }
         stopOrDismissAgent(task.id, setAppState);

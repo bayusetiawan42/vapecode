@@ -18,6 +18,7 @@ import { enterTeammateView, exitTeammateView } from '../state/teammateViewHelper
 import { isPanelAgentTask, type LocalAgentTaskState } from '../tasks/LocalAgentTask/LocalAgentTask.js';
 import { formatDuration, formatNumber } from '../utils/ui/format.js';
 import { evictTerminalTask } from '../utils/task/framework.js';
+import { useShortcutDisplay } from '../keybindings/useShortcutDisplay.js';
 import { isTerminalStatus } from './tasks/taskStatusUtils.js';
 
 /**
@@ -27,9 +28,61 @@ import { isTerminalStatus } from './tasks/taskStatusUtils.js';
  * evictAfter !== 0 check handles immediate dismiss (x key) without making
  * the filter time-dependent. Shared by panel render, useCoordinatorTaskCount,
  * and index resolvers so the math can't drift.
+ *
+ * Official 2.1.232: completed subagents hide immediately (they stay in
+ * /tasks until cleanup). Failed/killed keep the 30s grace so the user
+ * sees what happened; a retained/viewed task always stays visible.
  */
 export function getVisibleAgentTasks(tasks: AppState['tasks']): LocalAgentTaskState[] {
-  return Object.values(tasks).filter((t): t is LocalAgentTaskState => isPanelAgentTask(t) && t.evictAfter !== 0).sort((a, b) => a.startTime - b.startTime);
+  return Object.values(tasks)
+    .filter((t): t is LocalAgentTaskState => isPanelAgentTask(t) && t.evictAfter !== 0)
+    .filter(t => !(t.status === 'completed' && !t.retain))
+    .sort((a, b) => a.startTime - b.startTime);
+}
+
+/** Max agent rows shown at once (official 2.1.181); +1 for the `main` row. */
+export const PANEL_MAX_ROWS = 5;
+
+/**
+ * Collapse panel rows for display, official 2.1.199: idle surplus agents
+ * fold into one summary row instead of vanishing while others still work.
+ * Running agents always get their own row; terminal idle agents beyond
+ * the cap collapse to `… N idle` (expandable via Enter on the summary).
+ * Returns rows to render + count folded into the summary.
+ */
+export function collapsePanelRows(
+  tasks: LocalAgentTaskState[],
+  expanded: boolean,
+): { rows: LocalAgentTaskState[]; idleFolded: number } {
+  if (expanded || tasks.length <= PANEL_MAX_ROWS) return { rows: tasks, idleFolded: 0 };
+  const running = tasks.filter(t => !isTerminalStatus(t.status));
+  const idle = tasks.filter(t => isTerminalStatus(t.status));
+  const slots = Math.max(0, PANEL_MAX_ROWS - running.length);
+  const shownIdle = idle.slice(0, slots);
+  return { rows: [...running, ...shownIdle].sort((a, b) => a.startTime - b.startTime), idleFolded: idle.length - shownIdle.length };
+}
+
+/**
+ * Window of rows to render around the selected index (official 2.1.181:
+ * 5-row cap with scroll hints; 2.1.232: `↓ N more` indicator). Pure —
+ * unit-testable. `selected` is 0-based over `rows` (agent rows only;
+ * the `main` row is always rendered above).
+ */
+export function panelWindow(
+  rows: LocalAgentTaskState[],
+  selected: number,
+  max = PANEL_MAX_ROWS,
+): { slice: LocalAgentTaskState[]; start: number; above: number; below: number } {
+  if (rows.length <= max) return { slice: rows, start: 0, above: 0, below: 0 };
+  const sel = Math.min(Math.max(selected, 0), rows.length - 1);
+  let start = Math.min(Math.max(sel - Math.floor(max / 2), 0), rows.length - max);
+  const slice = rows.slice(start, start + max);
+  return { slice, start, above: start, below: rows.length - (start + max) };
+}
+
+/** Flatten agent-controlled row text to one line (official 2.1.268). */
+export function sanitizePanelText(text: string): string {
+  return text.replace(/[\r\n\t]+/g, ' ').replace(/[\x00-\x1f\x7f]/g, '').trim();
 }
 export function CoordinatorTaskPanel(): React.ReactNode {
   const tasks = useAppState(s => s.tasks);
@@ -66,12 +119,22 @@ export function CoordinatorTaskPanel(): React.ReactNode {
     for (const [n, id] of agentNameRegistry) inv.set(id, n);
     return inv;
   }, [agentNameRegistry]);
+  // Official 2.1.199/2.1.181: surplus idle agents collapse to a summary
+  // row; the rendered window caps at PANEL_MAX_ROWS with scroll hints.
+  const [idleExpanded, setIdleExpanded] = React.useState(false);
+  const { rows, idleFolded } = collapsePanelRows(visibleTasks, idleExpanded);
+  const selectedAgentIdx = selectedIndex === undefined ? -1 : selectedIndex - 1;
+  const win = panelWindow(rows, selectedAgentIdx);
   if (visibleTasks.length === 0) {
     return null;
   }
+  const summarySelected = idleFolded > 0 && selectedIndex === rows.length + 1;
   return <Box flexDirection="column" marginTop={1}>
       <MainLine isSelected={selectedIndex === 0} isViewed={viewingAgentTaskId === undefined} onClick={() => exitTeammateView(setAppState)} />
-      {visibleTasks.map((task, i) => <AgentLine key={task.id} task={task} name={nameByAgentId.get(task.id)} isSelected={selectedIndex === i + 1} isViewed={viewingAgentTaskId === task.id} onClick={() => enterTeammateView(task.id, setAppState)} />)}
+      {win.above > 0 && <Text dimColor={true}>{"  "}{figures.arrowUp} {win.above} more</Text>}
+      {win.slice.map((task, i) => <AgentLine key={task.id} task={task} name={nameByAgentId.get(task.id)} isSelected={selectedIndex === win.start + i + 1} isViewed={viewingAgentTaskId === task.id} onClick={() => enterTeammateView(task.id, setAppState)} />)}
+      {win.below > 0 && <Text dimColor={true}>{"  "}{figures.arrowDown} {win.below} more</Text>}
+      {idleFolded > 0 && <Box onClick={() => setIdleExpanded(v => !v)}><Text dimColor={true} bold={summarySelected}>{summarySelected ? figures.pointer + " " : "  "}{figures.circle} {idleFolded} idle · enter to expand</Text></Box>}
     </Box>;
 }
 
@@ -82,9 +145,9 @@ export function CoordinatorTaskPanel(): React.ReactNode {
  */
 export function useCoordinatorTaskCount() {
   const tasks = useAppState(_temp);
-  let t0;
-  t0 = 0;
-  return t0;
+  // +1 for the `main` row (index 0); agent rows are 1..N. Official panel
+  // bounds (CCNVFA 2026-12-23 subagents-ui port).
+  return getVisibleAgentTasks(tasks).length + 1;
 }
 function _temp(s) {
   return s.tasks;
@@ -180,15 +243,28 @@ function AgentLine(t0) {
   const tokenText = t2;
   const queuedCount = task.pendingMessages.length;
   const queuedText = queuedCount > 0 ? ` · ${queuedCount} queued` : "";
-  const displayDescription = task.progress?.summary || task.description;
+  // Official 2.1.326: a finished-turn agent's row says what it waits on
+  // instead of looking busy. Vapecode tasks have no explicit waiting-on
+  // field, so derive from status: terminal = done/stopped/failed label.
+  const waitingText = !isRunning
+    ? task.status === 'completed'
+      ? 'done'
+      : task.status === 'failed'
+        ? 'failed'
+        : 'stopped'
+    : undefined;
+  const displayDescription = sanitizePanelText(task.progress?.summary || task.description) || task.agentType;
   const highlighted = isSelected || hover;
   const prefix = highlighted ? figures.pointer + " " : "  ";
   const bullet = isViewed ? BLACK_CIRCLE : figures.circle;
   const dim = !highlighted && !isViewed;
   const sep = isRunning ? PLAY_ICON : PAUSE_ICON;
   const namePart = name ? `${name}: ` : "";
-  const hintPart = isSelected && !isViewed ? ` · x to ${isRunning ? "stop" : "clear"}` : "";
-  const suffixPart = ` ${sep} ${elapsed}${tokenText}${queuedText}${hintPart}`;
+  // Official 2.1.281: show the user's rebound footer:close key, not "x".
+  const closeShortcut = useShortcutDisplay('footer:close', 'Footer', 'x');
+  const hintPart = isSelected && !isViewed ? ` · ${closeShortcut} to ${isRunning ? "stop" : "clear"}` : "";
+  const statePart = waitingText ? ` ${sep} ${waitingText}` : ` ${sep} ${elapsed}`;
+  const suffixPart = `${statePart}${tokenText}${queuedText}${hintPart}`;
   const availableForDesc = columns - stringWidth(prefix) - stringWidth(`${bullet} `) - stringWidth(namePart) - stringWidth(suffixPart);
   const t3 = Math.max(0, availableForDesc);
   let t4;
@@ -228,7 +304,7 @@ function AgentLine(t0) {
   }
   let t8;
   if ($[15] !== bullet || $[16] !== dim || $[17] !== elapsed || $[18] !== isViewed || $[19] !== prefix || $[20] !== sep || $[21] !== t5 || $[22] !== t6 || $[23] !== t7 || $[24] !== tokenText || $[25] !== truncated) {
-    t8 = <Text dimColor={dim} bold={isViewed}>{prefix}{bullet}{" "}{t5}{truncated} {sep} {elapsed}{tokenText}{t6}{t7}</Text>;
+    t8 = <Text dimColor={dim} bold={isViewed}>{prefix}{bullet}{" "}{t5}{truncated}{statePart}{tokenText}{t6}{t7}</Text>;
     $[15] = bullet;
     $[16] = dim;
     $[17] = elapsed;

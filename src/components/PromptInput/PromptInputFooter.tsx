@@ -112,11 +112,11 @@ function PromptInputFooter({
   // Pill highlights when tasks is the active footer item AND no specific
   // agent row is selected. When coordinatorTaskIndex >= 0 the pointer has
   // moved into CoordinatorTaskPanel, so the pill should un-highlight.
-  // coordinatorTaskCount === 0 covers the bash-only case (no agent rows
-  // exist, pill is the only selectable item).
+  // coordinatorTaskCount <= 1 covers the bash-only case (no agent rows
+  // exist beyond `main`, pill is the only selectable item).
   const coordinatorTaskCount = useCoordinatorTaskCount();
   const coordinatorTaskIndex = useAppState(s => s.coordinatorTaskIndex);
-  const pillSelected = tasksSelected && (coordinatorTaskCount === 0 || coordinatorTaskIndex < 0);
+  const pillSelected = tasksSelected && (coordinatorTaskCount <= 1 || coordinatorTaskIndex < 0);
 
   // Hide `? for shortcuts` if the user has a custom status line, or during ctrl-r
   const suppressHint = suppressHintFromProps || statusLineShouldDisplay(settings) || isSearching;
@@ -147,7 +147,7 @@ function PromptInputFooter({
           <BridgeStatusIndicator bridgeSelected={bridgeSelected} />
         </Box>
       </Box>
-      {"external" === 'ant' && <CoordinatorTaskPanel />}
+      <CoordinatorTaskPanel />
     </>;
 }
 export default memo(PromptInputFooter);

@@ -6,6 +6,12 @@ import type { BackgroundTaskState } from './types.js'
  * Produces the compact footer-pill label for a set of background tasks.
  * Used by both the footer pill and the turn-duration transcript line so the
  * two surfaces agree on terminology.
+ *
+ * Official 2.1.328: the footer's background count is ONE number covering
+ * shells, monitors, MCP calls, agents, workflows and scheduled tasks —
+ * mixed sets always read `N background tasks` (never per-kind breakdowns).
+ * Homogeneous sets keep their specific label (shells/monitors split,
+ * teams, cloud sessions, dreaming).
  */
 export function getPillLabel(tasks: BackgroundTaskState[]): string {
   const n = tasks.length

@@ -274,10 +274,15 @@ function ModeIndicator({
   const selGetState = useSelection().getState;
   const hasNextTick = nextTickAt !== null;
   const isCoordinator = feature('COORDINATOR_MODE') ? coordinatorModule?.isCoordinatorMode() === true : false;
-  const runningTaskCount = useMemo(() => count(Object.values(tasks), t => isBackgroundTask(t) && !("external" === 'ant' && isPanelAgentTask(t))), [tasks]);
+  const runningTaskCount = useMemo(() => count(Object.values(tasks), t => isBackgroundTask(t) && !isPanelAgentTask(t)), [tasks]);
   const tasksV2 = useTasksV2();
   const hasTaskItems = tasksV2 !== undefined && tasksV2.length > 0;
   const escShortcut = useShortcutDisplay('chat:cancel', 'Chat', 'esc').toLowerCase();
+  // Official 2.1.281/2.1.282: footer hints must show the user's rebound
+  // keys, not hardcoded labels.
+  const footerDownShortcut = useShortcutDisplay('footer:down', 'Footer', 'down');
+  const footerOpenShortcut = useShortcutDisplay('footer:openSelected', 'Footer', 'enter');
+  const footerCloseShortcut = useShortcutDisplay('footer:close', 'Footer', 'x');
   const todosShortcut = useShortcutDisplay('app:toggleTodos', 'Global', 'ctrl+t');
   const killAgentsShortcut = useShortcutDisplay('chat:killAgents', 'Chat', 'ctrl+x ctrl+k');
   const voiceKeyShortcut = feature('VOICE_MODE') ?
@@ -322,6 +327,9 @@ function ModeIndicator({
   const viewedTask = viewingAgentTaskId ? tasks[viewingAgentTaskId] : undefined;
   const isViewingTeammate = viewSelectionMode === 'viewing-agent' && viewedTask?.type === 'in_process_teammate';
   const isViewingCompletedTeammate = isViewingTeammate && viewedTask != null && viewedTask.status !== 'running';
+  // Viewing a panel (local_agent) subagent — official 2.1.326 `esc to stop`
+  // hint applies where Esc stops the viewed agent (running, not terminal).
+  const isViewingPanelAgent = viewSelectionMode === 'viewing-agent' && viewedTask?.type === 'local_agent' && viewedTask.status === 'running';
   const hasBackgroundTasks = runningTaskCount > 0 || isViewingTeammate;
 
   // Count primary items (permission mode or coordinator mode, background tasks, and teams)
@@ -377,6 +385,10 @@ function ModeIndicator({
     parts.push(<Text dimColor key="esc-return">
         <KeyboardShortcutHint shortcut={escShortcut} action="return to team lead" />
       </Text>);
+  } else if (isViewingPanelAgent) {
+    parts.push(<Text dimColor key="esc-stop">
+        <KeyboardShortcutHint shortcut={escShortcut} action="stop" />
+      </Text>);
   } else if ((feature('PROACTIVE') || feature('KAIROS')) && hasNextTick) {
     parts.push(<ProactiveCountdown key="proactive" />);
   } else if (!hasTeammatePills && showHint) {
@@ -399,7 +411,8 @@ function ModeIndicator({
   }
 
   // Add "↓ to manage tasks" hint when panel has visible rows
-  const hasCoordinatorTasks = "external" === 'ant' && getVisibleAgentTasks(tasks).length > 0;
+  const visiblePanelAgents = getVisibleAgentTasks(tasks);
+  const hasCoordinatorTasks = visiblePanelAgents.length > 0;
 
   // Tasks pill renders as a Box sibling (not a parts entry) so its
   // click-target Box isn't nested inside <Text wrap="truncate"> — the
@@ -447,9 +460,28 @@ function ModeIndicator({
         hold {voiceKeyShortcut} to speak
       </Text>);
   }
+  // Official 2.1.326: after Ctrl+X Ctrl+K (or Ctrl+C while viewing) stops
+  // background agents, offer `↓ to resume subagent` while a stopped panel
+  // agent is listed. Derived from state (no new AppState field): stopped
+  // = killed local_agent still in tasks with a transcript on disk.
+  const stoppedPanelAgents = visiblePanelAgents.filter(t => t.status === 'killed');
+  const hasStoppedResume = stoppedPanelAgents.length > 0 && !isViewingPanelAgent;
+  if (hasStoppedResume && showHint && !hasTeams) {
+    parts.push(<Text dimColor key="resume-subagents">
+        <KeyboardShortcutHint shortcut={footerDownShortcut === 'down' ? '↓' : footerDownShortcut} action="resume subagent" />
+      </Text>);
+  }
   if ((tasksPart || hasCoordinatorTasks) && showHint && !hasTeams) {
+    // Official screenshot shape: `← N agents · ↓ to manage` — the agents
+    // count names the panel rows; ↓ (footer:down) enters the panel.
+    const panelAgentCount = visiblePanelAgents.length;
+    if (panelAgentCount > 0 && !tasksSelected) {
+      parts.push(<Text dimColor key="panel-agents">
+        <KeyboardShortcutHint shortcut="←" action={`${panelAgentCount} agents`} />
+      </Text>);
+    }
     parts.push(<Text dimColor key="manage-tasks">
-        {tasksSelected ? <KeyboardShortcutHint shortcut="Enter" action="view tasks" /> : <KeyboardShortcutHint shortcut="↓" action="manage" />}
+        {tasksSelected ? <KeyboardShortcutHint shortcut={footerOpenShortcut} action="view tasks" /> : <KeyboardShortcutHint shortcut={footerDownShortcut === 'down' ? '↓' : footerDownShortcut} action="manage" />}
       </Text>);
   }
 

@@ -10,6 +10,7 @@ import {
 import {
   enterTeammateView,
   exitTeammateView,
+  stopOrDismissAgent,
 } from '../state/teammateViewHelpers.js'
 import {
   getRunningTeammatesSorted,
@@ -153,6 +154,12 @@ export function useBackgroundTaskNavigation(options?: {
       const taskId = viewingAgentTaskId
       if (taskId) {
         const task = tasks[taskId]
+        // Official 2.1.326: viewing a running panel subagent, Esc stops it
+        // (footer shows `esc to stop`). stopOrDismissAgent aborts running.
+        if (task?.type === 'local_agent' && task.status === 'running') {
+          stopOrDismissAgent(taskId, setAppState)
+          return
+        }
         if (isInProcessTeammateTask(task) && task.status === 'running') {
           // Abort currentWorkAbortController (stops current turn) NOT abortController (kills teammate)
           task.currentWorkAbortController?.abort()
