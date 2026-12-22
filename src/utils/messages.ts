@@ -293,7 +293,7 @@ export function buildClassifierUnavailableMessage(
   if (options.rateLimited) {
     return (
       `${classifierModel} is rate limited or out of free-tier quota right now, so auto mode cannot determine the safety of ${toolName}. ` +
-      `The free-model quota is per network egress, resets daily around 01:05 UTC, and OpenHop rotates egress automatically when another egress block is available. ` +
+      `The free-model quota is per network egress, resets daily around 01:05 UTC. OpenHop already rotated egresses trying to clear this (including for agents and the classifier); if your workspace has OpenCode Go, the gateway refuses free models for this workspace and rotation cannot help, so switch to an OpenCode Go model or a paid plan. ` +
       `Wait briefly and try this action again, switch models with /model, or run /connect with a paid OpenCode plan for higher limits. ` +
       `If it keeps failing, continue with other tasks that don't require this action and come back to it later. ` +
       `Note: reading files, searching code, and other read-only operations do not require the classifier and can still be used.`
