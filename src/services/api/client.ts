@@ -18,6 +18,7 @@ import {
 } from 'src/utils/model/providers.js'
 import { getProxyFetchOptions } from 'src/utils/settings/proxy.js'
 import { createOpenCodeFetch } from 'src/services/provider/bridge.js'
+import { isOpenHopTurboModeEnabled } from 'src/services/openhop/egress.js'
 import {
   getIsNonInteractiveSession,
   getSessionId,
@@ -107,11 +108,20 @@ export async function getAnthropicClient({
   void model
   void fetchOverride
   void source
+  // Turbo rotation can legitimately take minutes per fetch (probe hops
+  // cost seconds each); the SDK per-attempt timeout must not race the
+  // egress wall-clock budget or it surfaces as a timeout error instead
+  // of letting rotation finish. Explicit API_TIMEOUT_MS always wins.
+  const sdkTimeoutMs = process.env.API_TIMEOUT_MS
+    ? parseInt(process.env.API_TIMEOUT_MS, 10)
+    : isOpenHopTurboModeEnabled()
+      ? 900 * 1000
+      : 600 * 1000
   return new Anthropic({
     apiKey: 'opencode',
     baseURL: 'http://opencode.local',
     maxRetries,
-    timeout: parseInt(process.env.API_TIMEOUT_MS || String(600 * 1000), 10),
+    timeout: sdkTimeoutMs,
     dangerouslyAllowBrowser: true,
     fetch: createOpenCodeFetch(),
   })

@@ -1703,6 +1703,15 @@ try {
     lateSuccessHits = 0
     identity.clearBurnedBlocks()
     resetTrace()
+    delete process.env.VAPECODE_OPENHOP_PROBE
+    process.env.VAPECODE_OPENHOP_TRACE_URL = `http://127.0.0.1:${tracePort}/cdn-cgi/trace`
+    const hopsBefore20b3 = warpHopCount()
+    const rotationsBefore20b3 = egress.getOpenHopStats().rotationsSucceeded
+    // Probe-backed rotation needs a fresh identity per hop; seed the trace
+    // queue with distinct blocks (before + one after per burnt egress).
+    for (let i = 0; i < 8; i++) {
+      traceQueue.push({ ip: `2a09:bac5:20b3:000${i}::1` })
+    }
     const classifierShaped = await egress.openHopFetch(directUrl, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
@@ -1719,11 +1728,44 @@ try {
     assert.equal(payload.ok, true)
     assert.equal(payload.late, true)
     assert(lateSuccessHits >= 4, `expected 3 burnt egresses then success, got ${lateSuccessHits}`)
+    // Rotation must be real, not a counter trick: each burnt egress costs
+    // a warp hop and a succeeded-rotation stat increment. Without actual
+    // rotation the loop would still hit the mock 4 times and succeed.
+    assert(
+      warpHopCount() >= hopsBefore20b3 + 3,
+      `expected >=3 warp hops for 3 rotations, got ${warpHopCount() - hopsBefore20b3}`,
+    )
+    assert(
+      egress.getOpenHopStats().rotationsSucceeded >= rotationsBefore20b3 + 3,
+      `expected >=3 succeeded rotations, got ${egress.getOpenHopStats().rotationsSucceeded - rotationsBefore20b3}`,
+    )
     delete process.env.VAPECODE_OPENHOP_TURBO
     process.env.VAPECODE_OPENHOP_TURBO = '0'
     process.env.VAPECODE_OPENHOP_MAX_ROTATIONS = '2'
   }
   console.log('PASS classifier-shaped request rotates through 429s to success under Turbo')
+
+  // 20b4. Built-in subagent 529 retry gate: getQuerySourceForAgent emits
+  //       agent:builtin:<type>, which must retry 529 like foreground
+  //       sources; background sources (titles, summaries) still bail.
+  {
+    const { shouldRetry529 } = await import('../../src/services/api/withRetry.ts')
+    const { getQuerySourceForAgent } = await import(
+      '../../src/utils/promptCategory.ts'
+    )
+    for (const agentType of ['Explore', 'Plan', 'fork', 'general-purpose']) {
+      const source = getQuerySourceForAgent(agentType, true)
+      assert.equal(shouldRetry529(source), true, `${source} should retry 529`)
+    }
+    assert.equal(shouldRetry529('agent:builtin'), true)
+    assert.equal(shouldRetry529('agent:custom'), true)
+    assert.equal(shouldRetry529('repl_main_thread'), true)
+    assert.equal(shouldRetry529('auto_mode'), true)
+    assert.equal(shouldRetry529(undefined), true)
+    assert.equal(shouldRetry529('generate_session_title'), false)
+    assert.equal(shouldRetry529('agent_summary'), false)
+  }
+  console.log('PASS built-in subagent sources retry 529, background sources still bail')
 
   // 20c. WARP repair during rotation (defect B): the hop succeeds (fake
   //      warp-cli reports Connected) but the SOCKS proxy port is dead, so
