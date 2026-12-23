@@ -259,6 +259,13 @@ try {
   delete process.env.VAPECODE_OPENHOP_DISABLE
   delete process.env.VAPECODE_OPENHOP_HOP_TRIES
   delete process.env.VAPECODE_OPENHOP_ROTATION_BUDGET_MS
+  // Cross-session broker, mined pool, quota pacing and predictive pre-rotation
+  // default ON in production; this harness asserts exact SOCKS hop counts, so
+  // pin them off and cover them in their own scenarios.
+  process.env.VAPECODE_OPENHOP_BROKER = '0'
+  process.env.VAPECODE_OPENHOP_POOL = '0'
+  process.env.VAPECODE_OPENHOP_PACING = '0'
+  process.env.VAPECODE_OPENHOP_PREDICTIVE = '0'
 
   const egress = await import('../../src/services/openhop/egress.ts')
   const identity = await import('../../src/services/openhop/identity.ts')

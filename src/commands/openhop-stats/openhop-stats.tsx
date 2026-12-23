@@ -229,6 +229,9 @@ function OpenHopStatsView(): React.ReactNode {
         {stats.lastRotationError ? (
           <Stat label="Last error" value={stats.lastRotationError} color="error" />
         ) : null}
+        {stats.lastGiveupReason ? (
+          <Stat label="Last give-up" value={stats.lastGiveupReason} color="warning" />
+        ) : null}
 
         <Spacer />
 

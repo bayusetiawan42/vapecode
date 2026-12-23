@@ -26,6 +26,24 @@ function warpPostConnectSettleMs(): number {
   return Number.isFinite(value) && value >= 0 ? value : WARP_POST_CONNECT_SETTLE_MS
 }
 
+const WARP_FAST_POLL_TIMEOUT_MS = 15_000
+const WARP_FAST_SETTLE_MS = 500
+const WARP_FAST_RECONNECT_SLEEP_MS = 250
+
+type WarpFastHopMode = 'keys' | 'reconnect' | 'both'
+
+function warpFastHopModeFromEnv(): WarpFastHopMode | '0' | undefined {
+  const raw = process.env.VAPECODE_OPENHOP_FAST_HOP?.trim().toLowerCase()
+  if (!raw) return undefined
+  if (raw === '0' || raw === 'off' || raw === 'false' || raw === 'disabled') return '0'
+  if (raw === 'keys' || raw === 'reconnect' || raw === 'both') return raw
+  return undefined
+}
+
+export function fastHopEnabled(): boolean {
+  return warpFastHopModeFromEnv() !== '0'
+}
+
 function warpRepairWaitMs(): number {
   const raw = process.env.VAPECODE_WARP_REPAIR_WAIT_MS?.trim()
   if (!raw) return WARP_REPAIR_WAIT_MS
@@ -274,10 +292,11 @@ async function readWarpStatus(
 async function waitForConnected(
   warpBin: string,
   timeoutMs: number = WARP_CONNECT_TIMEOUT_MS,
+  settleOverrideMs?: number,
 ): Promise<boolean> {
   // warp-cli connect can return before the daemon leaves the old session, and
   // the first status read then still reports the pre-hop Connected state.
-  const settleMs = warpPostConnectSettleMs()
+  const settleMs = settleOverrideMs ?? warpPostConnectSettleMs()
   if (settleMs > 0) await sleep(settleMs)
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
@@ -413,4 +432,50 @@ export async function hopWarpOnce(): Promise<WarpHopResult> {
     return { ok: false, output: logs.join('\n') || 'WARP did not reconnect' }
   }
   return { ok: true, output: logs.join('\n') }
+}
+
+/**
+ * Lighter-weight WARP hop that skips the endpoint reset and long settle used
+ * by hopWarpOnce. Mode defaults to VAPECODE_OPENHOP_FAST_HOP (keys|reconnect|
+ * both, 0 disables), falling back to 'keys'. Never throws.
+ */
+export async function hopWarpFast(
+  options: {
+    settleMs?: number
+    pollTimeoutMs?: number
+    mode?: WarpFastHopMode
+  } = {},
+): Promise<WarpHopResult> {
+  const logs: string[] = []
+  try {
+    const warpBin = findWarpCli()
+    if (!warpBin) {
+      return { ok: false, output: 'warp-cli not found' }
+    }
+    const record = (result: { code: number; output: string }) => {
+      if (result.output) logs.push(result.output)
+    }
+    const envMode = warpFastHopModeFromEnv()
+    const mode: WarpFastHopMode =
+      options.mode ?? (envMode && envMode !== '0' ? envMode : 'keys')
+    const settleMs = options.settleMs ?? WARP_FAST_SETTLE_MS
+    const pollTimeoutMs = options.pollTimeoutMs ?? WARP_FAST_POLL_TIMEOUT_MS
+
+    if (mode === 'keys' || mode === 'both') {
+      record(await runWarp(warpBin, ['tunnel', 'rotate-keys']))
+    }
+    if (mode === 'reconnect' || mode === 'both') {
+      record(await runWarp(warpBin, ['disconnect']))
+      await sleep(WARP_FAST_RECONNECT_SLEEP_MS)
+      record(await runWarp(warpBin, ['connect']))
+    }
+
+    const connected = await waitForConnected(warpBin, pollTimeoutMs, settleMs)
+    if (!connected) {
+      return { ok: false, output: logs.join('\n') || 'WARP did not reconnect' }
+    }
+    return { ok: true, output: logs.join('\n') }
+  } catch (error: any) {
+    return { ok: false, output: logs.join('\n') || error?.message || String(error) }
+  }
 }

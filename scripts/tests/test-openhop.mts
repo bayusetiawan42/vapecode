@@ -427,6 +427,21 @@ try {
   process.env.VAPECODE_WARP_POST_CONNECT_SETTLE_MS = '0'
   process.env.FAKE_WARP_LOG = fakeWarpLog
   process.env.VAPECODE_OPENHOP_MAX_ROTATIONS = '2'
+  // Legacy rotation assertions expect the full hop sequence (rotate-keys +
+  // endpoint reset + disconnect + connect). Fast hop is the production
+  // default; scenarios exercising it set the env explicitly.
+  process.env.VAPECODE_OPENHOP_FAST_HOP = '0'
+  // Rotation-failure cooldown is a cross-request stampede guard; scenarios
+  // that fail a rotation and immediately rotate again pin it off.
+  process.env.VAPECODE_OPENHOP_ROTATION_FAILURE_COOLDOWN_MS = '0'
+  // The new cross-session broker, mined egress pool, quota pacing and
+  // predictive pre-rotation default ON in production. Legacy rotation
+  // scenarios assert exact SOCKS connection counts and hop sequences, so pin
+  // them off here and enable them per-scenario where covered.
+  process.env.VAPECODE_OPENHOP_BROKER = '0'
+  process.env.VAPECODE_OPENHOP_POOL = '0'
+  process.env.VAPECODE_OPENHOP_PACING = '0'
+  process.env.VAPECODE_OPENHOP_PREDICTIVE = '0'
   // Most scenarios pin the bounded (non-turbo) rotation policy explicitly;
   // turbo coverage sets VAPECODE_OPENHOP_TURBO=1 in its own blocks. Without
   // this, the config-throw fallback (turbo defaults ON) makes the legacy
