@@ -31,6 +31,7 @@ import { processUserInput } from '../processUserInput/processUserInput.js'
 import type { QueryGuard } from '../QueryGuard.js'
 import { queryCheckpoint, startQueryProfile } from '../telemetry/queryProfiler.js'
 import { runWithWorkload } from '../task/workloadContext.js'
+import { isFullscreenEnvEnabled } from '../ui/fullscreen.js'
 
 function exit(): void {
   gracefulShutdownSync(0)
@@ -236,9 +237,13 @@ export async function handlePromptSubmit(
     const commandArgs =
       spaceIndex === -1 ? '' : trimmedInput.slice(spaceIndex + 1).trim()
 
+    // Upstream 2.1.234: local-jsx dialog commands (/help, /theme, /config, …)
+    // open mid-turn in fullscreen instead of queueing; outside fullscreen they
+    // queue like any other command. Mouse hover/click ports excluded by scope.
     const immediateCommand = commands.find(
       cmd =>
-        cmd.immediate &&
+        (cmd.immediate ||
+          (isFullscreenEnvEnabled() && cmd.type === 'local-jsx')) &&
         isCommandEnabled(cmd) &&
         (cmd.name === commandName ||
           cmd.aliases?.includes(commandName) ||

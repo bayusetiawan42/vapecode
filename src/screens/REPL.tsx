@@ -3167,7 +3167,8 @@ export function REPL({
 
       // Find matching command - treat as immediate if:
       // 1. Command has `immediate: true`, OR
-      // 2. Command was triggered via keybinding (fromKeybinding option)
+      // 2. Command was triggered via keybinding (fromKeybinding option), OR
+      // 3. Upstream 2.1.234: a local-jsx dialog command in fullscreen
       const matchingCommand = commands.find(cmd => isCommandEnabled(cmd) && (cmd.name === commandName || cmd.aliases?.includes(commandName) || getCommandName(cmd) === commandName));
       if (matchingCommand?.name === 'clear' && idleHintShownRef.current) {
         logEvent('tengu_idle_return_action', {
@@ -3179,7 +3180,7 @@ export function REPL({
         });
         idleHintShownRef.current = false;
       }
-      const shouldTreatAsImmediate = queryGuard.isActive && (matchingCommand?.immediate || options?.fromKeybinding);
+      const shouldTreatAsImmediate = queryGuard.isActive && (matchingCommand?.immediate || options?.fromKeybinding || (isFullscreenEnvEnabled() && matchingCommand?.type === 'local-jsx'));
       if (matchingCommand && shouldTreatAsImmediate && (matchingCommand.type === 'local-jsx' || matchingCommand.type === 'local')) {
         // Only clear input if the submitted text matches what's in the prompt.
         // When a command keybinding fires, input is "/<command>" but the actual
