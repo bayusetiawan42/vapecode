@@ -253,19 +253,25 @@ function AgentLine(t0) {
         ? 'failed'
         : 'stopped'
     : undefined;
-  const displayDescription = sanitizePanelText(task.progress?.summary || task.description) || task.agentType;
+  // Official 2.1.355 panel shape (CCNVFA 2026-12-23 parity delta):
+  // `<bullet> <agentType> <name>: <headline>  <sep> <elapsed> · ↓ N tokens`.
+  // Headline precedence (ADAPT): semantic summary when the summarizer ran,
+  // else the deterministic per-tool activityDescription (zero model calls —
+  // never ungate LLM summaries by default here), else the spawn description.
+  const displayDescription = sanitizePanelText(task.progress?.summary || lastActivity?.activityDescription || task.description) || task.agentType;
   const highlighted = isSelected || hover;
   const prefix = highlighted ? figures.pointer + " " : "  ";
   const bullet = isViewed ? BLACK_CIRCLE : figures.circle;
   const dim = !highlighted && !isViewed;
   const sep = isRunning ? PLAY_ICON : PAUSE_ICON;
+  const typePart = task.agentType ? `${sanitizePanelText(task.agentType)} ` : "";
   const namePart = name ? `${name}: ` : "";
   // Official 2.1.281: show the user's rebound footer:close key, not "x".
   const closeShortcut = useShortcutDisplay('footer:close', 'Footer', 'x');
   const hintPart = isSelected && !isViewed ? ` · ${closeShortcut} to ${isRunning ? "stop" : "clear"}` : "";
   const statePart = waitingText ? ` ${sep} ${waitingText}` : ` ${sep} ${elapsed}`;
   const suffixPart = `${statePart}${tokenText}${queuedText}${hintPart}`;
-  const availableForDesc = columns - stringWidth(prefix) - stringWidth(`${bullet} `) - stringWidth(namePart) - stringWidth(suffixPart);
+  const availableForDesc = columns - stringWidth(prefix) - stringWidth(`${bullet} `) - stringWidth(typePart) - stringWidth(namePart) - stringWidth(suffixPart) - 2;
   const t3 = Math.max(0, availableForDesc);
   let t4;
   if ($[5] !== displayDescription || $[6] !== t3) {
@@ -303,8 +309,10 @@ function AgentLine(t0) {
     t7 = $[14];
   }
   let t8;
-  if ($[15] !== bullet || $[16] !== dim || $[17] !== elapsed || $[18] !== isViewed || $[19] !== prefix || $[20] !== sep || $[21] !== t5 || $[22] !== t6 || $[23] !== t7 || $[24] !== tokenText || $[25] !== truncated) {
-    t8 = <Text dimColor={dim} bold={isViewed}>{prefix}{bullet}{" "}{t5}{truncated}{statePart}{tokenText}{t6}{t7}</Text>;
+  if ($[15] !== bullet || $[16] !== dim || $[17] !== elapsed || $[18] !== isViewed || $[19] !== prefix || $[20] !== sep || $[21] !== t5 || $[22] !== t6 || $[23] !== t7 || $[24] !== tokenText || $[25] !== truncated || $[26] !== typePart) {
+    // D3: facts right-aligned in their own column (official panel shape);
+    // left segment truncates via `availableForDesc`, facts never shrink.
+    t8 = <Box>{prefix && <Text dimColor={dim}>{prefix}</Text>}<Text dimColor={dim} bold={isViewed}>{bullet}{" "}{typePart}{t5}{truncated}</Text><Box flexGrow={1} /><Text dimColor={dim} bold={isViewed}>{statePart}{tokenText}</Text>{t6}{t7}</Box>;
     $[15] = bullet;
     $[16] = dim;
     $[17] = elapsed;
@@ -316,9 +324,10 @@ function AgentLine(t0) {
     $[23] = t7;
     $[24] = tokenText;
     $[25] = truncated;
-    $[26] = t8;
+    $[26] = typePart;
+    $[27] = t8;
   } else {
-    t8 = $[26];
+    t8 = $[27];
   }
   const line = t8;
   if (!onClick) {
