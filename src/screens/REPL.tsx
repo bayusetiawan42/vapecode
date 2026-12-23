@@ -43,6 +43,7 @@ import { getTeamName, getAgentName } from '../utils/swarm/teammate.js';
 import { WorkerPendingPermission } from '../components/permissions/WorkerPendingPermission.js';
 import { injectUserMessageToTeammate, getAllInProcessTeammateTasks } from '../tasks/InProcessTeammateTask/InProcessTeammateTask.js';
 import { isLocalAgentTask, queuePendingMessage, appendMessageToLocalAgent, type LocalAgentTaskState } from '../tasks/LocalAgentTask/LocalAgentTask.js';
+import { getVisibleAgentTasks } from '../components/CoordinatorAgentStatus.js';
 import { registerLeaderToolUseConfirmQueue, unregisterLeaderToolUseConfirmQueue, registerLeaderSetToolPermissionContext, unregisterLeaderSetToolPermissionContext } from '../utils/swarm/leaderPermissionBridge.js';
 import { endInteractionSpan } from '../utils/telemetry/sessionTracing.js';
 import { useLogMessages } from '../hooks/useLogMessages.js';
@@ -1660,10 +1661,15 @@ export function REPL({
     setInputValue,
     setToolJSX
   });
+  // Official 2.1.152: keep the spinner mounted after the leader's turn ends
+  // while background panel agents still run, so SpinnerWithVerb can show the
+  // "Waiting for N background agents to finish" post-response line. Mirrors
+  // hasRunningTeammates; computed from the same tasks snapshot.
+  const hasRunningPanelAgents = getVisibleAgentTasks(tasks).some(t => t.status === 'running');
   const showSpinner = (!toolJSX || toolJSX.showSpinner === true) && toolUseConfirmQueue.length === 0 && promptQueue.length === 0 && (
   // Show spinner during input processing, API call, while teammates are running,
   // or while pending task notifications are queued (prevents spinner bounce between consecutive notifications)
-  isLoading || userInputOnProcessing || hasRunningTeammates ||
+  isLoading || userInputOnProcessing || hasRunningTeammates || hasRunningPanelAgents ||
   // Keep spinner visible while task notifications are queued for processing.
   // Without this, the spinner briefly disappears between consecutive notifications
   // (e.g., multiple background agents completing in rapid succession) because

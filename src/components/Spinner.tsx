@@ -33,6 +33,7 @@ import { getViewedTeammateTask } from '../state/selectors.js';
 import { TEARDROP_ASTERISK } from '../constants/figures.js';
 import figures from 'figures';
 import { getCurrentTurnTokenBudget, getTurnOutputTokens } from '../bootstrap/state.js';
+import { getVisibleAgentTasks } from './CoordinatorAgentStatus.js';
 import { TeammateSpinnerTree } from './Spinner/TeammateSpinnerTree.js';
 import { useAnimationFrame } from '../ink.js';
 import { getGlobalConfig } from '../utils/settings/config.js';
@@ -186,6 +187,22 @@ function SpinnerWithVerbInner({
   const hasRunningTeammates = runningTeammates.length > 0;
   const allIdle = hasRunningTeammates && runningTeammates.every(t_0 => t_0.isIdle);
 
+  // Official 2.1.152: after the leader's turn completes, pending background
+  // agents keep a spinner line counting up ("Waiting for N background agents
+  // to finish") until their results are processed into the conversation.
+  // Count = running visible panel agents only (terminal/stopped excluded).
+  const runningPanelAgents = getVisibleAgentTasks(tasks).filter(t => t.status === 'running').length;
+  const agentString = runningPanelAgents === 1 ? '1 background agent' : `${runningPanelAgents} background agents`;
+  // Count-up: anchor at the moment the leader first went idle with agents
+  // pending; reset whenever the wait ends (agents drain or leader resumes).
+  const waitingStartRef = useRef<number | null>(null);
+  if (leaderIsIdle && runningPanelAgents > 0 && !foregroundedTeammate) {
+    if (waitingStartRef.current === null) waitingStartRef.current = Date.now();
+  } else {
+    waitingStartRef.current = null;
+  }
+  const waitingText = leaderIsIdle && runningPanelAgents > 0 && !foregroundedTeammate ? `${TEARDROP_ASTERISK} Waiting for ${agentString} to finish${waitingStartRef.current !== null ? ` · ${formatDuration(Date.now() - waitingStartRef.current)}` : ''}` : null;
+
   // Gather aggregate token stats from all running swarm teammates
   // In spinner-tree mode, skip aggregation (teammates have their own lines in the tree)
   let teammateTokens = 0;
@@ -234,7 +251,21 @@ function SpinnerWithVerbInner({
             {!allIdle && ' · teammates running'}
           </Text>
         </Box>
+        {waitingText && <Box flexDirection="row" flexWrap="wrap" width="100%">
+          <Text dimColor>{waitingText}</Text>
+        </Box>}
         {showSpinnerTree && <TeammateSpinnerTree selectedIndex={selectedIPAgentIndex} isInSelectionMode={viewSelectionMode === 'selecting-agent'} allIdle={allIdle} leaderTokenCount={leaderTokenCount} leaderIdleText="Idle" />}
+      </Box>;
+  }
+
+  // Official 2.1.152: leader idle with background agents still running and
+  // no teammates — static dim waiting line instead of the animated verb
+  // spinner (avoids stall-red misdetection while no tokens stream).
+  if (waitingText) {
+    return <Box flexDirection="column" width="100%" alignItems="flex-start">
+        <Box flexDirection="row" flexWrap="wrap" marginTop={1} width="100%">
+          <Text dimColor>{waitingText}</Text>
+        </Box>
       </Box>;
   }
 
