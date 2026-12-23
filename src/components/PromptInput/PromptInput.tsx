@@ -91,7 +91,7 @@ import { findTokenBudgetPositions } from '../../utils/model/tokenBudget.js';
 import { findUltraplanTriggerPositions, findUltrareviewTriggerPositions } from '../../utils/ultraplan/keyword.js';
 import { BridgeDialog } from '../BridgeDialog.js';
 import { ConfigurableShortcutHint } from '../ConfigurableShortcutHint.js';
-import { getVisibleAgentTasks, useCoordinatorTaskCount } from '../CoordinatorAgentStatus.js';
+import { getVisibleAgentTasks, resolvePanelTaskAtIndex, useCoordinatorTaskCount } from '../CoordinatorAgentStatus.js';
 import { getEffortNotificationText } from '../EffortIndicator.js';
 import { getFastIconString } from '../FastIcon.js';
 import { GlobalSearchDialog } from '../GlobalSearchDialog.js';
@@ -457,7 +457,10 @@ function PromptInput({
   // Which pills render below the input box. Order here IS the nav order
   // (down/right = forward, up/left = back). Selection lives in AppState so
   // pills rendered outside PromptInput (CompanionSprite) can read focus.
-  const runningTaskCount = useMemo(() => count(Object.values(tasks), t => t.status === 'running'), [tasks]);
+  // Fix #4: same predicate as the pill (BackgroundTaskStatus) and footer
+  // hints — running/pending AND backgrounded. The old status-only count
+  // disagreed for foreground agents still running.
+  const runningTaskCount = useMemo(() => count(Object.values(tasks), t => isBackgroundTask(t)), [tasks]);
   // Panel shows retained-completed agents too (getVisibleAgentTasks), so the
   // pill must stay navigable whenever the panel has rows — not just when
   // something is running.
@@ -1698,17 +1701,16 @@ function PromptInput({
           } else {
             // Official 2.1.314: resolve from fresh state so a burst
             // (↓+Enter in one packet) acts on the CURRENT row, not the
-            // closure-captured previous one.
-            let opened = false;
-            setAppState(prev => {
-              const idx = prev.coordinatorTaskIndex;
-              const taskId = getVisibleAgentTasks(prev.tasks)[idx - 1]?.id;
-              if (taskId) opened = true;
-              return prev;
-            });
-            if (opened) {
-              const taskId = getVisibleAgentTasks(store.getState().tasks)[store.getState().coordinatorTaskIndex - 1]?.id;
-              if (taskId) enterTeammateView(taskId, setAppState);
+            // closure-captured previous one. Resolve over COLLAPSED rows
+            // (fix #1): the summary slot expands instead of opening a
+            // folded, invisible agent.
+            const fresh = store.getState();
+            const task = resolvePanelTaskAtIndex(getVisibleAgentTasks(fresh.tasks), fresh.coordinatorIdleExpanded ?? false, fresh.coordinatorTaskIndex);
+            if (task) {
+              enterTeammateView(task.id, setAppState);
+            } else if (fresh.coordinatorTaskIndex >= 1 && coordinatorTaskCount > 1) {
+              // Summary row selected (idx == rows.length+1): toggle expansion.
+              setAppState(prev => ({ ...prev, coordinatorIdleExpanded: !(prev.coordinatorIdleExpanded ?? false) }));
             } else {
               setShowBashesDialog(true);
               selectFooterItem(null);
@@ -1749,8 +1751,11 @@ function PromptInput({
       const fresh = store.getState();
       const freshIndex = fresh.coordinatorTaskIndex;
       if (tasksSelected && freshIndex >= 1) {
-        const task = getVisibleAgentTasks(fresh.tasks)[freshIndex - 1];
-        if (!task) return false;
+        // Collapsed-row resolution (fix #1): summary slot resolves to
+        // undefined — never stop/dismiss a folded agent. Consume the
+        // key (return undefined) so 'x' doesn't type-to-exit on the summary.
+        const task = resolvePanelTaskAtIndex(getVisibleAgentTasks(fresh.tasks), fresh.coordinatorIdleExpanded ?? false, freshIndex);
+        if (!task) return;
         if (fresh.viewSelectionMode === 'viewing-agent' && task.id === fresh.viewingAgentTaskId) {
           const closeKey = keybindingContext?.getDisplayText('footer:close', 'Footer')?.toLowerCase() ?? 'x';
           onChange(input.slice(0, cursorOffset) + closeKey + input.slice(cursorOffset));

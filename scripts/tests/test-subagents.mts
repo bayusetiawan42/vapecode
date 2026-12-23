@@ -493,7 +493,7 @@ check('denyInsteadOfPrompting: converts ask to deny', async () => {
 // --- Agent panel UI (CCNVFA 2026-12-23, official 2.1.181/199/232/268/328) ---
 check('panel: visible tasks exclude panel agents from pill, hide completed', async () => {
   // @ts-expect-error -- runtime module under src/
-  const { getVisibleAgentTasks, collapsePanelRows, panelWindow, sanitizePanelText, PANEL_MAX_ROWS } =
+  const { getVisibleAgentTasks, collapsePanelRows, panelWindow, sanitizePanelText, PANEL_MAX_ROWS, getPanelSelectionCount, resolvePanelTaskAtIndex, truncatePanelPart, fitPanelRowParts } =
     await import('../../src/components/CoordinatorAgentStatus.tsx')
   // @ts-expect-error -- runtime module under src/
   const { getPillLabel } = await import('../../src/tasks/pillLabel.ts')
@@ -526,6 +526,26 @@ check('panel: visible tasks exclude panel agents from pill, hide completed', asy
   // Pill: homogeneous keeps label; mixed is one unified count (2.1.328)
   assert.equal(getPillLabel([mk('x', 0) as any]), '1 local agent')
   assert.equal(getPillLabel([mk('x', 0) as any, { id: 's', type: 'local_bash', kind: 'shell' } as any]), '2 background tasks')
+  // Selection space over COLLAPSED rows (fix #1): main + 5 shown + summary.
+  assert.equal(getPanelSelectionCount(mixed as any, false), 7)
+  assert.equal(getPanelSelectionCount(mixed as any, true), 9) // expanded: main + all 8
+  assert.equal(getPanelSelectionCount(vis as any, false), 4) // main + 3 visible, no summary
+  // Summary slot (rows.length+1 = 6) must NOT resolve to a folded agent.
+  assert.equal(resolvePanelTaskAtIndex(mixed as any, false, 6), undefined)
+  assert.equal(resolvePanelTaskAtIndex(mixed as any, false, 0)?.id, undefined)
+  assert.equal(resolvePanelTaskAtIndex(mixed as any, false, -1), undefined)
+  assert.equal(resolvePanelTaskAtIndex(mixed as any, false, 1)?.id, 'r0')
+  assert.equal(resolvePanelTaskAtIndex(mixed as any, false, 4)?.id, 'i0')
+  // Expanded: formerly-folded agents resolve normally.
+  assert.equal(resolvePanelTaskAtIndex(mixed as any, true, 8)?.id, 'i4')
+  // Width fit (fix #3): facts intact, type/name shrink before description.
+  assert.equal(truncatePanelPart('general-purpose ', 8), 'general ')
+  assert.equal(truncatePanelPart('myagent: ', 5), 'mya: ')
+  assert.equal(truncatePanelPart('abc', 0), '')
+  const fit = fitPanelRowParts({ columns: 40, prefix: '  ', bullet: '○', typePart: 'general-purpose ', namePart: 'myagent: ', suffixPart: ' ▶ 1m · ↓ 3 tokens' })
+  assert.ok(fit.descWidth >= 0 && fit.descWidth <= 40, 'desc budget non-negative')
+  assert.ok(fit.typePart.length <= 16 && fit.namePart.length <= 9, 'type/name shrank to fit')
+  assert.ok(fit.typePart.endsWith(' ') || fit.typePart === '', 'type keeps trailing space')
 })
 
 await checkChain

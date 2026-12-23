@@ -84,6 +84,90 @@ export function panelWindow(
 export function sanitizePanelText(text: string): string {
   return text.replace(/[\r\n\t]+/g, ' ').replace(/[\x00-\x1f\x7f]/g, '').trim();
 }
+
+/**
+ * Selection count over RENDERED rows: 1 (main) + collapsed agent rows
+ * + 1 summary slot iff agents are folded. This is the ONLY count nav
+ * bounds and index resolvers may use — indexing raw visible tasks
+ * would map the summary slot (and every row after folding) to the
+ * wrong (invisible) agent. Pure — unit-testable.
+ */
+export function getPanelSelectionCount(
+  tasks: LocalAgentTaskState[],
+  expanded: boolean,
+): number {
+  const { rows, idleFolded } = collapsePanelRows(tasks, expanded);
+  return rows.length + 1 + (idleFolded > 0 ? 1 : 0);
+}
+
+/**
+ * Resolve a coordinatorTaskIndex to the agent it selects, over collapsed
+ * rows: -1 (pill) / 0 (main) / summary slot => undefined. Fresh-state
+ * resolvers in PromptInput must use this so Enter/x can never open or
+ * dismiss a folded, invisible agent. Pure — unit-testable.
+ */
+export function resolvePanelTaskAtIndex(
+  tasks: LocalAgentTaskState[],
+  expanded: boolean,
+  index: number,
+): LocalAgentTaskState | undefined {
+  if (index <= 0) return undefined;
+  const { rows } = collapsePanelRows(tasks, expanded);
+  return rows[index - 1];
+}
+
+/**
+ * Truncate one-line text to a display width, keeping the trailing
+ * separator when present (`name: ` keeps its colon, `type ` keeps its
+ * space) so clipped labels never look broken-confusable. Pure —
+ * unit-testable. Used as the AgentLine narrow-terminal fallback: facts
+ * never shrink (D3), type/name give up room first, description last.
+ */
+export function truncatePanelPart(text: string, maxWidth: number): string {
+  if (maxWidth <= 0 || text.length === 0) return '';
+  if (stringWidth(text) <= maxWidth) return text;
+  const suffix = text.endsWith(': ') ? ': ' : text.endsWith(' ') ? ' ' : '';
+  const budget = Math.max(0, maxWidth - stringWidth(suffix));
+  if (budget === 0) return suffix === ': ' ? ':' : '';
+  let out = '';
+  for (const ch of text.slice(0, text.length - suffix.length)) {
+    if (stringWidth(out + ch) > budget) break;
+    out += ch;
+  }
+  return out + suffix;
+}
+
+/**
+ * AgentLine left-segment budget (fix #3): reserve the never-shrinking
+ * facts first, then give the description a floor, then shrink type,
+ * then name, then the description itself. Returns the strings to
+ * actually render. Pure — unit-testable.
+ */
+export function fitPanelRowParts(args: {
+  columns: number;
+  prefix: string;
+  bullet: string;
+  typePart: string;
+  namePart: string;
+  suffixPart: string;
+}): { typePart: string; namePart: string; descWidth: number } {
+  const { columns, prefix, bullet, suffixPart } = args;
+  let { typePart, namePart } = args;
+  const fixed = stringWidth(prefix) + stringWidth(`${bullet} `) + stringWidth(suffixPart) + 2;
+  const DESC_FLOOR = 10;
+  let descWidth = columns - fixed - stringWidth(typePart) - stringWidth(namePart);
+  if (descWidth < DESC_FLOOR) {
+    const typeBudget = Math.max(0, stringWidth(typePart) - (DESC_FLOOR - descWidth));
+    typePart = truncatePanelPart(typePart, typeBudget);
+    descWidth = columns - fixed - stringWidth(typePart) - stringWidth(namePart);
+  }
+  if (descWidth < DESC_FLOOR) {
+    const nameBudget = Math.max(0, stringWidth(namePart) - (DESC_FLOOR - descWidth));
+    namePart = truncatePanelPart(namePart, nameBudget);
+    descWidth = columns - fixed - stringWidth(typePart) - stringWidth(namePart);
+  }
+  return { typePart, namePart, descWidth: Math.max(0, descWidth) };
+}
 export function CoordinatorTaskPanel(): React.ReactNode {
   const tasks = useAppState(s => s.tasks);
   const viewingAgentTaskId = useAppState(s_0 => s_0.viewingAgentTaskId);
@@ -121,7 +205,11 @@ export function CoordinatorTaskPanel(): React.ReactNode {
   }, [agentNameRegistry]);
   // Official 2.1.199/2.1.181: surplus idle agents collapse to a summary
   // row; the rendered window caps at PANEL_MAX_ROWS with scroll hints.
-  const [idleExpanded, setIdleExpanded] = React.useState(false);
+  // Expanded state lives in AppState so useCoordinatorTaskCount and
+  // PromptInput's fresh-state resolvers map indices over the same
+  // collapsed rows (fix #1).
+  const idleExpanded = useAppState(s_4 => s_4.coordinatorIdleExpanded ?? false);
+  const toggleIdleExpanded = () => setAppState(prev => ({ ...prev, coordinatorIdleExpanded: !(prev.coordinatorIdleExpanded ?? false) }));
   const { rows, idleFolded } = collapsePanelRows(visibleTasks, idleExpanded);
   const selectedAgentIdx = selectedIndex === undefined ? -1 : selectedIndex - 1;
   const win = panelWindow(rows, selectedAgentIdx);
@@ -134,7 +222,7 @@ export function CoordinatorTaskPanel(): React.ReactNode {
       {win.above > 0 && <Text dimColor={true}>{"  "}{figures.arrowUp} {win.above} more</Text>}
       {win.slice.map((task, i) => <AgentLine key={task.id} task={task} name={nameByAgentId.get(task.id)} isSelected={selectedIndex === win.start + i + 1} isViewed={viewingAgentTaskId === task.id} onClick={() => enterTeammateView(task.id, setAppState)} />)}
       {win.below > 0 && <Text dimColor={true}>{"  "}{figures.arrowDown} {win.below} more</Text>}
-      {idleFolded > 0 && <Box onClick={() => setIdleExpanded(v => !v)}><Text dimColor={true} bold={summarySelected}>{summarySelected ? figures.pointer + " " : "  "}{figures.circle} {idleFolded} idle · enter to expand</Text></Box>}
+      {idleFolded > 0 && <Box onClick={toggleIdleExpanded}><Text dimColor={true} bold={summarySelected}>{summarySelected ? figures.pointer + " " : "  "}{figures.circle} {idleFolded} idle · enter to expand</Text></Box>}
     </Box>;
 }
 
@@ -145,12 +233,17 @@ export function CoordinatorTaskPanel(): React.ReactNode {
  */
 export function useCoordinatorTaskCount() {
   const tasks = useAppState(_temp);
-  // +1 for the `main` row (index 0); agent rows are 1..N. Official panel
-  // bounds (CCNVFA 2026-12-23 subagents-ui port).
-  return getVisibleAgentTasks(tasks).length + 1;
+  const expanded = useAppState(_tempExpanded);
+  // Selection space is over RENDERED rows: main (0) + collapsed agent
+  // rows (1..N) + summary slot (N+1) iff folded (fix #1). The panel's
+  // 1s tick evicts expired tasks, keeping this count accurate.
+  return getPanelSelectionCount(getVisibleAgentTasks(tasks), expanded);
 }
 function _temp(s) {
   return s.tasks;
+}
+function _tempExpanded(s) {
+  return s.coordinatorIdleExpanded ?? false;
 }
 function MainLine(t0) {
   const $ = _c(10);
@@ -264,15 +357,18 @@ function AgentLine(t0) {
   const bullet = isViewed ? BLACK_CIRCLE : figures.circle;
   const dim = !highlighted && !isViewed;
   const sep = isRunning ? PLAY_ICON : PAUSE_ICON;
-  const typePart = task.agentType ? `${sanitizePanelText(task.agentType)} ` : "";
-  const namePart = name ? `${name}: ` : "";
+  const rawTypePart = task.agentType ? `${sanitizePanelText(task.agentType)} ` : "";
+  const rawNamePart = name ? `${name}: ` : "";
   // Official 2.1.281: show the user's rebound footer:close key, not "x".
   const closeShortcut = useShortcutDisplay('footer:close', 'Footer', 'x');
   const hintPart = isSelected && !isViewed ? ` · ${closeShortcut} to ${isRunning ? "stop" : "clear"}` : "";
   const statePart = waitingText ? ` ${sep} ${waitingText}` : ` ${sep} ${elapsed}`;
   const suffixPart = `${statePart}${tokenText}${queuedText}${hintPart}`;
-  const availableForDesc = columns - stringWidth(prefix) - stringWidth(`${bullet} `) - stringWidth(typePart) - stringWidth(namePart) - stringWidth(suffixPart) - 2;
-  const t3 = Math.max(0, availableForDesc);
+  // Fix #3: facts never shrink (D3); type/name give up room first, then
+  // the description, so narrow terminals can't push the row wide.
+  const { typePart, namePart, descWidth } = fitPanelRowParts({ columns, prefix, bullet, typePart: rawTypePart, namePart: rawNamePart, suffixPart });
+  const fittedName = namePart ? namePart.slice(0, -2) : undefined;
+  const t3 = descWidth;
   let t4;
   if ($[5] !== displayDescription || $[6] !== t3) {
     t4 = wrapText(displayDescription, t3, "truncate-end");
@@ -284,9 +380,9 @@ function AgentLine(t0) {
   }
   const truncated = t4;
   let t5;
-  if ($[8] !== name) {
-    t5 = name && <><Text dimColor={false} bold={true}>{name}</Text>{": "}</>;
-    $[8] = name;
+  if ($[8] !== fittedName) {
+    t5 = fittedName && <><Text dimColor={false} bold={true}>{fittedName}</Text>{": "}</>;
+    $[8] = fittedName;
     $[9] = t5;
   } else {
     t5 = $[9];

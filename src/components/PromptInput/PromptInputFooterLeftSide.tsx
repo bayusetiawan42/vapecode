@@ -474,16 +474,11 @@ function ModeIndicator({
       </Text>);
   }
   // Official 2.1.326: after Ctrl+X Ctrl+K (or Ctrl+C while viewing) stops
-  // background agents, offer `↓ to resume subagent` while a stopped panel
-  // agent is listed. Derived from state (no new AppState field): stopped
-  // = killed local_agent still in tasks with a transcript on disk.
-  const stoppedPanelAgents = visiblePanelAgents.filter(t => t.status === 'killed');
-  const hasStoppedResume = stoppedPanelAgents.length > 0 && !isViewingPanelAgent;
-  if (hasStoppedResume && showHint && !hasTeams) {
-    parts.push(<Text dimColor key="resume-subagents">
-        <KeyboardShortcutHint shortcut={footerDownShortcut === 'down' ? '↓' : footerDownShortcut} action="resume subagent" />
-      </Text>);
-  }
+  // background agents, a stopped panel agent stays listed. ↓ only
+  // navigates into the panel ("to manage" below) — it never resumes
+  // directly: resume happens by viewing the agent and typing (REPL
+  // onAgentSubmit -> resumeAgentBackground). So no separate resume hint
+  // (fix #2): the manage hint below covers stopped agents too.
   if ((tasksPart || hasCoordinatorTasks) && showHint && !hasTeams) {
     // Official screenshot shape: `← N agents · ↓ to manage` — the agents
     // count names the panel rows; ↓ (footer:down) enters the panel.

@@ -2936,6 +2936,7 @@ async function run(): Promise<CommanderCommand> {
       showTeammateMessagePreview: isAgentSwarmsEnabled() ? false : undefined,
       selectedIPAgentIndex: -1,
       coordinatorTaskIndex: -1,
+      coordinatorIdleExpanded: false,
       viewSelectionMode: 'none',
       footerSelection: null,
       toolPermissionContext: effectiveToolPermissionContext,

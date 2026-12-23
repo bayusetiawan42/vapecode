@@ -99,10 +99,19 @@ export type AppState = DeepImmutable<{
   // Optional - only present when ENABLE_AGENT_SWARMS is true (for dead code elimination)
   showTeammateMessagePreview?: boolean
   selectedIPAgentIndex: number
-  // CoordinatorTaskPanel selection: -1 = pill, 0 = main, 1..N = agent rows.
-  // AppState (not local) so the panel can read it directly without prop-drilling
-  // through PromptInput → PromptInputFooter.
+  // CoordinatorTaskPanel selection: -1 = pill, 0 = main, 1..N = agent rows,
+  // N+1 = idle summary row (only when rows are folded). Selection space is
+  // over COLLAPSED rows, not raw visible tasks — folded agents are not
+  // individually selectable until expanded. AppState (not local) so the
+  // panel can read it directly without prop-drilling through
+  // PromptInput → PromptInputFooter.
   coordinatorTaskIndex: number
+  // CoordinatorTaskPanel idle expansion: false = surplus terminal agents
+  // fold into the summary row; true = every visible agent gets a row.
+  // AppState so panel render, useCoordinatorTaskCount, and PromptInput's
+  // fresh-state resolvers (footer:openSelected/footer:close) agree on the
+  // same row->task mapping (fix #1 subagents-UI review).
+  coordinatorIdleExpanded?: boolean
   viewSelectionMode: 'none' | 'selecting-agent' | 'viewing-agent'
   // Which footer pill is focused (arrow-key navigation below the prompt).
   // Lives in AppState so pill components rendered outside PromptInput
@@ -482,6 +491,7 @@ export function getDefaultAppState(): AppState {
     showTeammateMessagePreview: false,
     selectedIPAgentIndex: -1,
     coordinatorTaskIndex: -1,
+    coordinatorIdleExpanded: false,
     viewSelectionMode: 'none',
     footerSelection: null,
     kairosEnabled: false,
