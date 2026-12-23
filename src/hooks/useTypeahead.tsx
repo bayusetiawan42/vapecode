@@ -23,7 +23,8 @@ import { generateProgressiveArgumentHint, parseArguments } from '../utils/argume
 import { getShellCompletions, type ShellCompletionType } from '../utils/bash/shellCompletion.js';
 import { formatLogMetadata } from '../utils/ui/format.js';
 import { getSessionIdFromLog, searchSessionsByCustomTitle } from '../utils/session/sessionStorage.js';
-import { applyCommandSuggestion, findMidInputSlashCommand, generateCommandSuggestions, getBestCommandMatch, isCommandInput } from '../utils/suggestions/commandSuggestions.js';
+import { applyCommandSuggestion, findMidInputSlashCommand, generateCommandSuggestions, getBestCommandMatch, isCommandHighlightable, isCommandInput, normalizeCommandQuery } from '../utils/suggestions/commandSuggestions.js';
+import { isFullscreenEnvEnabled } from '../utils/ui/fullscreen.js';
 import { getDirectoryCompletions, getPathCompletions, isPathLikeToken } from '../utils/suggestions/directoryCompletion.js';
 import { getShellHistoryCompletion } from '../utils/suggestions/shellHistoryCompletion.js';
 import { getSlackChannelSuggestions, hasSlackMcpServer } from '../utils/suggestions/slackChannelSuggestions.js';
@@ -92,15 +93,18 @@ type Props = {
     suggestions: SuggestionItem[];
     selectedSuggestion: number;
     commandArgumentHint?: string;
+    commandQuery?: string | null;
   }) => {
     suggestions: SuggestionItem[];
     selectedSuggestion: number;
     commandArgumentHint?: string;
+    commandQuery?: string | null;
   }) => void;
   suggestionsState: {
     suggestions: SuggestionItem[];
     selectedSuggestion: number;
     commandArgumentHint?: string;
+    commandQuery?: string | null;
   };
   suppressSuggestions?: boolean;
   markAccepted: () => void;
@@ -112,6 +116,7 @@ type UseTypeaheadResult = {
   suggestionType: SuggestionType;
   maxColumnWidth?: number;
   commandArgumentHint?: string;
+  commandQuery?: string | null;
   inlineGhostText?: InlineGhostText;
   handleKeyDown: (e: KeyboardEvent) => void;
 };
@@ -364,7 +369,8 @@ export function useTypeahead({
   suggestionsState: {
     suggestions,
     selectedSuggestion,
-    commandArgumentHint
+    commandArgumentHint,
+    commandQuery
   },
   suppressSuggestions = false,
   markAccepted,
@@ -403,6 +409,9 @@ export function useTypeahead({
   // that occurs when using useState + useEffect (effect runs after render).
   const syncPromptGhostText = useMemo((): InlineGhostText | undefined => {
     if (mode !== 'prompt' || suppressSuggestions) return undefined;
+    // Fullscreen: mid-prompt slash opens the dropdown list instead (handled
+    // in updateSuggestions); suppress ghost text so both don't show.
+    if (isFullscreenEnvEnabled()) return undefined;
     const midInputCommand = findMidInputSlashCommand(input, cursorOffset);
     if (!midInputCommand) return undefined;
     const match = getBestCommandMatch(midInputCommand.partialCommand, commands);
@@ -442,6 +451,7 @@ export function useTypeahead({
   const clearSuggestions = useCallback(() => {
     setSuggestionsState(() => ({
       commandArgumentHint: undefined,
+      commandQuery: null,
       suggestions: [],
       selectedSuggestion: -1
     }));
@@ -548,10 +558,30 @@ export function useTypeahead({
       const midInputCommand = findMidInputSlashCommand(value, effectiveCursorOffset);
       if (midInputCommand) {
         const match = getBestCommandMatch(midInputCommand.partialCommand, commands);
+        // Fullscreen (2.1.265 + interactive-mode docs): show the suggestions
+        // LIST with no row highlighted instead of ghost text only. Tab inserts
+        // the top match (handleTab, selected -1 -> index 0); arrows pick.
+        if (isFullscreenEnvEnabled() && midInputCommand.partialCommand) {
+          const listItems = generateCommandSuggestions('/' + midInputCommand.partialCommand, commands);
+          if (listItems.length > 0) {
+            setSuggestionsState(() => ({
+              commandArgumentHint: undefined,
+              commandQuery: null,
+              suggestions: listItems,
+              // Mid-prompt lists open with nothing highlighted (docs).
+              // Tab inserts the top match (handleTab: -1 -> 0); arrows+Enter pick.
+              selectedSuggestion: -1
+            }));
+            setSuggestionType('command');
+            setMaxColumnWidth(allCommandsMaxWidth);
+            return;
+          }
+        }
         if (match) {
           // Clear dropdown suggestions when showing ghost text
           setSuggestionsState(() => ({
             commandArgumentHint: undefined,
+            commandQuery: null,
             suggestions: [],
             selectedSuggestion: -1
           }));
@@ -774,10 +804,30 @@ export function useTypeahead({
         // (set above when hasExactlyOneTrailingSpace is true)
       }
       const commandItems = generateCommandSuggestions(value, commands);
+      // Official highlight rule (docs v2.1.236+): highlight the top suggestion
+      // only when the typed text matches its name/alias from the start or a
+      // word boundary (separators ignored). Otherwise select nothing (-1) so
+      // Enter submits the raw text (typo -> "Unknown command.") instead of
+      // silently running the closest fuzzy match. Tab/arrows still pick.
+      const typedQuery = value.slice(1);
+      const topHighlightable =
+        commandItems.length > 0 &&
+        commandItems[0].metadata != null &&
+        typeof commandItems[0].metadata === 'object' &&
+        isCommandHighlightable(typedQuery, commandItems[0].metadata as Command);
+      // Empty-state query (2.1.116): raw "/foo" when zero matches, >=1 char
+      // after "/", and not "/--..." (flags are plain text, 2.1.246).
+      const emptyQuery =
+        commandItems.length === 0 &&
+        typedQuery.length >= 1 &&
+        !value.startsWith('/--')
+          ? value
+          : null;
       setSuggestionsState(() => ({
         commandArgumentHint,
+        commandQuery: emptyQuery,
         suggestions: commandItems,
-        selectedSuggestion: commandItems.length > 0 ? 0 : -1
+        selectedSuggestion: topHighlightable ? 0 : -1
       }));
       setSuggestionType(commandItems.length > 0 ? 'command' : 'none');
 
@@ -1136,6 +1186,9 @@ export function useTypeahead({
 
   // Handle enter key press - apply and execute suggestions
   const handleEnter = useCallback(() => {
+    // No highlighted row (official typo state, or mid-prompt fullscreen list):
+    // do not execute a fuzzy match. Enter submits the raw input instead;
+    // PromptInput's onSubmit gating allows this when selectedSuggestion < 0.
     if (selectedSuggestion < 0 || suggestions.length === 0) return;
     const suggestion = suggestions[selectedSuggestion];
     if (suggestionType === 'command' && selectedSuggestion < suggestions.length) {

@@ -1,7 +1,7 @@
 import { c as _c } from "react/compiler-runtime";
 import * as React from 'react';
 import { Box, Text } from '../../ink.js';
-import { getAgentModelOptions } from '../../utils/model/agent.js';
+import { getAgentModelOptionsForUI } from '../../utils/model/agent.js';
 import { Select } from '../CustomSelect/select.js';
 interface ModelSelectorProps {
   initialModel?: string;
@@ -18,7 +18,7 @@ export function ModelSelector(t0) {
   let t1;
   if ($[0] !== initialModel) {
     bb0: {
-      const base = getAgentModelOptions();
+      const base = getAgentModelOptionsForUI();
       if (initialModel && !base.some(o => o.value === initialModel)) {
         t1 = [{
           value: initialModel,
@@ -35,7 +35,7 @@ export function ModelSelector(t0) {
     t1 = $[1];
   }
   const modelOptions = t1;
-  const defaultModel = initialModel ?? "sonnet";
+  const defaultModel = initialModel ?? "inherit";
   let t2;
   if ($[2] === Symbol.for("react.memo_cache_sentinel")) {
     t2 = <Box marginBottom={1}><Text dimColor={true}>Model determines the agent's reasoning capabilities and speed.</Text></Box>;

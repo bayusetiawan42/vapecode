@@ -30,27 +30,25 @@ export function parseSlashCommand(input: string): ParsedSlashCommand | null {
     return null
   }
 
-  // Remove the leading '/' and split by spaces
-  const withoutSlash = trimmedInput.slice(1)
-  const words = withoutSlash.split(' ')
-
-  if (!words[0]) {
+  // Command name runs to the first whitespace: space, tab, and newline all
+  // terminate it (2.1.147 tab/newline-terminated commands; 2.1.319 leading
+  // whitespace handled by trim() above). Everything after the separating
+  // whitespace run is args, preserved verbatim.
+  const match = trimmedInput.slice(1).match(/^(\S+)(?:\s+([\s\S]*))?$/)
+  if (!match?.[1]) {
     return null
   }
 
-  let commandName = words[0]
+  let commandName = match[1]
+  let args = match[2] ?? ''
   let isMcp = false
-  let argsStartIndex = 1
 
-  // Check for MCP commands (second word is '(MCP)')
-  if (words.length > 1 && words[1] === '(MCP)') {
+  // Check for MCP commands (first args token is '(MCP)')
+  if (/^\(MCP\)(?=\s|$)/.test(args)) {
     commandName = commandName + ' (MCP)'
     isMcp = true
-    argsStartIndex = 2
+    args = args.slice(5).replace(/^\s+/, '')
   }
-
-  // Extract arguments (everything after command name)
-  const args = words.slice(argsStartIndex).join(' ')
 
   return {
     commandName,

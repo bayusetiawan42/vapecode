@@ -58,7 +58,9 @@ export function isSubagentModelForced(): boolean {
 export function getAgentModel(
   agentModel: string | undefined,
   parentModel: string,
-  toolSpecifiedModel?: ModelAlias,
+  // Widened from ModelAlias: vapecode providers accept full model IDs
+  // (e.g. 'opencode/deepseek-v4.1-flash-free') here, not just tier aliases.
+  toolSpecifiedModel?: string,
   permissionMode?: PermissionMode,
 ): string {
   // FORCE (2.1.257): one model for every subagent. With no env model set,
@@ -98,6 +100,15 @@ export function getAgentModel(
 
   // Prioritize tool-specified model if provided
   if (toolSpecifiedModel) {
+    // Vapecode providers (OpenCode etc.): a bare Anthropic family alias has
+    // no model in the parent's namespace, so inherit the parent instead of
+    // parseUserSpecifiedModel jumping to an Anthropic-provider default.
+    if (
+      isAnthropicFamilyAlias(toolSpecifiedModel) &&
+      !isAnthropicModelName(parentModel)
+    ) {
+      return parentModel
+    }
     if (aliasMatchesParentTier(toolSpecifiedModel, parentModel)) {
       return parentModel
     }
@@ -124,6 +135,15 @@ export function getAgentModel(
   }
 
   if (aliasMatchesParentTier(agentModelWithExp, parentModel)) {
+    return parentModel
+  }
+  // Agent-definition frontmatter can also pin a bare Anthropic alias; against
+  // a non-Anthropic parent that must inherit, not resolve cross-provider.
+  if (
+    agentModelWithExp !== 'inherit' &&
+    isAnthropicFamilyAlias(agentModelWithExp) &&
+    !isAnthropicModelName(parentModel)
+  ) {
     return parentModel
   }
   const model = parseUserSpecifiedModel(agentModelWithExp)
@@ -157,6 +177,31 @@ function aliasMatchesParentTier(alias: string, parentModel: string): boolean {
   }
 }
 
+/**
+ * Whether the parent model is an Anthropic-family (Claude) model, i.e. the
+ * channel `parseUserSpecifiedModel` can resolve `sonnet`/`opus`/`haiku` into.
+ * For any other parent (OpenCode/OpenAI/Google/local, …), those aliases have
+ * no meaning in that provider's namespace, so a subagent asking for one must
+ * inherit the parent model instead of silently switching provider default.
+ * See isAnthropicFamilyAlias below.
+ */
+export function isAnthropicModelName(model: string): boolean {
+  return getCanonicalName(model).includes('claude')
+}
+
+/**
+ * Bare Anthropic family aliases (`sonnet`/`opus`/`haiku`, optionally with
+ * `[1m]`) requested against a non-Anthropic parent model. Vapecode runs on
+ * OpenCode/other providers by default, where these strings do not name a
+ * model in the parent's namespace — resolving them via
+ * parseUserSpecifiedModel would jump the subagent to an Anthropic default
+ * on a different provider. Treat them as "same tier as parent" requests.
+ */
+function isAnthropicFamilyAlias(model: string): boolean {
+  const bare = model.trim().toLowerCase().replace(/\[1m\]$/i, '')
+  return bare === 'sonnet' || bare === 'opus' || bare === 'haiku'
+}
+
 export function getAgentModelDisplay(model: string | undefined): string {
   // When model is omitted, getDefaultSubagentModel() returns 'inherit' at runtime
   if (!model) return 'Inherit from parent (default)'
@@ -188,6 +233,38 @@ export function getAgentModelOptions(): AgentModelOption[] {
       value: 'inherit',
       label: 'Inherit from parent',
       description: 'Use the same model as the main conversation',
+    },
+  ]
+}
+
+/**
+ * Model options offered in the agent-definition UI. Unlike
+ * getAgentModelOptions (the Claude-family tier ladder kept for SDK/agent
+ * files), this leads with `inherit` — vapecode's default — and keeps the
+ * tier aliases labelled as aliases so they are not mistaken for concrete
+ * models on OpenCode/other providers.
+ */
+export function getAgentModelOptionsForUI(): AgentModelOption[] {
+  return [
+    {
+      value: 'inherit',
+      label: 'Inherit from parent',
+      description: 'Use the same model as the main conversation (default)',
+    },
+    {
+      value: 'sonnet',
+      label: 'Sonnet (alias)',
+      description: 'Balanced tier alias; inherits a non-Anthropic parent model',
+    },
+    {
+      value: 'opus',
+      label: 'Opus (alias)',
+      description: 'Capable tier alias; inherits a non-Anthropic parent model',
+    },
+    {
+      value: 'haiku',
+      label: 'Haiku (alias)',
+      description: 'Fast tier alias; inherits a non-Anthropic parent model',
     },
   ]
 }

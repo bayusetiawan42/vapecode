@@ -562,6 +562,15 @@ export const SettingsSchema = lazySchema(() =>
         })
         .optional()
         .describe('Custom status line display configuration'),
+      // Skills the user hid via the /skills menu (persisted to
+      // .claude/settings.local.json on Esc). Hidden skills are removed from
+      // the slash-command menu and the model skill listing.
+      disabledSkills: z
+        .array(z.string())
+        .optional()
+        .describe(
+          'Names of skills hidden via the /skills menu. Hidden skills are omitted from the slash-command menu and the model skill listing.',
+        ),
       // Enabled plugins using marketplace-first format
       enabledPlugins: z
         .record(

@@ -85,7 +85,7 @@ const baseInputSchema = lazySchema(() => z.object({
   description: z.string().describe('A short (3-5 word) description of the task'),
   prompt: z.string().describe('The task for the agent to perform'),
   subagent_type: z.string().optional().describe('The type of specialized agent to use for this task'),
-  model: z.enum(['sonnet', 'opus', 'haiku']).optional().describe("Optional model override for this agent. Takes precedence over the agent definition's model frontmatter. If omitted, uses the agent definition's model, or inherits from the parent."),
+  model: z.union([z.enum(['sonnet', 'opus', 'haiku']), z.string().min(1)]).optional().describe("Optional model override for this agent: a tier alias ('sonnet'/'opus'/'haiku') or a full model ID in the current provider's format (e.g. 'opencode/deepseek-v4.1-flash-free'). For a non-Anthropic parent model, a tier alias resolves to the parent model (see getAgentModel). Takes precedence over the agent definition's model frontmatter. If omitted, uses the agent definition's model, or inherits from the parent."),
   effort: z.enum(EFFORT_LEVELS).optional().describe('Optional reasoning effort level for this agent (none, minimal, low, medium, high, xhigh, max). Takes precedence over the agent definition\'s effort frontmatter. If omitted, uses the definition\'s effort, then CLAUDE_CODE_SUBAGENT_EFFORT, then the session level. Availability depends on the model.'),
   run_in_background: z.boolean().optional().describe('Set to true to run this agent in the background. You will be notified when it completes.')
 }));
@@ -132,7 +132,11 @@ type InputSchema = ReturnType<typeof inputSchema>;
 // fields even when .omit() strips them for gating (cwd, run_in_background).
 // subagent_type is optional; call() defaults it to general-purpose when the
 // fork gate is off, or routes to the fork path when the gate is on.
-type AgentToolInput = z.infer<ReturnType<typeof baseInputSchema>> & {
+type AgentToolInput = Omit<z.infer<ReturnType<typeof baseInputSchema>>, 'model'> & {
+  // Widened beyond the schema's tier-alias enum: a full model ID in the
+  // current provider's format (e.g. 'opencode/deepseek-v4.1-flash-free') is
+  // also accepted and passed through getAgentModel.
+  model?: string;
   name?: string;
   team_name?: string;
   mode?: z.infer<ReturnType<typeof permissionModeSchema>>;

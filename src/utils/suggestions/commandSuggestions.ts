@@ -12,6 +12,123 @@ import { getSkillUsageScore } from './skillUsageTracking.js'
 // Treat these characters as word separators for command search
 const SEPARATORS = /[:_-]/g
 
+/**
+ * Range of matched characters in a suggestion, as [start, end) indices into
+ * the item's `displayText` (name ranges) or `description` string. Agent B's
+ * renderer bolds these spans; absent = no bolding.
+ */
+export type MatchRange = readonly [number, number]
+
+/**
+ * Suggestion item produced for commands, extended with match ranges for
+ * renderer bolding (Agent B). `nameMatchRanges` index into `displayText`
+ * (leading "/" included); `descriptionMatchRanges` index into `description`.
+ * Structurally compatible with SuggestionItem (extra fields optional).
+ */
+export type CommandSuggestionItem = SuggestionItem & {
+  nameMatchRanges?: MatchRange[]
+  descriptionMatchRanges?: MatchRange[]
+}
+
+/** Normalized comparison key: lowercase, separators removed. */
+export function normalizeCommandQuery(s: string): string {
+  return normalizeForMatch(s)
+}
+function normalizeForMatch(s: string): string {
+  return s.toLowerCase().replace(/[:_-]/g, '')
+}
+
+/**
+ * Word boundaries of a name: [start, end) spans of each separator-delimited
+ * word (also used for alias matching).
+ */
+function wordSpans(s: string): Array<[number, number]> {
+  const spans: Array<[number, number]> = []
+  let start = -1
+  for (let i = 0; i <= s.length; i++) {
+    const isSep = i === s.length || s[i] === ':' || s[i] === '_' || s[i] === '-'
+    if (!isSep && start < 0) start = i
+    if (isSep && start >= 0) {
+      spans.push([start, i])
+      start = -1
+    }
+  }
+  return spans
+}
+
+/**
+ * Official highlight rule (Claude Code docs, v2.1.236+): the top suggestion is
+ * highlighted only when the letters after `/` match a command's name or alias
+ * from the start of the name, or from a word boundary within it, ignoring the
+ * `:`, `_`, and `-` separators. E.g. `/adddir` matches `add-dir`, `/new`
+ * matches the `clear` alias `new`.
+ *
+ * @param typed Raw query after `/` (not stripped of leading slash)
+ * @param command Command to test (its canonical name + aliases)
+ */
+export function isCommandHighlightable(typed: string, command: Command): boolean {
+  const q = normalizeForMatch(typed)
+  if (!q) return false
+  const name = getCommandName(command)
+  const candidates = [name, ...(command.aliases ?? [])]
+  for (const cand of candidates) {
+    const lower = cand.toLowerCase()
+    if (normalizeForMatch(lower).startsWith(q)) return true
+    // Word-boundary prefix: typed is a prefix of a later word in the name.
+    const words = lower.split(/[:_-]/).filter(Boolean)
+    if (words.length > 1 && words.slice(1).some(w => w.startsWith(q))) return true
+  }
+  return false
+}
+
+/**
+ * Find the best [start, end) span in `text` matched by the (normalized) query.
+ * Prefer a contiguous substring of the normalized query somewhere in the word
+ * (official 2.1.120), else the longest prefix span aligned from a word start.
+ * Returns a span in the ORIGINAL string indices, or null.
+ */
+function findMatchSpan(text: string, queryNorm: string): MatchRange | null {
+  if (!queryNorm) return null
+  const spans = wordSpans(text)
+  // 1) contiguous substring of the normalized query in the separator-stripped
+  //    concatenation of all words (covers queries spanning separators, e.g.
+  //    "adddir" in "add-dir"). Map normalized indices back to original ones.
+  let norm = ''
+  const map: number[] = [] // normalized index -> original index
+  for (const [ws, we] of spans) {
+    for (let i = ws; i < we; i++) {
+      norm += text[i]!.toLowerCase()
+      map.push(i)
+    }
+  }
+  const idx = norm.indexOf(queryNorm)
+  if (idx >= 0) {
+    const s = map[idx]!
+    const e = map[idx + queryNorm.length - 1]! + 1
+    return [s, e]
+  }
+  // 2) prefix-from-word-start within a later word (word-boundary match)
+  const normWord = (w: string) => w.toLowerCase().replace(/[:_-]/g, '')
+  for (let wi = 1; wi < spans.length; wi++) {
+    const [ws, we] = spans[wi]!
+    if (normWord(text.slice(ws, we)).startsWith(queryNorm)) {
+      return [ws, Math.min(we, ws + queryNorm.length)]
+    }
+  }
+  return null
+}
+
+/**
+ * Description word-prefix test (2.1.286): does any word in the description
+ * start with the normalized query (prefix match preferred over substring)?
+ */
+function descriptionWordPrefixMatch(description: string, queryNorm: string): boolean {
+  if (!queryNorm) return false
+  return description
+    .split(/\s+/)
+    .some(w => w.toLowerCase().replace(/[^a-z0-9]/g, '').startsWith(queryNorm))
+}
+
 type CommandSearchItem = {
   descriptionKey: string[]
   partKey: string[] | undefined
@@ -125,11 +242,13 @@ export function findMidInputSlashCommand(
   const beforeCursor = input.slice(0, cursorOffset)
 
   // Find the last "/" in the text before cursor
-  // Pattern: whitespace followed by "/" then optional alphanumeric/dash characters.
+  // Pattern: whitespace followed by "/" then any non-whitespace token characters.
+  // Token = "/" up to whitespace, so accented/CJK/Cyrillic chars mid-token do
+  // not terminate the match (2.1.97/2.1.352).
   // Lookbehind (?<=\s) is avoided — it defeats YARR JIT in JSC, and the
   // interpreter scans O(n) even with the $ anchor. Capture the whitespace
   // instead and offset match.index by 1.
-  const match = beforeCursor.match(/\s\/([a-zA-Z0-9_:-]*)$/)
+  const match = beforeCursor.match(/\s\/(\S*)$/)
   if (!match || match.index === undefined) {
     return null
   }
@@ -139,7 +258,7 @@ export function findMidInputSlashCommand(
   const textAfterSlash = input.slice(slashPos + 1)
 
   // Extract the command portion (until whitespace or end)
-  const commandMatch = textAfterSlash.match(/^[a-zA-Z0-9_:-]*/)
+  const commandMatch = textAfterSlash.match(/^\S*/)
   const fullCommand = commandMatch ? commandMatch[0] : ''
 
   // If cursor is past the command (after a space), don't show ghost text
@@ -266,7 +385,7 @@ function findMatchedAlias(
 function createCommandSuggestionItem(
   cmd: Command,
   matchedAlias?: string,
-): SuggestionItem {
+): CommandSuggestionItem {
   const commandName = getCommandName(cmd)
   // Only show the alias if the user typed it
   const aliasText = matchedAlias ? ` (${matchedAlias})` : ''
@@ -293,7 +412,7 @@ function createCommandSuggestionItem(
 export function generateCommandSuggestions(
   input: string,
   commands: Command[],
-): SuggestionItem[] {
+): CommandSuggestionItem[] {
   // Only process command input
   if (!isCommandInput(input)) {
     return []
@@ -464,6 +583,19 @@ export function generateCommandSuggestions(
       return aPrefixAlias.length - bPrefixAlias.length
     }
 
+    // Description word-prefix matches (2.1.286) rank above pure Fuse
+    // substring noise, below name/alias prefix matches handled above.
+    const aDesc = descriptionWordPrefixMatch(
+      a.r.item.command.description ?? '',
+      normalizeForMatch(query),
+    )
+    const bDesc = descriptionWordPrefixMatch(
+      b.r.item.command.description ?? '',
+      normalizeForMatch(query),
+    )
+    if (aDesc && !bDesc) return -1
+    if (bDesc && !aDesc) return 1
+
     // For similar match types, use Fuse score with usage as tiebreaker
     const scoreDiff = (a.r.score ?? 0) - (b.r.score ?? 0)
     if (Math.abs(scoreDiff) > 0.1) {
@@ -477,11 +609,34 @@ export function generateCommandSuggestions(
   // Note: We intentionally don't deduplicate here because commands with the same name
   // from different sources (e.g., projectSettings vs userSettings) may have different
   // implementations and should both be available to the user
+  const queryNorm = normalizeForMatch(query)
   const fuseSuggestions = sortedResults.map(result => {
     const cmd = result.r.item.command
     // Only show alias in parentheses if the user typed an alias
     const matchedAlias = findMatchedAlias(query, cmd.aliases)
-    return createCommandSuggestionItem(cmd, matchedAlias)
+    const item: CommandSuggestionItem = createCommandSuggestionItem(cmd, matchedAlias)
+    // Attach match ranges for renderer bolding (2.1.119/2.1.120).
+    // nameMatchRanges index into displayText (leading "/" included).
+    const nameSpan = findMatchSpan(getCommandName(cmd), queryNorm)
+    if (nameSpan) {
+      const [s, e] = nameSpan
+      // displayText = "/" + name (+ " (alias)"); name starts at index 1.
+      item.nameMatchRanges = [[s + 1, e + 1]]
+    } else if (matchedAlias) {
+      const aliasSpan = findMatchSpan(matchedAlias, queryNorm)
+      if (aliasSpan) {
+        const [s, e] = aliasSpan
+        const base = 1 + getCommandName(cmd).length + ' ('.length
+        item.nameMatchRanges = [[base + s, base + e]]
+      }
+    }
+    if (item.description) {
+      const descSpan = findMatchSpan(item.description, queryNorm)
+      if (descSpan) {
+        item.descriptionMatchRanges = [descSpan]
+      }
+    }
+    return item
   })
   // Skip the prepend if hiddenExact is already in fuseSuggestions — this
   // happens when isHidden flips false→true mid-session (OAuth expiry,
@@ -544,6 +699,10 @@ function cleanWord(word: string) {
   return word.toLowerCase().replace(/[^a-z0-9]/g, '')
 }
 
+// Broad token char class for highlighting (/command patterns in text):
+// letters (incl. accented/CJK), digits, and command separators.
+const COMMAND_TOKEN_RE = /(^|[\s])(\/[\p{L}\p{N}][\p{L}\p{N}:\-_]*)/gu
+
 /**
  * Find all /command patterns in text for highlighting.
  * Returns array of {start, end} positions.
@@ -555,7 +714,7 @@ export function findSlashCommandPositions(
 ): Array<{ start: number; end: number }> {
   const positions: Array<{ start: number; end: number }> = []
   // Match /command patterns preceded by whitespace or start-of-string
-  const regex = /(^|[\s])(\/[a-zA-Z][a-zA-Z0-9:\-_]*)/g
+  const regex = new RegExp(COMMAND_TOKEN_RE.source, 'g')
   let match: RegExpExecArray | null = null
   while ((match = regex.exec(text)) !== null) {
     const precedingChar = match[1] ?? ''

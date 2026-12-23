@@ -185,6 +185,7 @@ import effort from './commands/effort/index.js'
 import stats from './commands/stats/index.js'
 import debugToolCall from './commands/debug-tool-call/index.js'
 import { getSettingSourceName } from './utils/settings/constants.js'
+import { getSettingsForSource } from './utils/settings/settings.js'
 import {
   type Command,
   getCommandName,
@@ -458,15 +459,36 @@ const loadAllCommands = memoize(async (cwd: string): Promise<Command[]> => {
  * memoized, but availability and isEnabled checks run fresh every call so
  * auth changes (e.g. /login) take effect immediately.
  */
+/**
+ * Names of skills the user hid via the /skills menu (persisted under
+ * `disabledSkills` in .claude/settings.local.json). Hidden skills are prompt
+ * commands (skills and legacy /commands/ entries); built-in commands are
+ * never hidden by this list unless a skill shares their name.
+ */
+export function getDisabledSkillNames(): Set<string> {
+  const disabled = getSettingsForSource('localSettings')?.disabledSkills
+  return new Set(Array.isArray(disabled) ? disabled : [])
+}
+
+function isPromptSkill(cmd: Command): boolean {
+  return (
+    cmd.type === 'prompt' &&
+    (cmd.loadedFrom === 'skills' || cmd.loadedFrom === 'bundled' || cmd.loadedFrom === 'commands_DEPRECATED')
+  )
+}
+
 export async function getCommands(cwd: string): Promise<Command[]> {
   const allCommands = await loadAllCommands(cwd)
+  const disabledSkills = getDisabledSkillNames()
+  const notDisabled = (cmd: Command) =>
+    !disabledSkills.has(cmd.name) || !isPromptSkill(cmd)
 
   // Get dynamic skills discovered during file operations
   const dynamicSkills = getDynamicSkills()
 
   // Build base commands without dynamic skills
   const baseCommands = allCommands.filter(
-    _ => meetsAvailabilityRequirement(_) && isCommandEnabled(_),
+    _ => meetsAvailabilityRequirement(_) && isCommandEnabled(_) && notDisabled(_),
   )
 
   if (dynamicSkills.length === 0) {
@@ -479,7 +501,8 @@ export async function getCommands(cwd: string): Promise<Command[]> {
     s =>
       !baseCommandNames.has(s.name) &&
       meetsAvailabilityRequirement(s) &&
-      isCommandEnabled(s),
+      isCommandEnabled(s) &&
+      notDisabled(s),
   )
 
   if (uniqueDynamicSkills.length === 0) {
@@ -709,30 +732,42 @@ export function getCommand(commandName: string, commands: Command[]): Command {
  *
  * For model-facing prompts (like SkillTool), use cmd.description directly.
  */
+/** Official listing cap: description + when_to_use truncated at 1,536 chars (2.1.307/2.1.312 short descriptions in menu/help). */
+const MAX_LISTING_DESCRIPTION_LENGTH = 1536
+
+function capListingDescription(text: string): string {
+  return text.length > MAX_LISTING_DESCRIPTION_LENGTH
+    ? text.slice(0, MAX_LISTING_DESCRIPTION_LENGTH)
+    : text
+}
+
 export function formatDescriptionWithSource(cmd: Command): string {
+  // User-facing listings show only the short description — never the model's
+  // whenToUse text — capped at 1,536 chars.
+  const shortDescription = capListingDescription(cmd.description)
   if (cmd.type !== 'prompt') {
-    return cmd.description
+    return shortDescription
   }
 
   if (cmd.kind === 'workflow') {
-    return `${cmd.description} (workflow)`
+    return `${shortDescription} (workflow)`
   }
 
   if (cmd.source === 'plugin') {
     const pluginName = cmd.pluginInfo?.pluginManifest.name
     if (pluginName) {
-      return `(${pluginName}) ${cmd.description}`
+      return `(${pluginName}) ${shortDescription}`
     }
-    return `${cmd.description} (plugin)`
+    return `${shortDescription} (plugin)`
   }
 
   if (cmd.source === 'builtin' || cmd.source === 'mcp') {
-    return cmd.description
+    return shortDescription
   }
 
   if (cmd.source === 'bundled') {
-    return `${cmd.description} (bundled)`
+    return `${shortDescription} (bundled)`
   }
 
-  return `${cmd.description} (${getSettingSourceName(cmd.source)})`
+  return `${shortDescription} (${getSettingSourceName(cmd.source)})`
 }

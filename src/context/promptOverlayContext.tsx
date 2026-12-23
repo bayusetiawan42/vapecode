@@ -25,6 +25,7 @@ export type PromptOverlayData = {
   suggestions: SuggestionItem[];
   selectedSuggestion: number;
   maxColumnWidth?: number;
+  commandQuery?: string | null;
 };
 type Setter<T> = (d: T | null) => void;
 const DataContext = createContext<PromptOverlayData | null>(null);

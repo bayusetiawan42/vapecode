@@ -303,8 +303,10 @@ async function executeForkedSlashCommand(command: CommandBase & PromptCommand, a
  * @returns true if it looks like a command name, false if it contains non-command characters
  */
 export function looksLikeCommand(commandName: string): boolean {
-  // Command names should only contain [a-zA-Z0-9:_-]
-  // If it contains other characters, it's probably a file path or other input
+  // Command names should only contain [a-zA-Z0-9:_-]; a leading `--` reads as
+  // a flag, not a command (2.1.246: `/--` prompts are sent as plain text).
+  // If it contains other characters, it's probably a file path or other input.
+  if (commandName.startsWith('--')) return false;
   return !/[^a-zA-Z0-9:\-_]/.test(commandName);
 }
 export async function processSlashCommand(inputString: string, precedingInputBlocks: ContentBlockParam[], imageContentBlocks: ContentBlockParam[], attachmentMessages: AttachmentMessage[], context: ProcessUserInputContext, setToolJSX: SetToolJSXFn, uuid?: string, isAlreadyProcessing?: boolean, canUseTool?: CanUseToolFn): Promise<ProcessUserInputBaseResult> {
@@ -345,7 +347,9 @@ export async function processSlashCommand(inputString: string, precedingInputBlo
       logEvent('tengu_input_slash_invalid', {
         input: commandName as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS
       });
-      const unknownMessage = `Unknown skill: ${commandName}`;
+      // Official typed-slash error text (v2.1.236+). The SkillTool/model-facing
+      // path still reports `Unknown skill:`.
+      const unknownMessage = `Unknown command.`;
       return {
         messages: [createSyntheticUserCaveatMessage(), ...attachmentMessages, createUserMessage({
           content: prepareUserContent({
@@ -355,7 +359,7 @@ export async function processSlashCommand(inputString: string, precedingInputBlo
         }),
         // gh-32591: preserve args so the user can copy/resubmit without
         // retyping. System warning is UI-only (filtered before API).
-        ...(parsedArgs ? [createSystemMessage(`Args from unknown skill: ${parsedArgs}`, 'warning')] : [])],
+        ...(parsedArgs ? [createSystemMessage(`Args from unknown command: ${parsedArgs}`, 'warning')] : [])],
         shouldQuery: false,
         resultText: unknownMessage
       };
