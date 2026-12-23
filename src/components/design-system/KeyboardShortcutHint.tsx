@@ -10,6 +10,8 @@ type Props = {
   parens?: boolean;
   /** Whether to render the shortcut in bold. Default: false */
   bold?: boolean;
+  /** Render "{shortcut} {action}" without the connecting "to". Default: false */
+  noTo?: boolean;
 };
 
 /**
@@ -41,10 +43,12 @@ export function KeyboardShortcutHint(t0) {
     shortcut,
     action,
     parens: t1,
-    bold: t2
+    bold: t2,
+    noTo: t_noTo
   } = t0;
   const parens = t1 === undefined ? false : t1;
   const bold = t2 === undefined ? false : t2;
+  const noTo = t_noTo === undefined ? false : t_noTo;
   let t3;
   if ($[0] !== bold || $[1] !== shortcut) {
     t3 = bold ? <Text bold={true}>{shortcut}</Text> : shortcut;
@@ -57,10 +61,11 @@ export function KeyboardShortcutHint(t0) {
   const shortcutText = t3;
   if (parens) {
     let t4;
-    if ($[3] !== action || $[4] !== shortcutText) {
-      t4 = <Text>({shortcutText} to {action})</Text>;
+    if ($[3] !== action || $[4] !== shortcutText || $[8] !== noTo) {
+      t4 = <Text>({shortcutText}{noTo ? ' ' : ' to '}{action})</Text>;
       $[3] = action;
       $[4] = shortcutText;
+      $[8] = noTo;
       $[5] = t4;
     } else {
       t4 = $[5];
@@ -68,10 +73,11 @@ export function KeyboardShortcutHint(t0) {
     return t4;
   }
   let t4;
-  if ($[6] !== action || $[7] !== shortcutText) {
-    t4 = <Text>{shortcutText} to {action}</Text>;
+  if ($[6] !== action || $[7] !== shortcutText || $[8] !== noTo) {
+    t4 = <Text>{shortcutText}{noTo ? ' ' : ' to '}{action}</Text>;
     $[6] = action;
     $[7] = shortcutText;
+    $[8] = noTo;
     $[8] = t4;
   } else {
     t4 = $[8];

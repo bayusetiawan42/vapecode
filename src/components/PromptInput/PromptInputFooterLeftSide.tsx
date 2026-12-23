@@ -16,7 +16,6 @@ import { useShortcutDisplay } from '../../keybindings/useShortcutDisplay.js';
 import { isDefaultMode, permissionModeSymbol, permissionModeTitle, getModeColor } from '../../utils/permissions/PermissionMode.js';
 import { BackgroundTaskStatus } from '../tasks/BackgroundTaskStatus.js';
 import { isBackgroundTask } from '../../tasks/types.js';
-import { isPanelAgentTask } from '../../tasks/LocalAgentTask/LocalAgentTask.js';
 import { getVisibleAgentTasks } from '../CoordinatorAgentStatus.js';
 import { count } from '../../utils/array.js';
 import { shouldHideTasksFooter } from '../tasks/taskStatusUtils.js';
@@ -274,13 +273,22 @@ function ModeIndicator({
   const selGetState = useSelection().getState;
   const hasNextTick = nextTickAt !== null;
   const isCoordinator = feature('COORDINATOR_MODE') ? coordinatorModule?.isCoordinatorMode() === true : false;
-  const runningTaskCount = useMemo(() => count(Object.values(tasks), t => isBackgroundTask(t) && !isPanelAgentTask(t)), [tasks]);
+  // Official 2.1.328: the footer's background count is ONE number covering
+  // shells, monitors, MCP calls, agents, workflows and scheduled tasks —
+  // panel-managed agents are included, not excluded.
+  const runningTaskCount = useMemo(() => count(Object.values(tasks), t => isBackgroundTask(t)), [tasks]);
   const tasksV2 = useTasksV2();
   const hasTaskItems = tasksV2 !== undefined && tasksV2.length > 0;
   const escShortcut = useShortcutDisplay('chat:cancel', 'Chat', 'esc').toLowerCase();
   // Official 2.1.281/2.1.282: footer hints must show the user's rebound
   // keys, not hardcoded labels.
-  const footerDownShortcut = useShortcutDisplay('footer:down', 'Footer', 'down');
+  const footerDownShortcutRaw = useShortcutDisplay('footer:down', 'Footer', 'down');
+  // Official shape: `↓ to manage`. `footer:down` is also bound to ctrl+n
+  // (defaultBindings) and the resolver's findLast surfaces ctrl+n; display
+  // prefers the arrow when either default binding is in play. Display-only —
+  // ctrl+n still works as input, and a user rebind away from both defaults
+  // shows their key.
+  const footerDownShortcut = footerDownShortcutRaw === 'ctrl+n' ? 'down' : footerDownShortcutRaw;
   const footerOpenShortcut = useShortcutDisplay('footer:openSelected', 'Footer', 'enter');
   const footerCloseShortcut = useShortcutDisplay('footer:close', 'Footer', 'x');
   const todosShortcut = useShortcutDisplay('app:toggleTodos', 'Global', 'ctrl+t');
@@ -332,8 +340,13 @@ function ModeIndicator({
   const isViewingPanelAgent = viewSelectionMode === 'viewing-agent' && viewedTask?.type === 'local_agent' && viewedTask.status === 'running';
   const hasBackgroundTasks = runningTaskCount > 0 || isViewingTeammate;
 
+  // Visible panel agents count as a primary item even when the tasks pill
+  // itself is hidden (spinner-tree mode) — matches official suppressing
+  // `(shift+tab to cycle)` whenever panel rows are on screen.
+  const hasVisiblePanelAgents = getVisibleAgentTasks(tasks).length > 0;
+
   // Count primary items (permission mode or coordinator mode, background tasks, and teams)
-  const primaryItemCount = (isCoordinator || hasActiveMode ? 1 : 0) + (hasBackgroundTasks ? 1 : 0) + (hasTeams ? 1 : 0);
+  const primaryItemCount = (isCoordinator || hasActiveMode ? 1 : 0) + (hasBackgroundTasks || hasVisiblePanelAgents ? 1 : 0) + (hasTeams ? 1 : 0);
 
   // PR indicator is short (~10 chars) — unlike the old diff indicator the
   // >=100 threshold was tuned for. Now that auto mode is effectively the
@@ -477,7 +490,7 @@ function ModeIndicator({
     const panelAgentCount = visiblePanelAgents.length;
     if (panelAgentCount > 0 && !tasksSelected) {
       parts.push(<Text dimColor key="panel-agents">
-        <KeyboardShortcutHint shortcut="←" action={`${panelAgentCount} agents`} />
+        <KeyboardShortcutHint shortcut="←" action={`${panelAgentCount} agents`} noTo />
       </Text>);
     }
     parts.push(<Text dimColor key="manage-tasks">
