@@ -40,6 +40,8 @@ type Props = {
   suggestions: SuggestionItem[];
   selectedSuggestion: number;
   maxColumnWidth?: number;
+  /** Raw `/foo` query for the "No commands match" empty state (2.1.116). */
+  commandQuery?: string | null;
   toolPermissionContext: ToolPermissionContext;
   helpOpen: boolean;
   suppressHint: boolean;
@@ -74,6 +76,7 @@ function PromptInputFooter({
   suggestions,
   selectedSuggestion,
   maxColumnWidth,
+  commandQuery,
   toolPermissionContext,
   helpOpen,
   suppressHint: suppressHintFromProps,
@@ -120,16 +123,19 @@ function PromptInputFooter({
 
   // Hide `? for shortcuts` if the user has a custom status line, or during ctrl-r
   const suppressHint = suppressHintFromProps || statusLineShouldDisplay(settings) || isSearching;
-  // Fullscreen: portal data to FullscreenLayout — see promptOverlayContext.tsx
-  const overlayData = useMemo(() => isFullscreen && suggestions.length ? {
+  // Fullscreen: portal data to FullscreenLayout — see promptOverlayContext.tsx.
+  // commandQuery carries the "No commands match" empty state through the
+  // overlay as well (FullscreenLayout renders it when suggestions is empty).
+  const overlayData = useMemo(() => isFullscreen && (suggestions.length || commandQuery) ? {
     suggestions,
     selectedSuggestion,
-    maxColumnWidth
-  } : null, [isFullscreen, suggestions, selectedSuggestion, maxColumnWidth]);
+    maxColumnWidth,
+    commandQuery: commandQuery ?? null
+  } : null, [isFullscreen, suggestions, selectedSuggestion, maxColumnWidth, commandQuery]);
   useSetPromptOverlay(overlayData);
-  if (suggestions.length && !isFullscreen) {
+  if ((suggestions.length || commandQuery) && !isFullscreen) {
     return <Box paddingX={2} paddingY={0}>
-        <PromptInputFooterSuggestions suggestions={suggestions} selectedSuggestion={selectedSuggestion} maxColumnWidth={maxColumnWidth} />
+        <PromptInputFooterSuggestions suggestions={suggestions} selectedSuggestion={selectedSuggestion} maxColumnWidth={maxColumnWidth} commandQuery={commandQuery} />
       </Box>;
   }
   if (helpOpen) {

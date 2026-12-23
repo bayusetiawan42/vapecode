@@ -112,7 +112,7 @@ export function HelpV2(t0) {
       t6 = $[25];
     }
     tabs.push(t6);
-    if (false && antOnlyCommands.length > 0) {
+    if (antOnlyCommands.length > 0) {
       let t7;
       if ($[26] !== antOnlyCommands || $[27] !== close || $[28] !== columns || $[29] !== maxHeight) {
         t7 = <Tab key="ant-only" title="[ant-only]"><Commands commands={antOnlyCommands} maxHeight={maxHeight} columns={columns} title="Browse ant-only commands:" onCancel={close} /></Tab>;

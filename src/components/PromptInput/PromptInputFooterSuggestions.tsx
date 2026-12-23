@@ -13,9 +13,48 @@ export type SuggestionItem = {
   description?: string;
   metadata?: unknown;
   color?: keyof Theme;
+  /** [start, end) spans in displayText to bold (matched query chars). */
+  nameMatchRanges?: ReadonlyArray<readonly [number, number]>;
+  /** [start, end) spans in description to bold (matched query chars). */
+  descriptionMatchRanges?: ReadonlyArray<readonly [number, number]>;
 };
+
+/**
+ * Render text with matched [start, end) ranges bolded. Ranges index into the
+ * string in JS code-unit units (as produced by commandSuggestions); segments
+ * are split on code units, so non-ASCII (incl. surrogate-pair) glyphs are
+ * preserved intact as long as ranges don't split a surrogate pair.
+ */
+function HighlightedText({ text, ranges, color, dimColor }: {
+  text: string;
+  ranges?: ReadonlyArray<readonly [number, number]>;
+  color?: keyof Theme;
+  dimColor?: boolean;
+}): ReactNode {
+  if (!ranges || ranges.length === 0) {
+    return <Text color={color} dimColor={dimColor}>{text}</Text>;
+  }
+  const sorted = [...ranges].filter(r => r[1] > r[0]).sort((a, b) => a[0] - b[0]);
+  if (sorted.length === 0) {
+    return <Text color={color} dimColor={dimColor}>{text}</Text>;
+  }
+  const parts: ReactNode[] = [];
+  let pos = 0;
+  for (const [start, end] of sorted) {
+    const s = Math.max(pos, Math.min(start, text.length));
+    const e = Math.max(s, Math.min(end, text.length));
+    if (s > pos) parts.push(text.slice(pos, s));
+    if (e > s) parts.push(<Text key={`${s}-${e}`} bold={true} color={color} dimColor={dimColor}>{text.slice(s, e)}</Text>);
+    pos = e;
+  }
+  if (pos < text.length) parts.push(text.slice(pos));
+  return <Text color={color} dimColor={dimColor}>{parts}</Text>;
+}
 export type SuggestionType = 'command' | 'file' | 'directory' | 'agent' | 'shell' | 'custom-title' | 'slack-channel' | 'none';
+/** Baseline overlay cap; scaled for tall terminals (2.1.132). */
 export const OVERLAY_MAX_ITEMS = 5;
+/** Hard cap for the row-scaled popup window in both inline and overlay modes. */
+export const SUGGESTIONS_WINDOW_CAP = 12;
 
 /**
  * Get the icon for a suggestion based on its type
@@ -113,6 +152,9 @@ const SuggestionItemRow = memo(function SuggestionItemRow(t0) {
     } else {
       lineContent = `${icon} ${displayText}`;
     }
+    // ❯ pointer on selected unified rows too (2.1.290), aligned with 1 space.
+    const pointer = isSelected ? "❯ " : "  ";
+    lineContent = pointer + lineContent;
     let t2;
     if ($[12] !== dimColor || $[13] !== lineContent || $[14] !== textColor) {
       t2 = <Text color={textColor} dimColor={dimColor} wrap="truncate">{lineContent}</Text>;
@@ -157,9 +199,16 @@ const SuggestionItemRow = memo(function SuggestionItemRow(t0) {
     t1 = $[21];
   }
   const truncatedDescription = t1;
+  // Bold matched chars (2.1.119/2.1.120/2.1.227). Ranges index into the
+  // untruncated displayText; if the name was truncated above, bolding is
+  // dropped (ranges would misalign) — truncateToWidth only cuts the tail,
+  // and a tail-cut name with a match span inside the kept prefix is rare;
+  // coordinator may refine. Padding is appended as plain text after.
+  const nameTruncated = displayText_0 !== item.displayText;
+  const padText = paddedDisplayText.slice(displayText_0.length);
   let t2;
   if ($[22] !== paddedDisplayText || $[23] !== shouldDim || $[24] !== textColor_0) {
-    t2 = <Text color={textColor_0} dimColor={shouldDim}>{paddedDisplayText}</Text>;
+    t2 = nameTruncated || !item.nameMatchRanges ? <Text color={textColor_0} dimColor={shouldDim}>{paddedDisplayText}</Text> : <Text color={textColor_0} dimColor={shouldDim}><HighlightedText text={displayText_0} ranges={item.nameMatchRanges} color={textColor_0} dimColor={shouldDim} />{padText}</Text>;
     $[22] = paddedDisplayText;
     $[23] = shouldDim;
     $[24] = textColor_0;
@@ -179,7 +228,10 @@ const SuggestionItemRow = memo(function SuggestionItemRow(t0) {
   const t5 = !isSelected;
   let t6;
   if ($[28] !== t4 || $[29] !== t5 || $[30] !== truncatedDescription) {
-    t6 = <Text color={t4} dimColor={t5}>{truncatedDescription}</Text>;
+    // Description ranges index into the untruncated description; bold only
+    // when not truncated (flattening \s+ above may also shift indices).
+    const descTruncated = truncatedDescription !== (item.description ? item.description.replace(/\s+/g, " ") : "");
+    t6 = descTruncated || !item.descriptionMatchRanges ? <Text color={t4} dimColor={t5}>{truncatedDescription}</Text> : <Text color={t4} dimColor={t5}><HighlightedText text={truncatedDescription} ranges={item.descriptionMatchRanges} color={t4} dimColor={t5} /></Text>;
     $[28] = t4;
     $[29] = t5;
     $[30] = truncatedDescription;
@@ -187,9 +239,12 @@ const SuggestionItemRow = memo(function SuggestionItemRow(t0) {
   } else {
     t6 = $[31];
   }
+  // ❯ pointer on the selected row (2.1.290); two spaces elsewhere to keep
+  // the name column aligned. Goes before the [tag] chip.
+  const pointerText = isSelected ? "❯ " : "  ";
   let t7;
   if ($[32] !== t2 || $[33] !== t3 || $[34] !== t6) {
-    t7 = <Text wrap="truncate">{t2}{t3}{t6}</Text>;
+    t7 = <Text wrap="truncate"><Text color={textColor_0} dimColor={shouldDim}>{pointerText}</Text>{t2}{t3}{t6}</Text>;
     $[32] = t2;
     $[33] = t3;
     $[34] = t6;
@@ -209,6 +264,12 @@ type Props = {
    * renderer doesn't push fewer items down into the prompt area.
    */
   overlay?: boolean;
+  /**
+   * Raw `/foo` input when there are zero command suggestions; renders the
+   * `No commands match "/foo"` empty state (official 2.1.116). Null when
+   * suggestions exist or no command query is active.
+   */
+  commandQuery?: string | null;
 };
 export function PromptInputFooterSuggestions(t0) {
   const $ = _c(22);
@@ -216,13 +277,21 @@ export function PromptInputFooterSuggestions(t0) {
     suggestions,
     selectedSuggestion,
     maxColumnWidth: maxColumnWidthProp,
-    overlay
+    overlay,
+    commandQuery
   } = t0;
   const {
     rows
   } = useTerminalSize();
-  const maxVisibleItems = overlay ? OVERLAY_MAX_ITEMS : Math.min(6, Math.max(1, rows - 3));
+  // Scale the window with terminal height in both modes (2.1.132): inline
+  // keeps some rows for the prompt/transcript; overlay floats above the
+  // prompt so it can use more of the screen. Floor of 3 (was ~3–5 rows).
+  const maxVisibleItems = overlay ? Math.min(SUGGESTIONS_WINDOW_CAP, Math.max(3, rows - 8)) : Math.min(SUGGESTIONS_WINDOW_CAP, Math.max(3, rows - 3));
   if (suggestions.length === 0) {
+    // Empty state (2.1.116): "No commands match "/name"" instead of vanishing.
+    if (commandQuery) {
+      return <Text dimColor={true}>No commands match &quot;{commandQuery}&quot;</Text>;
+    }
     return null;
   }
   let t1;
