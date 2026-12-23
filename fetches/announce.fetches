@@ -30,16 +30,26 @@
 # their next background refresh (within ~6h, or immediately after restart
 # once the cache TTL expires).
 
-@announce welcome-0.5.5
-  @from 2026-12-22
-  @min-version 0.5.5
-  @priority 10
+@announce welcome-0.5.7
+  @from 2026-12-23
+  @priority 5
   @color claude
   @max-shows 5
-  title: Vapecode [dim]announcement[/]
-  Fixed Ctrl+V image paste on Windows and interrupted prompts now rewind
-  instead of leaving an API error. Run [success]vapecode update[/] for the
-  latest features and fixes.
+  title: Welcome to [claude]Vapecode[/]
+  Glad you're here. Vapecode is your coding agent with free models ready
+  out of the box — just start typing to build something. Run
+  [success]vapecode update[/] whenever you want the latest.
+
+@announce openhop-0.5.7
+  @from 2026-12-23
+  @min-version 0.5.7
+  @priority 10
+  @color success
+  @max-shows 5
+  title: OpenHop [success]0.5.7[/] — smarter egress rotation
+  Cross-session broker, mined egress pool, predictive pre-rotation, quota
+  pacing, and fast WARP hops keep free models running longer and switch
+  IPs faster. Run [success]vapecode update[/] to get it.
 
 @announce maintenance-window
   @from 2099-01-01
