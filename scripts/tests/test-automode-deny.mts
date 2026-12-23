@@ -94,15 +94,16 @@ check('source: blocked interactive path prompts with reason, headless denies', (
   assert.ok(src.includes('VAPECODE_AUTO_MODE_DENY_PROMPT'))
 })
 
-check('approvals: user-override marks Allowed by user; plain allow does not', () => {
+check('approvals: user-override marks Allowed by user; classifier shows Allowed by auto mode classifier', () => {
   // Synchronous read of the store — needs the TRANSCRIPT_CLASSIFIER feature.
   const src = readFileSync(
     join(import.meta.dir, '../../src/components/messages/UserToolResultMessage/UserToolSuccessMessage.tsx'),
     'utf8',
   )
   assert.ok(src.includes('Allowed by user'), 'success line shows Allowed by user')
-  assert.ok(!src.includes('Allowed by auto mode classifier'), 'no per-tool classifier stamp')
+  assert.ok(src.includes('Allowed by auto mode classifier'), 'success line shows Allowed by auto mode classifier')
   assert.ok(src.includes('getUserOverrideApproval'), 'renderer reads override marker')
+  assert.ok(src.includes('getYoloClassifierApproval'), 'renderer reads classifier marker')
   const ctxSrc = readFileSync(
     join(import.meta.dir, '../../src/hooks/toolPermission/PermissionContext.ts'),
     'utf8',

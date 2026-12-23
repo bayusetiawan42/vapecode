@@ -63,8 +63,8 @@ export function getYoloClassifierApproval(
  * Mark a tool use as allowed by the user after the auto-mode classifier
  * denied (or was unavailable and failed closed) and the interactive
  * dialog let the user override it. The success line reads
- * "Allowed by user" for these — and only these — instead of stamping
- * "Allowed by auto mode classifier" on every classifier pass.
+ * "Allowed by user" for these; plain classifier passes keep reading
+ * "Allowed by auto mode classifier".
  */
 export function setUserOverrideApproval(toolUseID: string): void {
   if (!feature('TRANSCRIPT_CLASSIFIER')) {
