@@ -146,12 +146,36 @@ check('repo file: fetches/announce.fetches parses; example stays future-gated', 
   const content = readFileSync(join(import.meta.dir, '../../fetches/announce.fetches'), 'utf8')
   const all = parseAnnouncements(content)
   assert.ok(all.length >= 2, `expected >=2 announcements, got ${all.length}`)
-  assert.ok(all.some(a => a.id === 'welcome-0.5.5'))
+  assert.ok(all.some(a => a.id === 'welcome-0.5.7'))
   const example = all.find(a => a.id === 'maintenance-window')
   assert.ok(example, 'example block present')
   assert.equal(example.from, '2099-01-01')
   const shown = selectAnnouncements(all, { version: '0.5.5', today: '2026-12-22', seen: {} })
   assert.ok(!shown.some(a => a.id === 'maintenance-window'))
+})
+
+check('hide: announcements hide once a human turn exists', async () => {
+  // Predicate shared with the Messages header gate.
+  const { hasHumanMessage } = await import(
+    '../../src/utils/messages/messagePredicates.ts'
+  )
+  const userText = (text: string) => ({
+    type: 'user',
+    message: {
+      role: 'user',
+      content: [{ type: 'text', text }],
+    },
+  })
+  assert.equal(hasHumanMessage([]), false)
+  assert.equal(hasHumanMessage([userText('hello')]), true)
+  assert.equal(
+    hasHumanMessage([
+      { type: 'assistant', message: { role: 'assistant', content: [] } },
+    ]),
+    false,
+  )
+  assert.equal(hasHumanMessage([{ ...userText('tick'), isMeta: true }]), false)
+  assert.equal(hasHumanMessage([{ ...userText(''), toolUseResult: {} }]), false)
 })
 
 await checkChain

@@ -17,6 +17,12 @@ import { UP_ARROW } from '../../constants/figures.js';
 
 type Segment = { text: string; color?: string; dim?: boolean; bold?: boolean };
 
+/**
+ * Set by Messages while the conversation contains a human turn. The
+ * announcements under the logo hide once the user has started talking.
+ */
+export const HideAnnouncementsContext = React.createContext(false);
+
 const ANSI_TAG_TO_THEME: Record<string, string> = {
   red: 'error',
   green: 'success',
@@ -132,6 +138,7 @@ function StyledTitle({ title, colorName, theme }: { title: string; colorName: st
  * blocks or re-renders on network completion this session.
  */
 export function Announcements() {
+  const hideAnnouncements = React.useContext(HideAnnouncementsContext);
   const theme = resolveThemeSetting(getGlobalConfig().theme);
   const [announcements] = React.useState<Announcement[]>(() => {
     try {
@@ -156,14 +163,16 @@ export function Announcements() {
     };
   }, []);
 
+  // Only count an impression when the announcement is actually visible:
+  // skip while hidden (human turn exists) and re-check when it appears.
   useEffect(() => {
-    if (announcements.length > 0) {
+    if (!hideAnnouncements && announcements.length > 0) {
       markAnnouncementsShown(announcements.map(a => a.id));
     }
-  }, [announcements]);
+  }, [announcements, hideAnnouncements]);
 
   const all = [...announcements, ...(newVersion ? [newVersion] : [])];
-  if (all.length === 0) return null;
+  if (hideAnnouncements || all.length === 0) return null;
 
   return (
     <>

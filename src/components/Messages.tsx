@@ -34,6 +34,8 @@ import { renderableSearchText } from '../utils/session/transcriptSearch.js';
 import { Divider } from './design-system/Divider.js';
 import type { UnseenDivider } from './FullscreenLayout.js';
 import { LogoV2 } from './LogoV2/LogoV2.js';
+import { HideAnnouncementsContext } from './LogoV2/Announcements.js';
+import { hasHumanMessage } from '../utils/messages/messagePredicates.js';
 import { StreamingMarkdown } from './Markdown.js';
 import { hasContentAfterIndex, MessageRow } from './MessageRow.js';
 import { InVirtualListContext, type MessageActionsNav, MessageActionsSelectedContext, type MessageActionsState } from './messageActions.js';
@@ -380,6 +382,9 @@ const MessagesImpl = ({
   } = useTerminalSize();
   const toggleShowAllShortcut = useShortcutDisplay('transcript:toggleShowAll', 'Transcript', 'Ctrl+E');
   const normalizedMessages = useMemo(() => normalizeMessages(messages).filter(isNotEmptyMessage), [messages]);
+  // Hide the logo announcements once the user has started talking (true
+  // from a resumed session's first render; flips on the first human turn).
+  const hideAnnouncements = useMemo(() => hasHumanMessage(normalizedMessages), [normalizedMessages]);
 
   // Check if streaming thinking should be visible (streaming or within 30s timeout)
   const isStreamingThinkingVisible = useMemo(() => {
@@ -681,7 +686,7 @@ const MessagesImpl = ({
   }, [tools, lookups_0]);
   return <>
       {/* Logo */}
-      {!hideLogo && !(renderRange && renderRange[0] > 0) && <LogoHeader agentDefinitions={agentDefinitions} />}
+      {!hideLogo && !(renderRange && renderRange[0] > 0) && <HideAnnouncementsContext.Provider value={hideAnnouncements}><LogoHeader agentDefinitions={agentDefinitions} /></HideAnnouncementsContext.Provider>}
 
       {/* Truncation indicator */}
       {hasTruncatedMessages_0 && <Divider title={`${toggleShowAllShortcut} to show ${chalk.bold(hiddenMessageCount_0)} previous messages`} width={columns} />}
