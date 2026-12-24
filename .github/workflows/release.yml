@@ -146,19 +146,14 @@ jobs:
           path: artifacts/*.gz
           compression-level: 0
 
-  sign-macos:
-    # Best-effort only: signing/notarizing darwin binaries requires a real
-    # macOS runner, which is exactly the scarce pool this workflow removes
-    # from the critical path. Never blocks the release (continue-on-error,
-    # and `release` does not need this job). The job-level `secrets` check
-    # is not possible (secrets context is unavailable in `if:`), so the
-    # first step self-skips when no Developer ID identity is configured.
-    # Unsigned cross-compiled darwin binaries still ship in the main build;
-    # Gatekeeper prompts on first run are the accepted trade-off when no
-    # signing identity is configured.
-    needs: build
-    runs-on: macos-15
-    continue-on-error: true
+  # Cheap pre-check on a Linux runner: `secrets` is unavailable in job-level
+  # `if:`, and requesting a macos-15 runner unconditionally queues behind the
+  # scarce Apple Silicon pool for ~15 min even when no signing identity is
+  # configured (v0.5.13). Only request the Mac when the secrets exist.
+  check-macos-signing:
+    runs-on: ubuntu-24.04
+    outputs:
+      configured: ${{ steps.gating.outputs.configured }}
     steps:
       - name: Check signing identity configured
         id: gating
@@ -169,22 +164,33 @@ jobs:
         run: |
           if [ -z "${MACOS_SIGNING_CERT_P12:-}" ] || [ -z "${MACOS_SIGNING_IDENTITY:-}" ]; then
             echo "configured=false" >> "$GITHUB_OUTPUT"
-            echo "No macOS signing identity configured; skipping sign-macos"
+            echo "No macOS signing identity configured; sign-macos will be skipped"
           else
             echo "configured=true" >> "$GITHUB_OUTPUT"
           fi
 
+  sign-macos:
+    # Best-effort only: signing/notarizing darwin binaries requires a real
+    # macOS runner, which is exactly the scarce pool this workflow removes
+    # from the critical path. Skipped entirely unless check-macos-signing
+    # reports a configured Developer ID; never blocks the release
+    # (continue-on-error, and `release` does not need this job). Unsigned
+    # cross-compiled darwin binaries still ship in the main build;
+    # Gatekeeper prompts on first run are the accepted trade-off when no
+    # signing identity is configured.
+    if: needs.check-macos-signing.outputs.configured == 'true'
+    needs: [build, check-macos-signing]
+    runs-on: macos-15
+    continue-on-error: true
+    steps:
       - uses: actions/checkout@v4
-        if: steps.gating.outputs.configured == 'true'
 
       - uses: actions/download-artifact@v4
-        if: steps.gating.outputs.configured == 'true'
         with:
           name: native-assets
           path: staging
 
       - name: Sign macOS binaries (best-effort)
-        if: steps.gating.outputs.configured == 'true'
         shell: bash
         env:
           MACOS_SIGNING_CERT_P12: ${{ secrets.MACOS_SIGNING_CERT_P12 }}
@@ -220,7 +226,7 @@ jobs:
           echo "macOS binaries signed"
 
       - uses: actions/upload-artifact@v4
-        if: ${{ always() && steps.gating.outputs.configured == 'true' }}
+        if: ${{ always() }}
         with:
           name: signed-macos-assets
           path: staging/*.gz
