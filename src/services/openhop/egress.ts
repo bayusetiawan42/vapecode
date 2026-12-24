@@ -23,6 +23,7 @@ import {
   setIdentityProbe,
   setRotationHook,
   startPredictiveLoop,
+  stopPredictiveLoop,
 } from './predictive.js'
 import { getBrokerClient } from './broker.js'
 import { getGlobalConfig } from '../../utils/settings/config.js'
@@ -40,6 +41,27 @@ const DEFAULT_TURBO_MAX_ELAPSED_MS = 600_000
 const DEFAULT_ROTATION_FAILURE_COOLDOWN_MS = 1500
 let turboFallbackLogged = false
 let rotationWarpOff = false
+/**
+ * How a rotation attempt ended, for callers that care (predictive hook,
+ * stats). Boolean return is preserved for existing callers: cooldown and
+ * broker-lease contention resolve `false` with outcome `'deferred'` instead
+ * of being counted as failed rotations by tight loops.
+ */
+export type RotationOutcome = 'rotated' | 'failed' | 'deferred' | 'warp-off'
+let lastRotationOutcome: RotationOutcome | undefined
+
+export function getLastRotationOutcome(): RotationOutcome | undefined {
+  return lastRotationOutcome
+}
+
+/** State for the single in-flight shared rotation (if any). */
+interface SharedRotation {
+  promise: Promise<boolean>
+  controller: AbortController
+  waiters: number
+  /** Merged deadline: a joiner may extend it, never shrink it. */
+  deadlineAt: number
+}
 interface TraceEndpoint {
   host: string
   port: number
@@ -193,6 +215,10 @@ function hasInFlightFetches(): boolean {
   return pendingFetches > 0 || activeFetches > 0
 }
 let rotationPromise: Promise<boolean> | undefined
+/** Refcounted shared-rotation state: the underlying hop work is cancelled
+ * only when every waiter has aborted (a lone fetch timing out no longer
+ * leaves a zombie rotation that later applies fresh egress under strangers). */
+let sharedRotation: SharedRotation | undefined
 let warpRecoveryPromise: Promise<boolean> | undefined
 let warpRecoveryCooldownUntil = 0
 let lastRotationError: string | undefined
@@ -1322,7 +1348,23 @@ async function startGatewayServer(): Promise<number> {
         },
       )
       upstream = req
+      // Activity-aware idle timeout: only a request that has moved no bytes
+      // for a full window is dead. A slowly streaming SSE response keeps
+      // flowing and must not be cut just because it is long-lived.
+      let lastActivityAt = Date.now()
+      const markActivity = () => {
+        lastActivityAt = Date.now()
+      }
+      request.on('data', markActivity)
+      req.on('socket', socket => {
+        socket.on('data', markActivity)
+      })
       req.setTimeout(GATEWAY_IDLE_TIMEOUT_MS, () => {
+        if (Date.now() - lastActivityAt < GATEWAY_IDLE_TIMEOUT_MS) {
+          req.setTimeout(0)
+          req.setTimeout(GATEWAY_IDLE_TIMEOUT_MS)
+          return
+        }
         abortDownstream()
         failResponse(504, 'upstream request timed out')
       })
@@ -1449,8 +1491,12 @@ async function startGatewayServer(): Promise<number> {
         })
         upstream.on('error', destroyBoth)
         clientSocket.on('error', destroyBoth)
-        upstream.setTimeout(GATEWAY_IDLE_TIMEOUT_MS, destroyBoth)
-        clientSocket.setTimeout(GATEWAY_IDLE_TIMEOUT_MS, destroyBoth)
+        // No idle destroy on an established tunnel: an SSE stream whose model
+        // thinks silently for >120s must not be RST. Peer liveness comes from
+        // TCP keepalive probes instead; a truly dead peer still surfaces as
+        // an upstream error/close.
+        upstream.setKeepAlive(true, 30_000)
+        clientSocket.setKeepAlive(true, 30_000)
         upstream.on('close', () => {
           releaseUpstream(upstream)
           // A clean upstream FIN must flush buffered bytes to the client;
@@ -1513,6 +1559,15 @@ export async function getOpenHopGatewayUrl(): Promise<string> {
 
 /** Tear down the local gateway listener, tracked sockets and dispatcher pool. */
 export async function closeOpenHopGateway(): Promise<void> {
+  // Background timers must not outlive the gateway: a pool refill left armed
+  // would hop WARP under a restarted gateway, and the predictive loop would
+  // keep ticking against dead hooks. Re-wiring happens on the next fetch.
+  if (poolRefillTimer) {
+    clearTimeout(poolRefillTimer)
+    poolRefillTimer = undefined
+  }
+  await stopPredictiveLoop().catch(() => undefined)
+  predictiveWired = false
   for (const socket of gatewaySockets) {
     try {
       socket.destroy()
@@ -1861,11 +1916,84 @@ function rotationBudgetMs(scale = 1): number {
  * exhaustion; transient and proactive rotations must not blacklist the current
  * block for the rest of the day.
  */
-async function rotateForFreeLimit(confirmedBurn = false, budgetScale = 1): Promise<boolean> {
-  if (isOpenHopDisabled()) return false
+/**
+ * Await the shared rotation as one waiter. The waiter's own abort rejects
+ * its wait immediately (prompt caller cancellation), while only dropping its
+ * refcount bookkeeping — the shared work itself is cancelled only when the
+ * LAST waiter leaves, so one fetch timing out cannot strand the others.
+ */
+function joinSharedRotation(
+  confirmedBurn: boolean,
+  budgetScale: number,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  const shared = sharedRotation
+  if (!shared) return Promise.resolve(false)
+  shared.waiters += 1
+  // Merge requirements: never shrink another waiter's deadline, and a
+  // confirmed burn from ANY waiter blacklists the current block.
+  shared.deadlineAt = Math.max(shared.deadlineAt, Date.now() + rotationBudgetMs(budgetScale))
+  if (confirmedBurn) {
+    const block = lastEgressBlock ?? normalizeEgressBlock(cachedIdentity?.address)
+    if (block) markBurnedBlock(block)
+  }
+  hopStats.coalescedWaits += 1
+  return awaitSharedRotation(shared, signal)
+}
+
+/** Await the shared rotation promise as one waiter (see exported wrapper). */
+function awaitSharedRotation(
+  shared: SharedRotation,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  if (!signal) {
+    return shared.promise.finally(() => {
+      shared.waiters = Math.max(0, shared.waiters - 1)
+    })
+  }
+  return new Promise<boolean>((resolve, reject) => {
+    let settled = false
+    const finish = (fn: () => void) => {
+      if (settled) return
+      settled = true
+      signal.removeEventListener('abort', onAbort)
+      shared.waiters = Math.max(0, shared.waiters - 1)
+      fn()
+    }
+    const onAbort = () => {
+      // Prompt local rejection; cancel shared work only if nobody waits.
+      finish(() => {
+        if (shared.waiters === 0) shared.controller.abort()
+        reject(abortReason(signal))
+      })
+    }
+    if (signal.aborted) {
+      onAbort()
+      return
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    shared.promise.then(
+      value => finish(() => resolve(value)),
+      error => finish(() => reject(error)),
+    )
+  })
+}
+
+async function rotateForFreeLimit(
+  confirmedBurn = false,
+  budgetScale = 1,
+  signal?: AbortSignal,
+): Promise<boolean> {
+  if (isOpenHopDisabled()) {
+    lastRotationOutcome = 'failed'
+    return false
+  }
   if (rotationPromise) {
-    hopStats.coalescedWaits += 1
-    return await rotationPromise
+    return joinSharedRotation(confirmedBurn, budgetScale, signal)
+  }
+  if (signal?.aborted) {
+    lastRotationOutcome = 'deferred'
+    return false
   }
   const cooldown = rotationFailureCooldownMs()
   if (
@@ -1873,9 +2001,21 @@ async function rotateForFreeLimit(confirmedBurn = false, budgetScale = 1): Promi
     lastFailedRotationAt > 0 &&
     Date.now() - lastFailedRotationAt < cooldown
   ) {
+    // Deferred, not failed: no hop happened, so tight retry loops must not
+    // count this against their failed-rotation budget.
+    lastRotationOutcome = 'deferred'
     return false
   }
   if (!rotationPromise) {
+    lastRotationOutcome = undefined
+    const controller = new AbortController()
+    const shared: SharedRotation = {
+      promise: Promise.resolve(false),
+      controller,
+      waiters: 1,
+      deadlineAt: Date.now() + rotationBudgetMs(budgetScale),
+    }
+    sharedRotation = shared
     rotationPromise = (async () => {
       // Cross-process rotation lease: the broker lets only one vapecode session
       // hop WARP at a time. If another session holds it, this caller reports no
@@ -1886,26 +2026,43 @@ async function rotateForFreeLimit(confirmedBurn = false, budgetScale = 1): Promi
       if (brokerEnabled()) {
         broker = await getBrokerClient().catch(() => undefined)
       }
+      let leaseHeartbeat: ReturnType<typeof setInterval> | undefined
       if (broker) {
+        const ttlMs = rotationBudgetMs(budgetScale) + 5_000
         const lease = await broker
-          .acquireRotationLock(holder, rotationBudgetMs(budgetScale) + 5_000)
+          .acquireRotationLock(holder, ttlMs)
           .catch(() => ({ acquired: true }))
         if (lease.acquired === false) {
           lastRotationError = 'another session is rotating the egress right now'
+          lastRotationOutcome = 'deferred'
           return false
         }
+        // The broker clamps lease TTLs, but a turbo rotation can run far
+        // longer than any single grant. Re-acquire periodically (same holder
+        // refreshes expiresAt) so the lease never silently expires mid-hop
+        // and a second session hops in parallel.
+        const heartbeatMs = Math.max(1_000, Math.floor(ttlMs / 3))
+        leaseHeartbeat = setInterval(() => {
+          void broker!.acquireRotationLock(holder, ttlMs).catch(() => undefined)
+        }, heartbeatMs)
+        const heartbeatTimer = leaseHeartbeat as unknown as { unref?: () => void }
+        heartbeatTimer?.unref?.()
       }
       try {
         await mergeBrokerLedger().catch(() => undefined)
         const mode = rotationMode()
         if (mode === 'none') {
           lastRotationError = 'egress rotation is disabled'
+          lastRotationOutcome = 'failed'
+          return false
+        }
+        if (controller.signal.aborted) {
+          lastRotationOutcome = 'deferred'
           return false
         }
         // A live hop always goes through the default proxy chain; a stale pool
         // override must not shadow the WARP/Tor endpoint this rotation targets.
         poolEndpointOverride = undefined
-        const deadline = Date.now() + rotationBudgetMs(budgetScale)
         const canProbe = !probeDisabled()
         const before = canProbe
           ? await probeEgressIdentity().catch(() => undefined)
@@ -1926,11 +2083,19 @@ async function rotateForFreeLimit(confirmedBurn = false, budgetScale = 1): Promi
         let warpRepairAttempted = false
         rotationWarpOff = false
         for (let attempt = 1; attempt <= tries; attempt++) {
-          if (Date.now() >= deadline) {
+          if (controller.signal.aborted) {
+            lastRotationOutcome = 'deferred'
+            return false
+          }
+          if (Date.now() >= shared.deadlineAt) {
             lastRotationError = `rotation budget (${rotationBudgetMs(budgetScale)}ms) exhausted`
             break
           }
           const hop = await performEgressHop(mode)
+          if (controller.signal.aborted) {
+            lastRotationOutcome = 'deferred'
+            return false
+          }
           if (!hop.ok) {
             lastRotationError = hop.output
             recordEvent('error', `Rotation failed (${mode}): ${hop.output.slice(0, 120)}`)
@@ -1939,7 +2104,7 @@ async function rotateForFreeLimit(confirmedBurn = false, budgetScale = 1): Promi
             await pauseBeforeNextHop(attempt, tries, deadline)
             continue
           }
-          if (Date.now() >= deadline) {
+          if (Date.now() >= shared.deadlineAt) {
             lastRotationError = `rotation budget (${rotationBudgetMs(budgetScale)}ms) exhausted`
             break
           }
@@ -1958,7 +2123,7 @@ async function rotateForFreeLimit(confirmedBurn = false, budgetScale = 1): Promi
               ready = await waitForEgressProxy(proxyAddress)
             }
             if (!ready) {
-              await pauseBeforeNextHop(attempt, tries, deadline)
+              await pauseBeforeNextHop(attempt, tries, shared.deadlineAt)
               continue
             }
           }
@@ -1978,11 +2143,16 @@ async function rotateForFreeLimit(confirmedBurn = false, budgetScale = 1): Promi
               afterBlock = normalizeEgressBlock(recheck.address) ?? afterBlock
             }
           }
+          if (controller.signal.aborted) {
+            lastRotationOutcome = 'deferred'
+            return false
+          }
           if (!afterBlock) {
             if (!canProbe || !beforeBlock) {
               // No trace reachable: nothing to measure against, so trust the
               // hop the way the old path did instead of refusing to rotate.
               applyFreshEgress()
+              lastRotationOutcome = 'rotated'
               lastRotationError = undefined
               lastFailedRotationAt = 0
               hopStats.rotationsSucceeded += 1
@@ -1993,7 +2163,7 @@ async function rotateForFreeLimit(confirmedBurn = false, budgetScale = 1): Promi
             }
             lastRotationError = 'could not read the egress address after rotating'
             recordEvent('error', `Rotation try ${attempt}: ${lastRotationError}`)
-            await pauseBeforeNextHop(attempt, tries, deadline)
+            await pauseBeforeNextHop(attempt, tries, shared.deadlineAt)
             continue
           }
           if (mode === 'warp' && after?.warp === 'off') {
@@ -2001,6 +2171,7 @@ async function rotateForFreeLimit(confirmedBurn = false, budgetScale = 1): Promi
             // address. Another hop will not change that. Flag it so the
             // caller stops cycling rotations instead of re-hitting this.
             rotationWarpOff = true
+            lastRotationOutcome = 'warp-off'
             lastRotationError =
               'WARP reports connected but traffic still leaves on your own address'
             recordEvent('error', `Rotation stopped: ${lastRotationError}`)
@@ -2009,16 +2180,17 @@ async function rotateForFreeLimit(confirmedBurn = false, budgetScale = 1): Promi
           if (beforeBlock && afterBlock === beforeBlock) {
             lastRotationError = `Cloudflare handed back the same block (${afterBlock})`
             recordEvent('rotation', `Rotation try ${attempt}: ${lastRotationError}`)
-            await pauseBeforeNextHop(attempt, tries, deadline)
+            await pauseBeforeNextHop(attempt, tries, shared.deadlineAt)
             continue
           }
           if (isBurnedBlock(afterBlock)) {
             lastRotationError = `rotated into a block already used up today (${afterBlock})`
             recordEvent('rotation', `Rotation try ${attempt}: ${lastRotationError}`)
-            await pauseBeforeNextHop(attempt, tries, deadline)
+            await pauseBeforeNextHop(attempt, tries, shared.deadlineAt)
             continue
           }
           applyFreshEgress()
+          lastRotationOutcome = 'rotated'
           lastRotationError = undefined
           lastFailedRotationAt = 0
           lastEgressBlock = afterBlock
@@ -2050,24 +2222,30 @@ async function rotateForFreeLimit(confirmedBurn = false, budgetScale = 1): Promi
         }
         hopStats.rotationsFailed += 1
         lastFailedRotationAt = Date.now()
+        if (lastRotationOutcome !== 'warp-off') lastRotationOutcome = 'failed'
         recordEvent('error', `Rotation gave up: ${lastRotationError ?? 'no fresh address'}`)
         return false
       } catch (error: any) {
         lastRotationError = error?.message ?? String(error)
         hopStats.rotationsFailed += 1
         lastFailedRotationAt = Date.now()
+        lastRotationOutcome = 'failed'
         recordEvent('error', `Rotation failed: ${lastRotationError.slice(0, 120)}`)
         return false
       } finally {
+        if (leaseHeartbeat) clearInterval(leaseHeartbeat)
         if (broker) {
           await broker.releaseRotationLock(holder).catch(() => undefined)
         }
       }
     })().finally(() => {
       rotationPromise = undefined
+      if (sharedRotation === shared) sharedRotation = undefined
     })
+    shared.promise = rotationPromise
+    return awaitSharedRotation(shared, signal)
   }
-  return await rotationPromise
+  return await rotationPromise!
 }
 
 function isGoActiveRefusal(text: string): boolean {
@@ -2311,14 +2489,26 @@ function proactiveRotationMs(): number {
   return Number.isFinite(raw) && raw > 0 ? raw : 0
 }
 
+/** Current egress /64 from the globals (rotation/probe maintained). */
+function getCurrentEgressBlock(): string | undefined {
+  return lastEgressBlock ?? normalizeEgressBlock(cachedIdentity?.address)
+}
+
 /** Cached egress identity — one trace probe per minute, not per request. */
 async function currentEgressIdentity(): Promise<EgressIdentity | undefined> {
   if (cachedIdentity && Date.now() - cachedIdentityAt < IDENTITY_TTL_MS) return cachedIdentity
+  const epochAtProbe = rotationEpoch
   const identity = await probeEgressIdentity().catch(() => undefined)
   if (identity) {
-    cachedIdentity = identity
-    cachedIdentityAt = Date.now()
-    lastEgressBlock = normalizeEgressBlock(identity.address)
+    // A rotation landing mid-probe invalidates the answer: caching it would
+    // resurrect the previous egress as "current" after applyFreshEgress
+    // cleared the cache. Drop stale writes; the caller still gets a value,
+    // just not a cached one.
+    if (rotationEpoch === epochAtProbe) {
+      cachedIdentity = identity
+      cachedIdentityAt = Date.now()
+      lastEgressBlock = normalizeEgressBlock(identity.address)
+    }
   }
   return identity
 }
@@ -2332,7 +2522,11 @@ async function rotateIfCurrentBlockBurned(signal?: AbortSignal): Promise<void> {
   if (burnedBlockCount() === 0) return
   if (probeDisabled()) return
   if (rotationMode() === 'none') return
+  const epochAtProbe = rotationEpoch
   const identity = await raceWithAbort(currentEgressIdentity(), signal).catch(() => undefined)
+  // A concurrent rotation already left the probed block behind; acting on it
+  // (switch/burn) would target an egress nobody is on anymore.
+  if (rotationEpoch !== epochAtProbe) return
   const block = normalizeEgressBlock(identity?.address)
   if (!block || !isBurnedBlock(block)) return
   if (await raceWithAbort(tryBufferedEgressSwitch(block), signal).catch(() => false)) {
@@ -2455,13 +2649,19 @@ async function openHopFetchInner(
   for (let rotations = 0; ; rotations++) {
     throwIfAborted(signal)
     if (pacingEnabled()) {
-      const paceBlock = lastEgressBlock ?? normalizeEgressBlock(cachedIdentity?.address)
+      const paceBlock = getCurrentEgressBlock()
       if (paceBlock) {
         await raceWithAbort(paceForBlock(paceBlock, signal), signal).catch(() => undefined)
       }
     }
     hopStats.fetchRequests += 1
     hopStats.lastRequestAt = Date.now()
+    // Capture the egress this attempt actually leaves on. A concurrent fetch
+    // may rotate (and reassign the global lastEgressBlock) while this request
+    // is in flight; attributing its 429/success to the *new* block would burn
+    // a fresh block and spare the exhausted one. All outcome bookkeeping for
+    // this attempt uses this snapshot.
+    const attemptBlock = getCurrentEgressBlock()
     let response: Response
     try {
       if (isBunRuntime()) {
@@ -2528,28 +2728,30 @@ async function openHopFetchInner(
       // buffered switch is still tried first (it costs no hop), then a live
       // rotation shared with any concurrent limited fetches.
       let rotated = await raceWithAbort(
-        tryBufferedEgressSwitch(lastEgressBlock ?? normalizeEgressBlock(cachedIdentity?.address)),
+        tryBufferedEgressSwitch(attemptBlock),
         signal,
       ).catch(() => false)
       if (!rotated) {
         throwIfAborted(signal)
-        rotated = await raceWithAbort(
-          rotateForFreeLimit(false, rotations + 1),
-          signal,
-        )
+        rotated = await rotateForFreeLimit(false, rotations + 1, signal)
       }
-      if (rotated) {
+      const outcome = rotated ? 'rotated' : getLastRotationOutcome() ?? 'failed'
+      if (outcome === 'rotated') {
         hopStats.retries += 1
         failedRotations = 0
-      } else {
+      } else if (outcome === 'failed' || outcome === 'warp-off') {
+        // Deferred rotations (cooldown/lease contention) did not hop and must
+        // not burn the failed-rotation budget; the wall-clock cap and the
+        // max-rotations bound still terminate the loop.
         failedRotations += 1
       }
       if (
         !rotated &&
+        outcome !== 'deferred' &&
         (!turbo ||
           failedRotations >= TURBO_MAX_FAILED_ROTATIONS ||
           !turboCanRotate() ||
-          rotationWarpOff)
+          outcome === 'warp-off')
       ) {
         lastGiveupReason = 'transient-exhausted'
         recordEvent('error', `OpenHop gave up after transient error (${label})`)
@@ -2568,10 +2770,9 @@ async function openHopFetchInner(
       response.status !== 402 &&
       response.status !== 403
     ) {
-      const okBlock = lastEgressBlock ?? normalizeEgressBlock(cachedIdentity?.address)
-      if (okBlock) {
-        recordSuccess(okBlock)
-        recordBlockRequest(okBlock, 'ok')
+      if (attemptBlock) {
+        recordSuccess(attemptBlock)
+        recordBlockRequest(attemptBlock, 'ok')
       }
       return trackActiveResponse(response)
     }
@@ -2598,10 +2799,9 @@ async function openHopFetchInner(
     }
     hopStats.freeLimitHits += 1
     hopStats.lastLimitAt = Date.now()
-    const limitBlock = lastEgressBlock ?? normalizeEgressBlock(cachedIdentity?.address)
-    if (limitBlock) {
-      recordFreeLimitHit(limitBlock)
-      recordBlockRequest(limitBlock, 'limit')
+    if (attemptBlock) {
+      recordFreeLimitHit(attemptBlock)
+      recordBlockRequest(attemptBlock, 'limit')
     }
     recordEvent('limit', `Free usage limit hit (HTTP ${response.status})`)
     if (
@@ -2642,7 +2842,9 @@ async function openHopFetchInner(
     }
     throwIfAborted(signal)
     const confirmedBurn = isQuotaExhaustionResponse(response.status, text)
-    const switchBlock = lastEgressBlock ?? normalizeEgressBlock(cachedIdentity?.address)
+    // Burn/switch the block this attempt actually used — never the current
+    // global, which a concurrent fetch may have already rotated away from.
+    const switchBlock = attemptBlock
     if (confirmedBurn && switchBlock) {
       // Burn locally before the buffered switch: a standby/pool flip does not
       // go through rotateForFreeLimit, and the old block must still be blacklisted.
@@ -2662,15 +2864,16 @@ async function openHopFetchInner(
       signal,
     ).catch(() => false)
     if (!rotated) {
-      rotated = await raceWithAbort(
-        rotateForFreeLimit(confirmedBurn, rotations + 1),
-        signal,
-      )
+      rotated = await rotateForFreeLimit(confirmedBurn, rotations + 1, signal)
     }
-    if (rotated) {
+    const outcome = rotated ? 'rotated' : getLastRotationOutcome() ?? 'failed'
+    if (outcome === 'rotated') {
       hopStats.retries += 1
       failedRotations = 0
-    } else {
+    } else if (outcome === 'failed' || outcome === 'warp-off') {
+      // Deferred rotations (cooldown/lease contention) did not hop and must
+      // not burn the failed-rotation budget; the loop is still bounded by
+      // the max-elapsed cap checked above and the max-rotations bound below.
       failedRotations += 1
     }
     // Turbo never surfaces a free-limit 429 while rotation can still make
@@ -2679,10 +2882,11 @@ async function openHopFetchInner(
     // cycling rotations here instead of re-entering the loop (defect C).
     if (
       !rotated &&
+      outcome !== 'deferred' &&
       (!turbo ||
         failedRotations >= TURBO_MAX_FAILED_ROTATIONS ||
         !turboCanRotate() ||
-        rotationWarpOff)
+        outcome === 'warp-off')
     ) {
       headers.set('x-should-retry', 'false')
       const giveupReason = !turbo

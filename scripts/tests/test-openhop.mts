@@ -1004,6 +1004,46 @@ try {
   process.env.VAPECODE_OPENHOP_TOR_WAIT_MS = '0'
   console.log('PASS aborting during free-limit rotation rejects promptly')
 
+  // 14b. A rotation whose only waiter aborted must not apply fresh egress
+  // afterwards (no zombie epoch bump under unrelated fetches), and the next
+  // fetch starts a fresh rotation normally.
+  {
+    process.env.VAPECODE_OPENHOP_ROTATION = 'tor'
+    process.env.VAPECODE_OPENHOP_TOR_WAIT_MS = '900'
+    const epochBeforeZombie = egress.getEgressRotationEpoch()
+    const zombieController = new AbortController()
+    const torBeforeZombie = torControlCommands.length
+    const zombiePending = egress
+      .openHopFetch(directUrl, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ message: 'always limit zombie' }),
+        signal: zombieController.signal,
+      })
+      .then(
+        () => ({ ok: true as const }),
+        (error: any) => ({ ok: false as const, error }),
+      )
+    const zombieWaitDeadline = Date.now() + 3000
+    while (
+      !torControlCommands.slice(torBeforeZombie).includes('SIGNAL NEWNYM') &&
+      Date.now() < zombieWaitDeadline
+    ) {
+      await new Promise(resolve => setTimeout(resolve, 10))
+    }
+    zombieController.abort()
+    const zombieOutcome = await zombiePending
+    assert.equal(zombieOutcome.ok, false)
+    await new Promise(resolve => setTimeout(resolve, 1200))
+    assert.equal(
+      egress.getEgressRotationEpoch(),
+      epochBeforeZombie,
+      'aborted sole-waiter rotation must not apply fresh egress (zombie rotation)',
+    )
+    process.env.VAPECODE_OPENHOP_TOR_WAIT_MS = '0'
+    console.log('PASS aborted sole-waiter rotation does not apply fresh egress')
+  }
+
   // 15. CONNECT forwards buffered head bytes through the tunnel after the 200 response.
   const connectGatewayUrl = await egress.getOpenHopGatewayUrl()
   const connectGatewayPort = Number(new URL(connectGatewayUrl).port)
@@ -1765,6 +1805,97 @@ try {
     process.env.VAPECODE_OPENHOP_MAX_ROTATIONS = '2'
   }
   console.log('PASS turbo max-elapsed cap returns exhausted 429 within bounded time')
+
+  // 20b1b. Cooldown-deferred rotations are not failures: the first rotation
+  // genuinely fails (hop lands back on the same block — the deterministic
+  // fast-failure pattern from 20b3), arming the failure cooldown. Every later
+  // rotation inside the window is deferred, resolves outcome 'deferred', and
+  // must NOT increment rotationsFailed, so a second fetch inside the window
+  // records zero failed rotations and ends on its wall-clock budget.
+  {
+    const savedDeferredEnv = {
+      hopTries: process.env.VAPECODE_OPENHOP_HOP_TRIES,
+      backoff: process.env.VAPECODE_OPENHOP_ROTATION_BACKOFF_MS,
+      cooldown: process.env.VAPECODE_OPENHOP_ROTATION_FAILURE_COOLDOWN_MS,
+      rotation: process.env.VAPECODE_OPENHOP_ROTATION,
+      turbo: process.env.VAPECODE_OPENHOP_TURBO,
+      maxRotations: process.env.VAPECODE_OPENHOP_MAX_ROTATIONS,
+      maxElapsed: process.env.VAPECODE_OPENHOP_MAX_ELAPSED_MS,
+      probe: process.env.VAPECODE_OPENHOP_PROBE,
+      traceUrl: process.env.VAPECODE_OPENHOP_TRACE_URL,
+    }
+    try {
+      identity.clearBurnedBlocks()
+      resetTrace()
+      delete process.env.VAPECODE_OPENHOP_PROBE
+      process.env.VAPECODE_OPENHOP_TRACE_URL = `http://127.0.0.1:${tracePort}/cdn-cgi/trace`
+      process.env.VAPECODE_OPENHOP_ROTATION = 'warp'
+      process.env.VAPECODE_OPENHOP_HOP_TRIES = '1'
+      process.env.VAPECODE_OPENHOP_ROTATION_BACKOFF_MS = '100'
+      process.env.VAPECODE_OPENHOP_FAST_HOP = '0'
+      process.env.VAPECODE_OPENHOP_ROTATION_FAILURE_COOLDOWN_MS = '60000'
+      process.env.VAPECODE_OPENHOP_TURBO = '1'
+      delete process.env.VAPECODE_OPENHOP_MAX_ROTATIONS
+      // Same block before and after every hop: rotation always fails fast.
+      const sameBlock = '2a09:bac5:20b1:0000::1'
+      for (let i = 0; i < 40; i++) traceQueue.push({ ip: sameBlock })
+
+      process.env.VAPECODE_OPENHOP_MAX_ELAPSED_MS = '2500'
+      const failedBeforeFirst = egress.getOpenHopStats().rotationsFailed
+      const first = await egress.openHopFetch(directUrl, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ message: 'always limit deferred first' }),
+      })
+      assert.equal(first.status, 429)
+      assert.equal(first.headers.get('x-openhop-giveup'), 'budget-exhausted')
+      await first.text()
+      const failedAfterFirst = egress.getOpenHopStats().rotationsFailed
+      assert.equal(
+        failedAfterFirst - failedBeforeFirst,
+        1,
+        'expected exactly 1 genuine failed rotation in the first fetch (rest deferred)',
+      )
+
+      // Second fetch inside the 60s cooldown window: every rotation is
+      // deferred, so no new failures are recorded and the outcome is deferred.
+      process.env.VAPECODE_OPENHOP_MAX_ELAPSED_MS = '1500'
+      const second = await egress.openHopFetch(directUrl, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ message: 'always limit deferred second' }),
+      })
+      assert.equal(second.status, 429)
+      assert.equal(second.headers.get('x-openhop-giveup'), 'budget-exhausted')
+      await second.text()
+      assert.equal(
+        egress.getOpenHopStats().rotationsFailed,
+        failedAfterFirst,
+        'cooldown-deferred rotations must not count as failed rotations',
+      )
+      assert.equal(egress.getLastRotationOutcome(), 'deferred')
+    } finally {
+      for (const [key, value] of [
+        ['VAPECODE_OPENHOP_HOP_TRIES', savedDeferredEnv.hopTries],
+        ['VAPECODE_OPENHOP_ROTATION_BACKOFF_MS', savedDeferredEnv.backoff],
+        ['VAPECODE_OPENHOP_ROTATION_FAILURE_COOLDOWN_MS', savedDeferredEnv.cooldown],
+        ['VAPECODE_OPENHOP_ROTATION', savedDeferredEnv.rotation],
+        ['VAPECODE_OPENHOP_TURBO', savedDeferredEnv.turbo],
+        ['VAPECODE_OPENHOP_MAX_ROTATIONS', savedDeferredEnv.maxRotations],
+        ['VAPECODE_OPENHOP_MAX_ELAPSED_MS', savedDeferredEnv.maxElapsed],
+        ['VAPECODE_OPENHOP_PROBE', savedDeferredEnv.probe],
+        ['VAPECODE_OPENHOP_TRACE_URL', savedDeferredEnv.traceUrl],
+      ] as const) {
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      }
+      process.env.VAPECODE_OPENHOP_FAST_HOP = '0'
+      process.env.VAPECODE_OPENHOP_TURBO = '0'
+      process.env.VAPECODE_OPENHOP_MAX_ROTATIONS = '2'
+      process.env.VAPECODE_OPENHOP_PROBE = '0'
+    }
+  }
+  console.log('PASS cooldown-deferred rotations do not count as failed rotations')
 
   // 20b2. Turbo elapsed default covers real multi-rotation latency: probe
   //       hops cost seconds each, so the old 120s wall-clock cap terminated
