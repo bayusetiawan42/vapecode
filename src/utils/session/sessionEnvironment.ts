@@ -136,7 +136,11 @@ export async function getSessionEnvironmentScript(): Promise<string | null> {
     return sessionEnvScript
   }
 
-  sessionEnvScript = scripts.join('\n')
+  // CCNVFA Wave 4 (upstream 2.1.347): SessionStart hooks appending to
+  // CLAUDE_ENV_FILE duplicate lines on every resume/compaction, which
+  // can eventually break all Bash commands. Dedupe identical lines
+  // (keeping first occurrence / original order) when assembling.
+  sessionEnvScript = dedupeEnvScriptLines(scripts.join('\n'))
   logForDebugging(
     `Session environment script ready (${sessionEnvScript.length} chars total)`,
   )
@@ -151,6 +155,24 @@ const HOOK_ENV_PRIORITY: Record<string, number> = {
 }
 const HOOK_ENV_REGEX =
   /^(setup|sessionstart|cwdchanged|filechanged)-hook-(\d+)\.sh$/
+
+/**
+ * Remove duplicate lines (exact repeats) from an assembled session-env
+ * script, keeping the first occurrence. Blank lines are dropped.
+ * Exported for tests (CCNVFA Wave 4, upstream 2.1.347).
+ */
+export function dedupeEnvScriptLines(script: string): string {
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const line of script.split('\n')) {
+    const key = line.trim()
+    if (!key) continue
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(line)
+  }
+  return out.join('\n')
+}
 
 function sortHookEnvFiles(a: string, b: string): number {
   const aMatch = a.match(HOOK_ENV_REGEX)

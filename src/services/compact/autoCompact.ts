@@ -104,7 +104,17 @@ export const MANUAL_COMPACT_BUFFER_TOKENS = 3_000
 // Stop trying autocompact after this many consecutive failures.
 // BQ 2026-03-10: 1,279 sessions had 50+ consecutive failures (up to 3,272)
 // in a single session, wasting ~250K API calls/day globally.
+//
+// 2.1.332/341 rework: the breaker previously tripped permanently after 3
+// failures, leaving image-heavy / oversized histories stuck at "Prompt is
+// too long" forever. The breaker now allows ONE final attempt at the
+// blocking limit (with images stripped — see compact.ts
+// stripImagesFromMessages) before tripping, and resets when the history
+// shrinks (fewer messages / tokens than the last failure).
 const MAX_CONSECUTIVE_AUTOCOMPACT_FAILURES = 3
+// Token-count snapshot at the last failure; a smaller history gets a
+// fresh chance (e.g. after the user deleted messages or snip ran).
+let lastFailureTokenCount = Number.POSITIVE_INFINITY
 
 // Consecutive autocompact failures are tracked per session so the circuit
 // breaker survives across query() calls (each user turn starts a fresh loop
@@ -329,11 +339,21 @@ export async function autoCompactIfNeeded(
   // Circuit breaker: stop retrying after N consecutive failures.
   // Without this, sessions where context is irrecoverably over the limit
   // hammer the API with doomed compaction attempts on every turn.
+  // 2.1.332/341: one final at-limit attempt is allowed after the breaker
+  // count is reached (image-heavy histories often fail on the model-side
+  // image limit, not the token limit), and a shrunken history resets it.
   const consecutiveFailures =
     tracking?.consecutiveFailures ?? getSessionConsecutiveFailures()
-  if (consecutiveFailures >= MAX_CONSECUTIVE_AUTOCOMPACT_FAILURES) {
+  const currentTokenCount = tokenCountWithEstimation(messages)
+  if (currentTokenCount < lastFailureTokenCount) {
+    // History shrank since the last failure — give compaction a fresh run.
+    setSessionConsecutiveFailures(0)
+    lastFailureTokenCount = Number.POSITIVE_INFINITY
+  } else if (consecutiveFailures >= MAX_CONSECUTIVE_AUTOCOMPACT_FAILURES) {
     return { wasCompacted: false }
   }
+  const isFinalBreakerAttempt =
+    consecutiveFailures >= MAX_CONSECUTIVE_AUTOCOMPACT_FAILURES - 1
 
   const appState = toolUseContext.getAppState()
   const permissionMode = appState.toolPermissionContext.mode
@@ -394,8 +414,40 @@ export async function autoCompactIfNeeded(
   }
 
   try {
+    // 2.1.332/341 image-heavy tolerance: on the final breaker attempt,
+    // strip images/documents before summarizing (compactConversation's
+    // summary path already strips via stripImagesFromMessages inside
+    // streamCompactSummary; this pre-strip also helps the token estimate
+    // and the session-memory path above).
+    const messagesForCompact = isFinalBreakerAttempt
+      ? messages.map((message) => {
+          if (message.type !== 'user' || !Array.isArray(message.message.content)) {
+            return message
+          }
+          const content = message.message.content.flatMap((block) => {
+            if (block.type === 'image') return [{ type: 'text' as const, text: '[image]' }]
+            if (block.type === 'document') return [{ type: 'text' as const, text: '[document]' }]
+            if (block.type === 'tool_result' && Array.isArray(block.content)) {
+              return [
+                {
+                  ...block,
+                  content: block.content.map((item) =>
+                    item.type === 'image'
+                      ? { type: 'text' as const, text: '[image]' }
+                      : item.type === 'document'
+                        ? { type: 'text' as const, text: '[document]' }
+                        : item,
+                  ),
+                },
+              ]
+            }
+            return [block]
+          })
+          return { ...message, message: { ...message.message, content } }
+        })
+      : messages
     const compactionResult = await compactConversation(
-      messages,
+      messagesForCompact,
       toolUseContext,
       cacheSafeParams,
       true, // Suppress user questions for autocompact
@@ -429,6 +481,9 @@ export async function autoCompactIfNeeded(
       tracking?.consecutiveFailures ?? getSessionConsecutiveFailures()
     const nextFailures = prevFailures + 1
     setSessionConsecutiveFailures(nextFailures)
+    // Snapshot the failing history size so a later shrink can reset the
+    // breaker (2.1.332/341).
+    lastFailureTokenCount = tokenCountWithEstimation(messages)
     if (nextFailures >= MAX_CONSECUTIVE_AUTOCOMPACT_FAILURES) {
       logForDebugging(
         `autocompact: circuit breaker tripped after ${nextFailures} consecutive failures — skipping future attempts this session`,

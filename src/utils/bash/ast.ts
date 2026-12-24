@@ -1346,6 +1346,15 @@ function walkCommand(
   // space before \), leaving `\<LF>curl evil.com` — Bash(curl:*) deny doesn't
   // prefix-match. Rebuilt .text joins argv with ' ' → no newlines →
   // stripSafeWrappers works. Also covers heredoc-body leakage.
+  // 2.1.149: cd/pushd/popd change the shell cwd, so any tracked
+  // PWD/OLDPWD/DIRSTACK values become stale. Drop them from scope so
+  // later $PWD/$OLDPWD/$DIRSTACK expansions resolve as unknown
+  // (too-complex / placeholder) instead of the pre-cd literal.
+  if (argv[0] === 'cd' || argv[0] === 'pushd' || argv[0] === 'popd') {
+    varScope.delete('PWD')
+    varScope.delete('OLDPWD')
+    varScope.delete('DIRSTACK')
+  }
   const text =
     /\$[A-Za-z_]/.test(node.text) || node.text.includes('\n')
       ? argv

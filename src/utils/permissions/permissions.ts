@@ -7,7 +7,7 @@ import {
 } from '../../services/mcp/mcpStringUtils.js'
 import type { Tool, ToolPermissionContext, ToolUseContext } from '../../tools/Tool.js'
 import { AGENT_TOOL_NAME } from '../../tools/AgentTool/constants.js'
-import { shouldUseSandbox } from '../../tools/BashTool/shouldUseSandbox.js'
+
 import { BASH_TOOL_NAME } from '../../tools/BashTool/toolName.js'
 import { POWERSHELL_TOOL_NAME } from '../../tools/PowerShellTool/toolName.js'
 import { REPL_TOOL_NAME } from '../../tools/REPLTool/constants.js'
@@ -16,7 +16,13 @@ import { extractOutputRedirections } from '../bash/commands.js'
 import { logForDebugging } from '../telemetry/debug.js'
 import { AbortError, toError } from '../telemetry/errors.js'
 import { logError } from '../telemetry/log.js'
-import { SandboxManager } from '../sandbox/sandbox-adapter.js'
+
+import { expandPath } from '../filePersistence/path.js'
+import {
+  isSessionPlanFile,
+  isScratchpadPath,
+  realpathForPermissionCheck,
+} from './filesystem.js'
 import {
   getSettingSourceDisplayNameLowercase,
   SETTING_SOURCES,
@@ -1209,23 +1215,16 @@ export async function checkRuleBasedPermissions(
   // 1b. Entire tool has an ask rule
   const askRule = getAskRuleForTool(appState.toolPermissionContext, tool)
   if (askRule) {
-    const canSandboxAutoAllow =
-      tool.name === BASH_TOOL_NAME &&
-      SandboxManager.isSandboxingEnabled() &&
-      SandboxManager.isAutoAllowBashIfSandboxedEnabled() &&
-      shouldUseSandbox(input)
-
-    if (!canSandboxAutoAllow) {
-      return {
-        behavior: 'ask',
-        decisionReason: {
-          type: 'rule',
-          rule: askRule,
-        },
-        message: createPermissionRequestMessage(tool.name),
-      }
+    // 2.1.345: sandboxing no longer skips the ask rule. Sandboxed Bash goes
+    // through the normal permission checks like any other command.
+    return {
+      behavior: 'ask',
+      decisionReason: {
+        type: 'rule',
+        rule: askRule,
+      },
+      message: createPermissionRequestMessage(tool.name),
     }
-    // Fall through to let tool.checkPermissions handle command-specific rules
   }
 
   // 1c. Tool-specific permission check (e.g. bash subcommand rules)
@@ -1271,6 +1270,61 @@ export async function checkRuleBasedPermissions(
 
   // No rule-based objection
   return null
+}
+
+/**
+ * Whether a write target in plan mode is allowed (session plan file or
+ * scratchpad). Resolves symlinks so a plan-file path reached through a
+ * symlink still counts, while a symlink planted at the plan path cannot
+ * redirect writes elsewhere (2.1.136/299 + 2.1.289 symlink hardening).
+ */
+export function isAllowedPlanWritePath(targetPath: string): boolean {
+  const lexical = expandPath(targetPath)
+  if (isSessionPlanFile(lexical) || isScratchpadPath(lexical)) return true
+  const real = realpathForPermissionCheck(lexical)
+  return (
+    real !== null &&
+    real !== lexical &&
+    (isSessionPlanFile(real) || isScratchpadPath(real))
+  )
+}
+
+/**
+ * Conservative plan-mode shell check: only clearly read-only commands
+ * (ls/cat/grep/find-print/git status/log/diff…) may run in plan mode.
+ * Anything with redirects, substitutions, or unknown commands is treated
+ * as a write and denied. BashTool/PowerShellTool path validation still
+ * applies for the allowed subset.
+ */
+export function isReadOnlyShellCommandForPlan(command: string): boolean {
+  return isReadOnlyShellCommand(command)
+}
+
+function isReadOnlyShellCommand(command: string): boolean {
+  const trimmed = command.trim()
+  if (!trimmed) return true
+  if (/[><]|\$\(|`/.test(trimmed)) return false
+  const parts = trimmed.split(/[;|&]+/).map(s => s.trim()).filter(Boolean)
+  const readonlyBase = new Set([
+    'ls', 'cat', 'head', 'tail', 'wc', 'pwd', 'echo', 'which', 'type',
+    'grep', 'rg', 'find', 'stat', 'file', 'du', 'df', 'history',
+  ])
+  for (const part of parts) {
+    const tokens = part.split(/\s+/).filter(Boolean)
+    // strip leading env assignments
+    let i = 0
+    while (i < tokens.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i]!)) i++
+    const base = tokens[i]
+    if (!base) continue
+    if (base === 'git') {
+      const sub = tokens[i + 1]
+      if (!['status', 'log', 'diff', 'show', 'rev-parse', 'branch', 'ls-files'].includes(sub ?? '')) return false
+      continue
+    }
+    if (base === 'find' && tokens.some(t => t === '-delete' || t === '-exec' || t === '-execdir' || t === '-fprint' || t === '-fprintf' || t === '-fls')) return false
+    if (!readonlyBase.has(base)) return false
+  }
+  return true
 }
 
 async function hasPermissionsToUseToolInner(
@@ -1320,26 +1374,16 @@ async function hasPermissionsToUseToolInner(
   // 1b. Check if the entire tool should always ask for permission
   const askRule = getAskRuleForTool(appState.toolPermissionContext, tool)
   if (askRule) {
-    // When autoAllowBashIfSandboxed is on, sandboxed commands skip the ask rule and
-    // auto-allow via Bash's checkPermissions. Commands that won't be sandboxed (excluded
-    // commands, dangerouslyDisableSandbox) still need to respect the ask rule.
-    const canSandboxAutoAllow =
-      tool.name === BASH_TOOL_NAME &&
-      SandboxManager.isSandboxingEnabled() &&
-      SandboxManager.isAutoAllowBashIfSandboxedEnabled() &&
-      shouldUseSandbox(input)
-
-    if (!canSandboxAutoAllow) {
-      return {
-        behavior: 'ask',
-        decisionReason: {
-          type: 'rule',
-          rule: askRule,
-        },
-        message: createPermissionRequestMessage(tool.name),
-      }
+    // 2.1.345: sandboxing no longer skips the ask rule. Sandboxed Bash goes
+    // through the normal permission checks like any other command.
+    return {
+      behavior: 'ask',
+      decisionReason: {
+        type: 'rule',
+        rule: askRule,
+      },
+      message: createPermissionRequestMessage(tool.name),
     }
-    // Fall through to let Bash's checkPermissions handle command-specific rules
   }
 
   // 1c. Ask the tool implementation for a permission result
@@ -1430,6 +1474,58 @@ async function hasPermissionsToUseToolInner(
         type: 'rule',
         rule: alwaysAllowedRule,
       },
+    }
+  }
+
+  // Plan-mode write guard (2.1.136/299): in plan mode, a write is only
+  // allowed to the session plan file (or scratchpad). Allow rules (step 2b
+  // above) and PreToolUse hook allows must not let a write through: the
+  // write would otherwise only be caught by tool.checkPermissions returning
+  // 'ask', which step 2b's rule-allow already short-circuited. Deny here.
+  if (appState.toolPermissionContext.mode === 'plan') {
+    const isShell =
+      tool.name === BASH_TOOL_NAME || tool.name === POWERSHELL_TOOL_NAME
+    if (isShell) {
+      const cmd =
+        typeof input?.command === 'string' ? (input.command as string) : ''
+      if (cmd && !isReadOnlyShellCommandForPlan(cmd)) {
+        return {
+          behavior: 'deny',
+          message: `Plan mode: shell commands that write are not allowed. ${tool.name} would run a non-read-only command.`,
+          decisionReason: {
+            type: 'mode',
+            mode: 'plan',
+          },
+        }
+      }
+    } else if (typeof tool.getPath === 'function') {
+      let readonlyTool = false
+      try {
+        readonlyTool = tool.isReadOnly?.(input as never) ?? false
+      } catch {
+        readonlyTool = false
+      }
+      if (!readonlyTool) {
+        try {
+          const planPath = tool.getPath(input)
+          if (
+            typeof planPath === 'string' &&
+            planPath &&
+            !isAllowedPlanWritePath(planPath)
+          ) {
+            return {
+              behavior: 'deny',
+              message: `Plan mode: writes outside the plan file are not allowed. ${tool.name} would write to ${planPath}. Edit the plan file instead, or exit plan mode to make changes.`,
+              decisionReason: {
+                type: 'mode',
+                mode: 'plan',
+              },
+            }
+          }
+        } catch {
+          // getPath failures fall through to the normal flow.
+        }
+      }
     }
   }
 

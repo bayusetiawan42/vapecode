@@ -69,6 +69,123 @@ function isUpstreamFreeUsageLimit(
   return /free[\s_-]*(usage[\s_-]*)?limit/i.test(haystack)
 }
 
+/**
+ * Detection helpers for gateway/beta rejections (CCNVFA Wave 3, ADAPT):
+ * official strip-and-retry / lower-and-retry mechanisms assumed the
+ * Anthropic Messages API; on the OpenCode bridge they are reimplemented by
+ * matching rejection substrings here and resending a stripped/lowered body
+ * from the route layer (bounded, once each). Patterns cover the shapes
+ * gateways/OpenCode endpoints return for unsupported betas or fields.
+Detection patterns (2.1.276/280/295/304/305/310 advisor/beta/field rejection;
+2.1.314 effort rejection; 2.1.334 gateway 400/422 rewrite).
+ */
+const BETA_REJECTION_PATTERNS: RegExp[] = [
+  /unknown beta/i,
+  /unsupported beta/i,
+  /invalid beta/i,
+  /beta header/i,
+  /anthropic-beta/i,
+  /unrecognized.*beta|beta.*not (?:supported|recognized|enabled)/i,
+  /advisor_20\d+/i,
+  /context-1m/i,
+  /context_management/i,
+  /prompt-caching-scope/i,
+  /effort-20\d+/i,
+  /tool[-_]search.*(?:beta|not supported|unknown|unsupported|unavailable)/i,
+  /tool_reference/i,
+  /diagnostics.*(?:beta|not supported|unknown)/i,
+  /structured[-_ ]?outputs?.*(?:beta|not supported)/i,
+  /interleaved[-_]thinking/i,
+  /anthropic-version/i,
+]
+
+const FIELD_REJECTION_PATTERNS: RegExp[] = [
+  /unknown (?:field|parameter|argument)/i,
+  /unsupported (?:field|parameter)/i,
+  /unrecognized (?:field|parameter)/i,
+  /additional properties are not allowed.*(?:output_config|context_management|thinking|tool_choice)/i,
+  /'output_config'[\s\S]{0,60}(?:unknown|unsupported|unrecognized)/i,
+  /"output_config"[\s\S]{0,60}(?:unknown|unsupported|unrecognized)/i,
+  /extras: ?\[.*(?:output_config|context_management)/i,
+  /\boutput_config\b.*(?:not supported|unknown|unrecognized|unsupported|invalid)/i,
+  /\bcontext_management\b.*(?:not supported|unknown|unrecognized)/i,
+  /\bthinking\b.*(?:not supported|unknown|unrecognized).*(?:field|parameter)/i,
+  /\badvisor\b.*(?:not supported|unknown|unrecognized|unavailable)/i,
+]
+
+const EFFORT_REJECTION_PATTERNS: RegExp[] = [
+  /invalid effort/i,
+  /effort.*(?:too high|exceeds|not supported|unsupported|invalid)/i,
+  /unsupported effort/i,
+  /reasoning_effort.*(?:invalid|unsupported|not supported)/i,
+  /reasoning.*effort.*(?:invalid|unsupported)/i,
+  /thinking.*effort/i,
+]
+
+function rejectionHaystack(text: string, parsed: any, error: any, message?: string): string {
+  return [
+    text,
+    typeof error?.message === 'string' ? error.message : '',
+    typeof error?.code === 'string' ? error.code : '',
+    typeof error?.type === 'string' ? error.type : '',
+    typeof parsed?.message === 'string' ? parsed.message : '',
+    typeof message === 'string' ? message : '',
+  ]
+    .filter(Boolean)
+    .join(' ')
+}
+
+/**
+ * True when an upstream 400/422 names an unsupported beta header value or a
+ * known beta-gated field, so the route layer can strip it and resend once.
+ */
+export function isBetaRejection(status: number, text: string, parsed: any, error?: any, message?: string): boolean {
+  if (status !== 400 && status !== 422) return false
+  const haystack = rejectionHaystack(text, parsed, error ?? parsed?.error ?? parsed, message)
+  return BETA_REJECTION_PATTERNS.some((pattern) => pattern.test(haystack))
+}
+
+/** True when an upstream 400/422 names an unsupported request field. */
+export function isFieldRejection(status: number, text: string, parsed: any, error?: any, message?: string): boolean {
+  if (status !== 400 && status !== 422) return false
+  const haystack = rejectionHaystack(text, parsed, error ?? parsed?.error ?? parsed, message)
+  return FIELD_REJECTION_PATTERNS.some((pattern) => pattern.test(haystack))
+}
+
+/** True when the upstream rejection is about the reasoning effort level. */
+export function isEffortRejection(status: number, text: string, parsed: any, error?: any, message?: string): boolean {
+  if (status !== 400 && status !== 422) return false
+  const haystack = rejectionHaystack(text, parsed, error ?? parsed?.error ?? parsed, message)
+  return EFFORT_REJECTION_PATTERNS.some((pattern) => pattern.test(haystack))
+}
+
+/** Effort ladder for lower-and-retry (2.1.314): each retry steps down one rung. */
+const EFFORT_LADDER = ['max', 'xhigh', 'high', 'medium', 'low', 'minimal', 'none'] as const
+
+/**
+ * Next-lower effort for a rejected level, or undefined when already at the
+ * floor (nothing left to lower). Unknown levels map to 'low'.
+ */
+export function lowerEffortLevel(effort: string | undefined): string | undefined {
+  if (!effort) return undefined
+  const normalized = effort.trim().toLowerCase()
+  const index = EFFORT_LADDER.indexOf(normalized as (typeof EFFORT_LADDER)[number])
+  if (index === -1) return 'low'
+  return EFFORT_LADDER[index + 1]
+}
+
+/**
+ * Extract the offending beta token named by a rejection message, when one is
+ * present (e.g. "unknown beta: advisor_20260301"). Used to strip exactly
+ * that beta instead of the whole header.
+ */
+export function betaTokenFromRejection(text: string): string | undefined {
+  const match =
+    text.match(/(?:beta[:\s"']+)([a-z0-9][a-z0-9_-]*)/i) ??
+    text.match(/([\w-]+_20\d{6}[\w-]*)/)
+  return match?.[1]?.trim().toLowerCase() || undefined
+}
+
 function isGoActiveRefusalError(text: string, parsed: any, error: any): boolean {
   return (
     /freelimitgoactiveerror|go_active/i.test(
@@ -82,7 +199,14 @@ function isGoActiveRefusalError(text: string, parsed: any, error: any): boolean 
   )
 }
 
-export async function translateUpstreamError(response: Response): Promise<Response> {
+/**
+ * Read an error response body once, returning both the parsed JSON and the
+ * raw text (for rejection-pattern matching). The route layer uses this to
+ * decide strip/lower retries before translating the error for the caller.
+ */
+export async function readUpstreamError(
+  response: Response,
+): Promise<{ text: string; parsed: any; error: any; message: string }> {
   const text = await response.text().catch(() => '')
   let parsed: any
   try {
@@ -91,6 +215,16 @@ export async function translateUpstreamError(response: Response): Promise<Respon
     parsed = undefined
   }
   const error = parsed?.error ?? parsed
+  const message =
+    (typeof error?.message === 'string' && error.message) ||
+    (typeof parsed?.message === 'string' && parsed.message) ||
+    (text && text.trim().slice(0, 2000)) ||
+    `Upstream request failed with HTTP ${response.status}`
+  return { text, parsed, error, message }
+}
+
+export async function translateUpstreamError(response: Response): Promise<Response> {
+  const { text, parsed, error } = await readUpstreamError(response)
   let message =
     (typeof error?.message === 'string' && error.message) ||
     (typeof parsed?.message === 'string' && parsed.message) ||

@@ -28,10 +28,13 @@ export function ProgressBar(t0) {
   const $ = _c(13);
   const {
     ratio: inputRatio,
-    width,
     fillColor,
     emptyColor
   } = t0;
+  // Upstream 2.1.229: in a very narrow terminal callers pass a negative
+  // width (columns minus padding); `.repeat(negative)` throws RangeError
+  // and crashes to the error screen. Clamp to >= 0.
+  const width = Math.max(0, Math.floor(t0.width) || 0);
   const ratio = Math.min(1, Math.max(0, inputRatio));
   const whole = Math.floor(ratio * width);
   let t1;

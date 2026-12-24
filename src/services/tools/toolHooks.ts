@@ -410,6 +410,27 @@ export async function resolveHookPermissionDecision(
     return { decision: hookPermissionResult, input }
   }
 
+  // 2.1.101: permissions.deny must override a PreToolUse hook ask. The
+  // forceDecision shortcut below would otherwise resolve the hook ask
+  // directly without ever consulting deny/ask rules.
+  const isHookAsk = hookPermissionResult?.behavior === 'ask'
+  if (isHookAsk) {
+    const ruleCheck = await checkRuleBasedPermissions(
+      tool,
+      hookPermissionResult.updatedInput ?? input,
+      toolUseContext,
+    )
+    if (ruleCheck?.behavior === 'deny') {
+      logForDebugging(
+        `Hook asked to prompt for ${tool.name}, but deny rule overrides: ${ruleCheck.message}`,
+      )
+      return {
+        decision: ruleCheck,
+        input: hookPermissionResult.updatedInput ?? input,
+      }
+    }
+  }
+
   // No hook decision or 'ask' — normal permission flow, possibly with
   // forceDecision so the dialog shows the hook's ask message.
   const forceDecision =

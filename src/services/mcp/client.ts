@@ -37,6 +37,7 @@ import {
   type ResourceLink,
 } from '@modelcontextprotocol/sdk/types.js'
 import mapValues from 'lodash-es/mapValues.js'
+import { z } from 'zod'
 import memoize from 'lodash-es/memoize.js'
 import zipObject from 'lodash-es/zipObject.js'
 import pMap from 'p-map'
@@ -110,7 +111,13 @@ import {
   runElicitationResultHooks,
 } from './elicitationHandler.js'
 import { buildMcpToolName } from './mcpStringUtils.js'
-import { normalizeNameForMCP } from './normalization.js'
+import {
+  disableMcpToolSearch,
+  extractValidMcpTools,
+  getMcpRequestTimeoutMs,
+  looksLikeToolSearchRefusal,
+  normalizeNameForMCP,
+} from './normalization.js'
 import { getLoggingSafeMcpBaseUrl } from './utils.js'
 
 /* eslint-disable @typescript-eslint/no-require-imports */
@@ -226,6 +233,18 @@ function getMcpToolTimeoutMs(): number {
     parseInt(process.env.MCP_TOOL_TIMEOUT || '', 10) ||
     DEFAULT_MCP_TOOL_TIMEOUT_MS
   )
+}
+
+/**
+ * Per-server tool-call watchdog timeout (CCNVFA Wave 4, upstream 2.1.206):
+ * a server configured with `request_timeout_ms` (>= 1000) uses that value for
+ * its tool calls; otherwise the global MCP_TOOL_TIMEOUT applies (2.1.142).
+ * Sub-second per-server values are ignored (see getMcpRequestTimeoutMs).
+ */
+export function getMcpToolTimeoutMsForServer(
+  config: ScopedMcpServerConfig | undefined,
+): number {
+  return getMcpRequestTimeoutMs(config, getMcpToolTimeoutMs())
 }
 
 import { isClaudeInChromeMCPServer } from '../../utils/claudeInChrome/common.js'
@@ -489,7 +508,18 @@ const MCP_STREAMABLE_HTTP_ACCEPT = 'application/json, text/event-stream'
  *
  * @param baseFetch - The fetch function to wrap
  */
-export function wrapFetchWithTimeout(baseFetch: FetchLike): FetchLike {
+
+/**
+ * Hard cap (16 MiB) on a single MCP HTTP/SSE response body (CCNVFA Wave 4,
+ * upstream 2.1.139): non-protocol data (error pages, stray notifications)
+ * must not be buffered unboundedly in memory. Bodies larger than this are
+ * rejected before the transport reads them.
+ */
+export const MAX_MCP_FRAME_BYTES = 16 * 1024 * 1024
+export function wrapFetchWithTimeout(
+  baseFetch: FetchLike,
+  timeoutMs: number = MCP_REQUEST_TIMEOUT_MS,
+): FetchLike {
   return async (url: string | URL, init?: RequestInit) => {
     const method = (init?.method ?? 'GET').toUpperCase()
 
@@ -517,7 +547,7 @@ export function wrapFetchWithTimeout(baseFetch: FetchLike): FetchLike {
     const timer = setTimeout(
       c =>
         c.abort(new DOMException('The operation timed out.', 'TimeoutError')),
-      MCP_REQUEST_TIMEOUT_MS,
+      timeoutMs,
       controller,
     )
     timer.unref?.()
@@ -541,11 +571,69 @@ export function wrapFetchWithTimeout(baseFetch: FetchLike): FetchLike {
         signal: controller.signal,
       })
       cleanup()
+      // Frame-size guard (2.1.139): reject oversized non-streaming bodies
+      // up front via Content-Length; streaming bodies are bounded again in
+      // wrapFetchWithFrameCap below. GET SSE streams are exempt (long-lived).
+      if (method !== 'GET') {
+        const len = Number(response.headers?.get?.('content-length') ?? NaN)
+        if (Number.isFinite(len) && len > MAX_MCP_FRAME_BYTES) {
+          throw new Error(
+            `MCP response body exceeds ${MAX_MCP_FRAME_BYTES} byte frame cap (${len} bytes)`,
+          )
+        }
+      }
       return response
     } catch (error) {
       cleanup()
       throw error
     }
+  }
+}
+
+/**
+ * Wrap a fetch so response bodies are capped at MAX_MCP_FRAME_BYTES while
+ * streaming (CCNVFA Wave 4, upstream 2.1.139): reads the body through a
+ * bounded reader and errors once the cap is exceeded, so a hostile or broken
+ * server cannot OOM the client with an unbounded HTTP/SSE frame. GET SSE
+ * streams pass through untouched (they are long-lived by design); only
+ * finite request/response bodies (POSTs) are capped.
+ */
+export function wrapFetchWithFrameCap(baseFetch: FetchLike): FetchLike {
+  return async (url: string | URL, init?: RequestInit) => {
+    const method = (init?.method ?? 'GET').toUpperCase()
+    const response = await baseFetch(url, init)
+    if (method === 'GET' || !response.body) {
+      return response
+    }
+    const reader = response.body.getReader()
+    let received = 0
+    const capped = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        const { done, value } = await reader.read()
+        if (done) {
+          controller.close()
+          return
+        }
+        received += value.byteLength
+        if (received > MAX_MCP_FRAME_BYTES) {
+          controller.error(
+            new Error(
+              `MCP response body exceeds ${MAX_MCP_FRAME_BYTES} byte frame cap`,
+            ),
+          )
+          return
+        }
+        controller.enqueue(value)
+      },
+      cancel() {
+        return reader.cancel()
+      },
+    })
+    return new Response(capped, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers,
+    })
   }
 }
 
@@ -629,8 +717,11 @@ export const connectToServer = memoize(
           // Use fresh timeout per request to avoid stale AbortSignal bug.
           // Step-up detection wraps innermost so the 403 is seen before the
           // SDK's handler calls auth() → tokens().
-          fetch: wrapFetchWithTimeout(
-            wrapFetchWithStepUpDetection(createFetchWithInit(), authProvider),
+          fetch: wrapFetchWithFrameCap(
+            wrapFetchWithTimeout(
+              wrapFetchWithStepUpDetection(createFetchWithInit(), authProvider),
+              getMcpRequestTimeoutMs(serverRef, MCP_REQUEST_TIMEOUT_MS),
+            ),
           ),
           requestInit: {
             headers: {
@@ -823,8 +914,11 @@ export const connectToServer = memoize(
           // Use fresh timeout per request to avoid stale AbortSignal bug.
           // Step-up detection wraps innermost so the 403 is seen before the
           // SDK's handler calls auth() → tokens().
-          fetch: wrapFetchWithTimeout(
-            wrapFetchWithStepUpDetection(createFetchWithInit(), authProvider),
+          fetch: wrapFetchWithFrameCap(
+            wrapFetchWithTimeout(
+              wrapFetchWithStepUpDetection(createFetchWithInit(), authProvider),
+              getMcpRequestTimeoutMs(serverRef, MCP_REQUEST_TIMEOUT_MS),
+            ),
           ),
           requestInit: {
             ...proxyOptions,
@@ -854,7 +948,7 @@ export const connectToServer = memoize(
             url: serverRef.url,
             headers: headersForLogging,
             hasAuthProvider: !!authProvider,
-            timeoutMs: MCP_REQUEST_TIMEOUT_MS,
+            timeoutMs: getMcpRequestTimeoutMs(serverRef, MCP_REQUEST_TIMEOUT_MS),
           })}`,
         )
 
@@ -887,7 +981,7 @@ export const connectToServer = memoize(
         const proxyOptions = getProxyFetchOptions()
         const transportOptions: StreamableHTTPClientTransportOptions = {
           // Wrap fetchWithAuth with fresh timeout per request
-          fetch: wrapFetchWithTimeout(fetchWithAuth),
+          fetch: wrapFetchWithFrameCap(wrapFetchWithTimeout(fetchWithAuth)),
           requestInit: {
             ...proxyOptions,
             headers: {
@@ -1740,6 +1834,71 @@ export function mcpToolInputToAutoClassifierInput(
     : toolName
 }
 
+/**
+ * Paginated list helper (CCNVFA Wave 4, upstream 2.1.178/307): follows
+ * nextCursor across tools/list, resources/list and prompts/list pages.
+ * Guards against a server repeating the same cursor forever (repeat-cursor
+ * guard) and caps total pages so a misbehaving server cannot loop us.
+ */
+const MAX_MCP_LIST_PAGES = 100
+
+// Loose page schemas (CCNVFA glue, upstream 2.1.349): the SDK's strict
+// List*ResultSchema rejects an entire page when a single entry is
+// malformed, which defeats the per-entry sanitizers downstream
+// (extractValidMcpTools). Pages are parsed with unknown[] entries here
+// and validated per-entry by the sanitizers instead.
+const LooseToolsPageSchema = z.object({
+  tools: z.array(z.unknown()).optional(),
+  nextCursor: z.string().optional(),
+})
+const LooseResourcesPageSchema = z.object({
+  resources: z.array(z.unknown()).optional(),
+  nextCursor: z.string().optional(),
+})
+const LoosePromptsPageSchema = z.object({
+  prompts: z.array(z.unknown()).optional(),
+  nextCursor: z.string().optional(),
+})
+
+async function requestListPagesWithCursor<TPage extends { nextCursor?: string }>(
+  requestPage: (cursor: string | undefined) => Promise<TPage>,
+): Promise<TPage[]> {
+  const pages: TPage[] = []
+  const seenCursors = new Set<string>()
+  let cursor: string | undefined
+  for (let page = 0; page < MAX_MCP_LIST_PAGES; page++) {
+    const result = await requestPage(cursor)
+    pages.push(result)
+    const next = result.nextCursor
+    if (!next) break
+    if (seenCursors.has(next)) {
+      // Repeat-cursor guard: server handed us a cursor we already used.
+      break
+    }
+    seenCursors.add(next)
+    cursor = next
+  }
+  return pages
+}
+
+/**
+ * Retry-once wrapper for list requests (CCNVFA Wave 4, upstream 2.1.132):
+ * a transient tools/list failure gets one retry with a short backoff
+ * before the caller surfaces the error status. List operations are
+ * read-only, so retrying cannot double-execute anything.
+ */
+async function requestListWithRetry<T>(
+  label: string,
+  fn: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await fn()
+  } catch (firstError) {
+    logMCPDebug(label, `list request failed, retrying once: ${errorMessage(firstError)}`)
+    await sleep(500)
+    return await fn()
+  }
+}
 export const fetchToolsForClient = memoizeWithLRU(
   async (client: MCPServerConnection): Promise<Tool[]> => {
     if (client.type !== 'connected') return []
@@ -1749,13 +1908,35 @@ export const fetchToolsForClient = memoizeWithLRU(
         return []
       }
 
-      const result = (await client.client.request(
-        { method: 'tools/list' },
-        ListToolsResultSchema,
-      )) as ListToolsResult
+      // Paginated fetch (2.1.178/307): follow nextCursor with a repeat-
+      // cursor guard; retry once on transient failure (2.1.132). Pages are
+      // parsed per-tool below so one malformed tool cannot lose the whole
+      // list (2.1.349), and 2026-07-28 shape omissions are tolerated by
+      // the per-entry sanitizer (2.1.302).
+      const toolPages = await requestListWithRetry(client.name, () =>
+        requestListPagesWithCursor(async cursor =>
+          (await client.client.request(
+            { method: 'tools/list', params: cursor ? { cursor } : {} },
+            LooseToolsPageSchema,
+          )) as ListToolsResult,
+        ),
+      )
+      const rawTools = toolPages.flatMap(page =>
+        Array.isArray((page as { tools?: unknown }).tools)
+          ? ((page as { tools: unknown[] }).tools as unknown[])
+          : [],
+      )
+      const { tools: validTools, dropped: droppedTools } =
+        extractValidMcpTools(rawTools)
+      if (droppedTools > 0) {
+        logMCPError(
+          client.name,
+          `Dropped ${droppedTools} malformed tool(s) from tools/list`,
+        )
+      }
 
       // Sanitize tool data from MCP server
-      const toolsToProcess = recursivelySanitizeUnicode(result.tools)
+      const toolsToProcess = recursivelySanitizeUnicode(validTools)
 
       // Check if we should skip the mcp__ prefix for SDK MCP servers
       const skipPrefix =
@@ -1909,11 +2090,27 @@ export const fetchToolsForClient = memoizeWithLRU(
                   }
                 } catch (error) {
                   // Session expired — the connection cache has been
-                  // cleared, so retry with a fresh client.
+                  // cleared, so retry with a fresh client. No-double-send
+                  // guard (2.1.307): if the call may already have executed
+                  // server-side and the tool is not declared idempotent
+                  // (annotations.idempotentHint), do NOT re-send — surface
+                  // the error instead of risking double execution.
+                  const mayHaveExecuted =
+                    error instanceof McpSessionExpiredError &&
+                    (error as McpSessionExpiredError & { mayHaveExecuted?: boolean }).mayHaveExecuted === true
+                  const isIdempotentRetrySafe =
+                    tool.annotations?.idempotentHint === true || !mayHaveExecuted
                   if (
                     error instanceof McpSessionExpiredError &&
-                    attempt < MAX_SESSION_RETRIES
+                    attempt < MAX_SESSION_RETRIES &&
+                    isIdempotentRetrySafe
                   ) {
+                    if (mayHaveExecuted) {
+                      logMCPDebug(
+                        client.name,
+                        `Retrying idempotent tool '${tool.name}' after session recovery (may have executed)`,
+                      )
+                    }
                     logMCPDebug(
                       client.name,
                       `Retrying tool '${tool.name}' after session recovery`,
@@ -1989,7 +2186,17 @@ export const fetchToolsForClient = memoizeWithLRU(
         })
         .filter(isIncludedMcpTool)
     } catch (error) {
-      logMCPError(client.name, `Failed to fetch tools: ${errorMessage(error)}`)
+      const msg = errorMessage(error)
+      logMCPError(client.name, `Failed to fetch tools: ${msg}`)
+      // Surface the failure so /mcp and mcp list/get can show connected-
+      // but-tools-failed instead of a silent 0 tools (2.1.132/181).
+      if (client.type === 'connected') {
+        ;(client as ConnectedMCPServer & { toolsFetchFailed?: boolean; toolsFetchError?: string }).toolsFetchFailed = true
+        ;(client as ConnectedMCPServer & { toolsFetchFailed?: boolean; toolsFetchError?: string }).toolsFetchError = msg
+      }
+      if (error instanceof Error && looksLikeToolSearchRefusal(msg)) {
+        disableMcpToolSearch()
+      }
       return []
     }
   },
@@ -2006,15 +2213,30 @@ export const fetchResourcesForClient = memoizeWithLRU(
         return []
       }
 
-      const result = await client.client.request(
-        { method: 'resources/list' },
-        ListResourcesResultSchema,
+      // Paginated fetch (2.1.178/307) with repeat-cursor guard; loose
+      // page schema so one malformed entry cannot lose the whole page —
+      // entries are cast to ServerResource after filtering out anything
+      // without a string name (mirrors extractValidMcpTools tool flow).
+      const resourcePages = await requestListPagesWithCursor(
+        async cursor =>
+          await client.client.request(
+            { method: 'resources/list', params: cursor ? { cursor } : {} },
+            LooseResourcesPageSchema,
+          ),
+      )
+      const allResources = resourcePages.flatMap(page =>
+        Array.isArray(page.resources)
+          ? (page.resources.filter(
+              (r): r is ServerResource =>
+                r != null &&
+                typeof r === 'object' &&
+                typeof (r as { name?: unknown }).name === 'string',
+            ) as ServerResource[])
+          : [],
       )
 
-      if (!result.resources) return []
-
       // Add server name to each resource
-      return result.resources.map(resource => ({
+      return allResources.map(resource => ({
         ...resource,
         server: client.name,
       }))
@@ -2039,16 +2261,29 @@ export const fetchCommandsForClient = memoizeWithLRU(
         return []
       }
 
-      // Request prompts list from client
-      const result = (await client.client.request(
-        { method: 'prompts/list' },
-        ListPromptsResultSchema,
-      )) as ListPromptsResult
-
-      if (!result.prompts) return []
+      // Paginated fetch (2.1.178/307) with repeat-cursor guard; loose
+      // page schema plus per-entry string-name filter, same rationale as
+      // the resources path above.
+      const promptPages = await requestListPagesWithCursor(
+        async cursor =>
+          (await client.client.request(
+            { method: 'prompts/list', params: cursor ? { cursor } : {} },
+            LoosePromptsPageSchema,
+          )) as ListPromptsResult,
+      )
+      const allPrompts = promptPages.flatMap(page =>
+        Array.isArray(page.prompts)
+          ? page.prompts.filter(
+              (p): p is ListPromptsResult['prompts'][number] =>
+                p != null &&
+                typeof p === 'object' &&
+                typeof (p as { name?: unknown }).name === 'string',
+            )
+          : [],
+      )
 
       // Sanitize prompt data from MCP server
-      const promptsToProcess = recursivelySanitizeUnicode(result.prompts)
+      const promptsToProcess = recursivelySanitizeUnicode(allPrompts)
 
       // Convert MCP prompts to our Command format
       return promptsToProcess.map(prompt => {
@@ -2683,6 +2918,10 @@ export async function transformMCPResult(
       }
     }
 
+    // NOTE (2.1.302): protocol 2026-07-28 results may omit
+    // resultType/ttlMs/cacheScope entirely; that is fine here — we only
+    // read content/structuredContent/toolResult and never require those
+    // fields, so such results pass through without a shape error.
     if ('content' in result && Array.isArray(result.content)) {
       const transformedContent = (
         await Promise.all(
@@ -3067,7 +3306,10 @@ async function callMCPTool({
 
     // Use Promise.race with our own timeout to handle cases where SDK's
     // internal timeout doesn't work (e.g., SSE stream breaks mid-request)
-    const timeoutMs = getMcpToolTimeoutMs()
+    // Per-server request_timeout_ms (>=1000ms) wins over the global
+    // MCP_TOOL_TIMEOUT (2.1.142/206); fetch-level timeouts resolve the
+    // same way in wrapFetchWithTimeout call sites.
+    const timeoutMs = getMcpToolTimeoutMsForServer(config)
     let timeoutId: NodeJS.Timeout | undefined
 
     const timeoutPromise = new Promise<never>((_, reject) => {
@@ -3227,7 +3469,14 @@ async function callMCPTool({
         )
         logEvent('tengu_mcp_session_expired', {})
         await clearServerCache(name, config)
-        throw new McpSessionExpiredError(name)
+        // No-double-send (2.1.307): mark that this call may already have
+        // reached the server. The caller-level retry in the tool wrapper
+        // must NOT re-send non-idempotent tools after a mid-call close;
+        // it surfaces this error instead. The cache is already cleared so
+        // the NEXT user/model-initiated call gets a fresh session.
+        const expired = new McpSessionExpiredError(name)
+        ;(expired as McpSessionExpiredError & { mayHaveExecuted?: boolean }).mayHaveExecuted = true
+        throw expired
       }
     }
 

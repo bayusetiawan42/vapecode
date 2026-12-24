@@ -227,6 +227,32 @@ export const ERROR_MESSAGE_NOT_ENOUGH_MESSAGES =
 const MAX_PTL_RETRIES = 3
 const PTL_RETRY_MARKER = '[earlier conversation truncated for compaction retry]'
 
+// Post-compact PTL re-compact (2.1.284): when a compacted conversation is
+// STILL prompt-too-long at the next request, compact again keeping less.
+// The retry budget bounds the loop so a single oversized message cannot
+// spin compaction forever (2.1.352 aspect). Reset on any clean turn. The
+// query.ts PTL branch consumes this predicate; reactiveCompact stays a
+// stub (feature off) and is intentionally not wired here.
+const MAX_POST_COMPACT_PTL_RETRIES = 2
+let postCompactPtlRetryCount = 0
+
+/** Record a post-compact PTL outcome; a clean (non-PTL) turn resets the budget. */
+export function notePostCompactPtl(promptTooLong: boolean): void {
+  if (!promptTooLong) {
+    postCompactPtlRetryCount = 0
+    return
+  }
+  postCompactPtlRetryCount += 1
+}
+
+export function postCompactPtlRetryAllowed(): boolean {
+  return postCompactPtlRetryCount <= MAX_POST_COMPACT_PTL_RETRIES
+}
+
+export function resetPostCompactPtlRetries(): void {
+  postCompactPtlRetryCount = 0
+}
+
 /**
  * Drops the oldest API-round groups from messages until tokenGap is covered.
  * Falls back to dropping 20% of groups when the gap is unparseable (some

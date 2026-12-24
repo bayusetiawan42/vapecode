@@ -12,8 +12,8 @@ import { render } from '../../ink.js';
 import { KeybindingSetup } from '../../keybindings/KeybindingProviderSetup.js';
 import { type AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS, logEvent } from '../../services/analytics/index.js';
 import { clearMcpClientConfig, clearServerTokensFromLocalStorage, getMcpClientConfig, readClientSecret, saveMcpClientSecret } from '../../services/mcp/auth.js';
-import { connectToServer, getMcpServerConnectionBatchSize } from '../../services/mcp/client.js';
-import { addMcpConfig, getAllMcpConfigs, getMcpConfigByName, getMcpConfigsByScope, removeMcpConfig } from '../../services/mcp/config.js';
+import { connectToServer, fetchToolsForClient, getMcpServerConnectionBatchSize } from '../../services/mcp/client.js';
+import { addMcpConfig, getAllMcpConfigs, getMcpConfigByName, getMcpConfigByNameForDisplay, getMcpConfigsByScope, redactExpandedEnvVars, removeMcpConfig } from '../../services/mcp/config.js';
 import type { ConfigScope, ScopedMcpServerConfig } from '../../services/mcp/types.js';
 import { describeMcpConfigFilePath, ensureConfigScope, getScopeLabel } from '../../services/mcp/utils.js';
 import { AppStateProvider } from '../../state/AppState.js';
@@ -27,6 +27,20 @@ async function checkMcpServerHealth(name: string, server: ScopedMcpServerConfig)
   try {
     const result = await connectToServer(name, server);
     if (result.type === 'connected') {
+      // CCNVFA Wave 4 (upstream 2.1.181): a server that connects but whose
+      // tools/list fails must not show a bare Connected. Probe the tool
+      // list; on failure surface tools-fetch-failed (retry+status in
+      // fetchToolsForClient, 2.1.132).
+      try {
+        await fetchToolsForClient(result);
+      } catch {
+        // fetchToolsForClient swallows errors into status fields; the
+        // flag check below covers it.
+      }
+      const toolsFailed = (result as { toolsFetchFailed?: boolean }).toolsFetchFailed === true;
+      if (toolsFailed) {
+        return '! Connected · tools fetch failed';
+      }
       return '✓ Connected';
     } else if (result.type === 'needs-auth') {
       return '! Needs authentication';
@@ -144,8 +158,14 @@ export async function mcpRemoveHandler(name: string, options: {
 export async function mcpListHandler(): Promise<void> {
   logEvent('tengu_mcp_list', {});
   const {
-    servers: configs
+    servers: rawConfigs
   } = await getAllMcpConfigs();
+  // Display-safe copies: expanded ${VAR} secrets must not appear here
+  // (CCNVFA Wave 4, upstream 2.1.268). Health checks use the raw config.
+  const configs: Record<string, (typeof rawConfigs)[string]> = {};
+  for (const [n, c] of Object.entries(rawConfigs)) {
+    configs[n] = redactExpandedEnvVars(c);
+  }
   if (Object.keys(configs).length === 0) {
     // biome-ignore lint/suspicious/noConsole:: intentional console output
     console.log('No MCP servers configured. Use `claude mcp add` to add a server.');
@@ -154,7 +174,7 @@ export async function mcpListHandler(): Promise<void> {
     console.log('Checking MCP server health...\n');
 
     // Check servers concurrently
-    const entries = Object.entries(configs);
+    const entries = Object.entries(rawConfigs);
     const results = await pMap(entries, async ([name, server]) => ({
       name,
       server,
@@ -164,9 +184,10 @@ export async function mcpListHandler(): Promise<void> {
     });
     for (const {
       name,
-      server,
+      server: rawServer,
       status
     } of results) {
+      const server = configs[name] ?? rawServer;
       // Intentionally excluding sse-ide servers here since they're internal
       if (server.type === 'sse') {
         // biome-ignore lint/suspicious/noConsole:: intentional console output
@@ -194,7 +215,9 @@ export async function mcpGetHandler(name: string): Promise<void> {
   logEvent('tengu_mcp_get', {
     name: name as AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS
   });
-  const server = getMcpConfigByName(name);
+  // Display-safe lookup (2.1.268): never print expanded ${VAR} secrets.
+  const server = getMcpConfigByNameForDisplay(name);
+  const rawServerForHealth = getMcpConfigByName(name) ?? server;
   if (!server) {
     cliError(`No MCP server found with name: ${name}`);
   }
@@ -204,8 +227,8 @@ export async function mcpGetHandler(name: string): Promise<void> {
   // biome-ignore lint/suspicious/noConsole:: intentional console output
   console.log(`  Scope: ${getScopeLabel(server.scope)}`);
 
-  // Check server health
-  const status = await checkMcpServerHealth(name, server);
+  // Check server health (raw config; display copy above stays redacted)
+  const status = await checkMcpServerHealth(name, rawServerForHealth ?? server);
   // biome-ignore lint/suspicious/noConsole:: intentional console output
   console.log(`  Status: ${status}`);
 

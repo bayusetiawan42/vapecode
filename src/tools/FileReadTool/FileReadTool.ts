@@ -866,6 +866,23 @@ async function callInner(
 
   // --- Image (single read, no double-read) ---
   if (IMAGE_EXTENSIONS.has(ext)) {
+    // Upstream 2.1.302: refuse image sources over 128 MB instead of loading
+    // them (or a pipe/device named like an image) entirely into memory.
+    // stat fails fast on regular files; non-regular sources (pipes, devices,
+    // sockets) are refused outright because their size is unknowable and
+    // reading them can block forever.
+    const MAX_IMAGE_BYTES = 128 * 1024 * 1024
+    const imageStats = await getFsImplementation().stat(resolvedFilePath)
+    if (!imageStats.isFile()) {
+      throw new Error(
+        `Cannot read image '${file_path}': source is not a regular file (it may be a pipe or device). Only regular image files can be read.`,
+      )
+    }
+    if (imageStats.size > MAX_IMAGE_BYTES) {
+      throw new Error(
+        `Image file is too large to read (${formatFileSize(imageStats.size)}). Maximum image size is ${formatFileSize(MAX_IMAGE_BYTES)}. Resize or compress the image first.`,
+      )
+    }
     // Images have their own size limits (token budget + compression) —
     // don't apply the text maxSizeBytes cap.
     const data = await readImageWithTokenBudget(resolvedFilePath, maxTokens)

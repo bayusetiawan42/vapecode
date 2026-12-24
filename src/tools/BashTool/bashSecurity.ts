@@ -840,6 +840,39 @@ function validateDangerousVariables(
     }
   }
 
+  // 2.1.145/296/309/323/325: BASH_ARGV0/BASHPID and other shell-control
+  // variables in assignment or expansion position can change which
+  // program runs (ARGV0 sets argv[0]) or leak process identity. Prompt.
+  if (
+    /(?:^|[\s;|&])(?:export\s+|declare\s+(?:-\S+\s+)?|typeset\s+|readonly\s+|local\s+)?BASH_ARGV0\s*=/.test(
+      fullyUnquotedContent,
+    ) ||
+    /\$\{?BASH_ARGV0\}?\b/.test(fullyUnquotedContent)
+  ) {
+    logEvent('tengu_bash_security_check_triggered', {
+      checkId: BASH_SECURITY_CHECK_IDS.DANGEROUS_VARIABLES,
+      subId: 2,
+    })
+    return {
+      behavior: 'ask',
+      message:
+        'Command assigns or expands BASH_ARGV0, which can change the executed program name',
+    }
+  }
+  if (
+    /(?:^|[\s;|&])BASHPID\s*=/.test(fullyUnquotedContent) ||
+    /\$\{?BASHPID\}?\s*[|<>]/.test(fullyUnquotedContent)
+  ) {
+    logEvent('tengu_bash_security_check_triggered', {
+      checkId: BASH_SECURITY_CHECK_IDS.DANGEROUS_VARIABLES,
+      subId: 3,
+    })
+    return {
+      behavior: 'ask',
+      message:
+        'Command assigns BASHPID or uses it in a dangerous context',
+    }
+  }
   return { behavior: 'passthrough', message: 'No dangerous variables' }
 }
 

@@ -1,4 +1,5 @@
 import type { ConfigScope } from 'src/services/mcp/types.js'
+import { HOOK_EVENTS } from 'src/entrypoints/agentSdkTypes.js'
 import type { ZodError, ZodIssue } from 'zod/v4'
 import { jsonParse } from '../telemetry/slowOperations.js'
 import { plural } from '../ui/stringUtils.js'
@@ -259,6 +260,132 @@ export function filterInvalidPermissionRules(
         return false
       }
       return true
+    })
+  }
+  return warnings
+}
+
+/**
+ * Settings depth cap (upstream 2.1.326): values nested deeper than 64 levels
+ * crash Zod/recursive mergers or apply partially. Walk the parsed JSON and
+ * drop any subtree past the cap, warning per dropped path. Mutates `data`
+ * in place (same contract as filterInvalidPermissionRules). Iterative
+ * (explicit stack) so a 10,000-deep value can't overflow the call stack.
+ */
+export const MAX_SETTINGS_DEPTH = 64
+
+export function capSettingsDepth(
+  data: unknown,
+  filePath: string,
+): ValidationError[] {
+  const warnings: ValidationError[] = []
+  if (!data || typeof data !== 'object') return warnings
+
+  type Frame = { obj: unknown; path: string; depth: number }
+  const stack: Frame[] = [{ obj: data, path: '', depth: 0 }]
+  while (stack.length > 0) {
+    const { obj, path, depth } = stack.pop()!
+    if (!obj || typeof obj !== 'object') continue
+    const isArray = Array.isArray(obj)
+    const entries: [string | number, unknown][] = isArray
+      ? (obj as unknown[]).map((v, i) => [i, v] as [number, unknown])
+      : Object.entries(obj as Record<string, unknown>)
+    for (const [key, value] of entries) {
+      const childPath = isArray
+        ? `${path}[${key}]`
+        : path === ''
+          ? String(key)
+          : `${path}.${key}`
+      if (depth + 1 > MAX_SETTINGS_DEPTH) {
+        warnings.push({
+          file: filePath,
+          path: childPath,
+          message: `Value nested deeper than ${MAX_SETTINGS_DEPTH} levels was dropped`,
+          invalidValue: value,
+        })
+        if (isArray) {
+          ;(obj as unknown[])[key as number] = null
+        } else {
+          delete (obj as Record<string, unknown>)[key as string]
+        }
+        continue
+      }
+      if (value && typeof value === 'object') {
+        stack.push({ obj: value, path: childPath, depth: depth + 1 })
+      }
+    }
+  }
+  return warnings
+}
+
+/**
+ * Settings resilience (upstream 2.1.122): one bad hook event key (unknown
+ * enum) or malformed matcher entry must not invalidate the whole settings
+ * file. `HooksSchema` is a partialRecord over the event enum, so an unknown
+ * event key fails the entire safeParse and settings.ts drops everything.
+ * Drop unknown events and malformed matcher entries here (same in-place
+ * contract as filterInvalidPermissionRules), warning per drop. Deeper
+ * per-hook schema failures still fail the file — those are structural.
+ */
+export function filterInvalidHookEvents(
+  data: unknown,
+  filePath: string,
+): ValidationError[] {
+  const warnings: ValidationError[] = []
+  if (!data || typeof data !== 'object') return warnings
+  const obj = data as Record<string, unknown>
+  const hooks = obj.hooks
+  if (!hooks || typeof hooks !== 'object' || Array.isArray(hooks)) {
+    if (hooks !== undefined) {
+      warnings.push({
+        file: filePath,
+        path: 'hooks',
+        message: 'Invalid "hooks" value was removed (expected an object keyed by hook event)',
+        invalidValue: hooks,
+      })
+      delete obj.hooks
+    }
+    return warnings
+  }
+  const validEvents = new Set<string>(HOOK_EVENTS as readonly string[])
+  const hooksObj = hooks as Record<string, unknown>
+  for (const event of Object.keys(hooksObj)) {
+    if (!validEvents.has(event)) {
+      warnings.push({
+        file: filePath,
+        path: `hooks.${event}`,
+        message: `Unknown hook event "${event}" was removed`,
+        invalidValue: hooksObj[event],
+      })
+      delete hooksObj[event]
+      continue
+    }
+    const matchers = hooksObj[event]
+    if (!Array.isArray(matchers)) {
+      warnings.push({
+        file: filePath,
+        path: `hooks.${event}`,
+        message: `Invalid hooks for event "${event}" were removed (expected an array of matcher objects)`,
+        invalidValue: matchers,
+      })
+      delete hooksObj[event]
+      continue
+    }
+    hooksObj[event] = matchers.filter((m, i) => {
+      const ok =
+        m !== null &&
+        typeof m === 'object' &&
+        !Array.isArray(m) &&
+        Array.isArray((m as Record<string, unknown>).hooks)
+      if (!ok) {
+        warnings.push({
+          file: filePath,
+          path: `hooks.${event}[${i}]`,
+          message: `Malformed hook matcher for event "${event}" was removed`,
+          invalidValue: m,
+        })
+      }
+      return ok
     })
   }
   return warnings

@@ -13,7 +13,13 @@ import {
 import { logForDiagnosticsNoPII } from './utils/telemetry/diagLogs.js'
 import { isBareMode, isEnvTruthy } from './utils/settings/envUtils.js'
 import { execFileNoThrow } from './utils/shell/execFileNoThrow.js'
-import { getBranch, getDefaultBranch, getIsGit, gitExe } from './utils/git/git.js'
+import {
+  GIT_STATUS_TIMEOUT_MS,
+  getBranch,
+  getDefaultBranch,
+  getIsGit,
+  gitExe,
+} from './utils/git/git.js'
 import { shouldIncludeGitInstructions } from './utils/git/gitSettings.js'
 import { logError } from './utils/telemetry/log.js'
 
@@ -61,18 +67,27 @@ export const getGitStatus = memoize(async (): Promise<string | null> => {
     const [branch, mainBranch, status, log, userName] = await Promise.all([
       getBranch(),
       getDefaultBranch(),
+      // Upstream 2.1.333–345: bound slow git status/log to ~30s so a stuck
+      // repo can't hang startup. On timeout execFileNoThrow returns empty
+      // output; report "unavailable" rather than a false "(clean)".
       execFileNoThrow(gitExe(), ['--no-optional-locks', 'status', '--short'], {
         preserveOutputOnError: false,
-      }).then(({ stdout }) => stdout.trim()),
+        timeout: GIT_STATUS_TIMEOUT_MS,
+      }).then(
+        ({ stdout, code }) =>
+          code === 0 ? stdout.trim() : '(git status unavailable: timed out or failed)',
+      ),
       execFileNoThrow(
         gitExe(),
         ['--no-optional-locks', 'log', '--oneline', '-n', '5'],
         {
           preserveOutputOnError: false,
+          timeout: GIT_STATUS_TIMEOUT_MS,
         },
       ).then(({ stdout }) => stdout.trim()),
       execFileNoThrow(gitExe(), ['config', 'user.name'], {
         preserveOutputOnError: false,
+        timeout: GIT_STATUS_TIMEOUT_MS,
       }).then(({ stdout }) => stdout.trim()),
     ])
 

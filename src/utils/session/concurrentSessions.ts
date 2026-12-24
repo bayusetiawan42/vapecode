@@ -160,6 +160,60 @@ export async function updateSessionActivity(patch: {
   await updatePidFile({ ...patch, updatedAt: Date.now() })
 }
 
+type LiveSessionRecord = {
+  pid: number
+  sessionId?: string
+  cwd?: string
+}
+
+/**
+ * List other live CLI sessions whose recorded cwd is at or under
+ * `worktreePath` (upstream 2.1.330: ExitWorktree must refuse to remove a
+ * worktree another live session is using). Reads the PID registry files
+ * written by registerSession(); a session counts as live only when its PID
+ * is still running and the pid is not ours. Stale/corrupt registry files
+ * are skipped. Returns [] on any error (conservative: callers that need a
+ * fail-closed answer should treat registry errors separately — this probe
+ * is best-effort by design since the registry is deleted on clean exit).
+ */
+export async function getLiveSessionsInWorktree(
+  worktreePath: string,
+): Promise<{ pid: number; sessionId?: string; cwd: string }[]> {
+  const dir = getSessionsDir()
+  let files: string[]
+  try {
+    files = await readdir(dir)
+  } catch {
+    return []
+  }
+
+  const norm = (p: string) =>
+    p.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+  const target = norm(worktreePath)
+  const live: { pid: number; sessionId?: string; cwd: string }[] = []
+
+  for (const file of files) {
+    if (!/^\d+\.json$/.test(file)) continue
+    const pid = parseInt(file.slice(0, -5), 10)
+    if (pid === process.pid) continue
+    if (!isProcessRunning(pid)) continue
+    try {
+      const data = jsonParse(
+        await readFile(join(dir, file), 'utf8'),
+      ) as LiveSessionRecord
+      const cwd = typeof data.cwd === 'string' ? data.cwd : ''
+      if (!cwd) continue
+      const c = norm(cwd)
+      if (c === target || c.startsWith(target + '/')) {
+        live.push({ pid, sessionId: data.sessionId, cwd })
+      }
+    } catch {
+      // Corrupt/stale registry entry — skip.
+    }
+  }
+  return live
+}
+
 /**
  * Count live concurrent CLI sessions (including this one).
  * Filters out stale PID files (crashed sessions) and deletes them.

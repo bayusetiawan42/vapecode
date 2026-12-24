@@ -21,15 +21,16 @@ const SECRET_PATTERN = new RegExp(
   'g',
 )
 
-const REDACT_MIN_LENGTH = 16
-
 export function redactSecrets(s: string): string {
   return s.replace(SECRET_PATTERN, (_match, field: string, value: string) => {
-    if (value.length < REDACT_MIN_LENGTH) {
-      return `"${field}":"[REDACTED]"`
+    // CCNVFA glue: full redaction for every non-empty value. The previous
+    // prefix(8)...suffix(4) rendering leaked 12 characters of every long
+    // secret into debug logs/transcripts; short values were already fully
+    // redacted, so this only removes the leak on the long-value branch.
+    if (!value) {
+      return `"${field}":""`
     }
-    const redacted = `${value.slice(0, 8)}...${value.slice(-4)}`
-    return `"${field}":"${redacted}"`
+    return `"${field}":"[REDACTED]"`
   })
 }
 

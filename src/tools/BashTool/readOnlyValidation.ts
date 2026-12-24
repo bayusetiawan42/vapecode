@@ -1368,6 +1368,14 @@ export function isCommandSafeViaFlagParsing(command: string): boolean {
     }
   }
 
+  // 2.1.289/290/296/309: wildcard in an option value (rg --glob=*,
+  // git grep --open-files-in-pager=*, ls --color=*…) expands at runtime
+  // and can escape Read-deny/outside-read checks. Reject auto-allow.
+  for (const token of tokens.slice(commandTokens)) {
+    if (/^--?[A-Za-z][^\s=]*=[^\s]*[*?[]/.test(token)) {
+      return false
+    }
+  }
   // Validate flags starting after the command tokens
   if (
     !validateFlags(tokens, commandTokens, commandConfig, {

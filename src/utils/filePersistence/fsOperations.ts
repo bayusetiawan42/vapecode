@@ -41,8 +41,8 @@ export type FsOperations = {
   ): Promise<void>
   /** Creates directory recursively asynchronously. */
   mkdir(path: string, options?: { mode?: number }): Promise<void>
-  /** Reads file content as string asynchronously */
-  readFile(path: string, options: { encoding: BufferEncoding }): Promise<string>
+  /** Reads file content as string asynchronously (Buffer when no options) */
+  readFile(path: string, options?: { encoding: BufferEncoding }): Promise<string>
   /** Renames/moves file asynchronously */
   rename(oldPath: string, newPath: string): Promise<void>
   /** Gets file stats */
@@ -51,13 +51,8 @@ export type FsOperations = {
   lstatSync(path: string): fs.Stats
 
   // File content operations
-  /** Reads file content as string with specified encoding */
-  readFileSync(
-    path: string,
-    options: {
-      encoding: BufferEncoding
-    },
-  ): string
+  /** Reads file content as string with specified encoding (Buffer when no options) */
+  readFileSync(path: string, options?: { encoding: BufferEncoding }): string
   /** Reads raw file bytes as Buffer */
   readFileBytesSync(path: string): Buffer
   /** Reads specified number of bytes from file start */
@@ -425,7 +420,10 @@ export const NodeFsOperations: FsOperations = {
   },
 
   async readFile(fsPath, options) {
-    return readFilePromise(fsPath, { encoding: options.encoding })
+    // CCNVFA glue: options is optional (callers may read raw bytes);
+    // dereferencing options.encoding unguarded crashed with
+    // "undefined is not an object (evaluating 'options.encoding')".
+    return readFilePromise(fsPath, options)
   },
 
   async rename(oldPath, newPath) {
@@ -444,7 +442,12 @@ export const NodeFsOperations: FsOperations = {
 
   readFileSync(fsPath, options) {
     using _ = slowLogging`fs.readFileSync(${fsPath})`
-    return fs.readFileSync(fsPath, { encoding: options.encoding })
+    // See readFile above: forward options as-is; undefined yields a
+    // Buffer, which is exactly what raw-byte callers (the Edit tool's
+    // metadata reader) expect.
+    return options
+      ? fs.readFileSync(fsPath, { encoding: options.encoding })
+      : fs.readFileSync(fsPath)
   },
 
   readFileBytesSync(fsPath) {

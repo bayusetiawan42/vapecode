@@ -761,6 +761,17 @@ function checkSplatting(
 function checkStopParsing(
   parsed: ParsedPowerShellCommand,
 ): PowerShellSecurityResult {
+  // 2.1.126: a bare `--` token (e.g. `git diff -- file`) is NOT the
+  // stop-parsing token `--%`. The parser sets hasStopParsing for both
+  // MinusMinus (`--`) and Generic (`--%`) tokens; only `--%` stops
+  // parsing. Re-derive from the raw command text: if the command has
+  // `--%` (possibly with unicode dashes) it is stop-parsing; a bare
+  // `-- ` / trailing `--` is an ordinary end-of-options marker.
+  const rawCmd = (parsed as { originalCommand?: string }).originalCommand ?? ''
+  const hasStopParsingToken = /--%|[–—―][–—―]%/.test(rawCmd)
+  if (!hasStopParsingToken) {
+    return { behavior: 'passthrough' }
+  }
   if (deriveSecurityFlags(parsed).hasStopParsing) {
     return {
       behavior: 'ask',

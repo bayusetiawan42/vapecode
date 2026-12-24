@@ -46,6 +46,8 @@ import {
 } from './settingsCache.js'
 import { type SettingsJson, SettingsSchema } from './types.js'
 import {
+  capSettingsDepth,
+  filterInvalidHookEvents,
   filterInvalidPermissionRules,
   formatZodError,
   type SettingsWithErrors,
@@ -212,18 +214,23 @@ function parseSettingsFileUncached(path: string): {
 
     const data = safeParseJSON(content, false)
 
-    // Filter invalid permission rules before schema validation so one bad
-    // rule doesn't cause the entire settings file to be rejected.
+    // Pre-schema salvages so one bad section doesn't poison the whole file:
+    // - values nested >64 deep are dropped with a warning (2.1.326)
+    // - unknown hook events / malformed matchers are dropped (2.1.122)
+    // - invalid permission rules are filtered (existing)
+    const depthWarnings = capSettingsDepth(data, path)
+    const hookWarnings = filterInvalidHookEvents(data, path)
     const ruleWarnings = filterInvalidPermissionRules(data, path)
+    const salvageWarnings = [...depthWarnings, ...hookWarnings, ...ruleWarnings]
 
     const result = SettingsSchema().safeParse(data)
 
     if (!result.success) {
       const errors = formatZodError(result.error, path)
-      return { settings: null, errors: [...ruleWarnings, ...errors] }
+      return { settings: null, errors: [...salvageWarnings, ...errors] }
     }
 
-    return { settings: result.data, errors: ruleWarnings }
+    return { settings: result.data, errors: salvageWarnings }
   } catch (error) {
     handleFileSystemError(error, path)
     return { settings: null, errors: [] }

@@ -1170,7 +1170,10 @@ function runHeadlessStreaming(
   if (
     turnInterruptionState &&
     turnInterruptionState.kind !== 'none' &&
-    resumeInterruptedTurnEnv
+    resumeInterruptedTurnEnv &&
+    // CCNVFA (upstream 2.1.221): "0"/"false"/"no"/"off" must disable the
+    // auto-resume; a plain truthiness check treated them as enabled.
+    !isEnvDefinedFalsy(resumeInterruptedTurnEnv)
   ) {
     logForDebugging(
       `[print.ts] Auto-resuming interrupted turn (kind: ${turnInterruptionState.kind})`,

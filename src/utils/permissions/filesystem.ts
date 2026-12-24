@@ -242,7 +242,7 @@ function isClaudeConfigFilePath(filePath: string): boolean {
 }
 
 // Check if file is the plan file for the current session
-function isSessionPlanFile(absolutePath: string): boolean {
+export function isSessionPlanFile(absolutePath: string): boolean {
   // Check if path is a plan file for this session (main or agent-specific)
   // Main plan file: {plansDir}/{planSlug}.md
   // Agent plan file: {plansDir}/{planSlug}-agent-{agentId}.md
@@ -407,7 +407,7 @@ export async function ensureScratchpadDir(): Promise<string> {
 }
 
 // Check if file is within the scratchpad directory
-function isScratchpadPath(absolutePath: string): boolean {
+export function isScratchpadPath(absolutePath: string): boolean {
   if (!isScratchpadEnabled()) {
     return false
   }
@@ -965,6 +965,15 @@ export function matchingRuleForInput(
     fileAbsolutePath = windowsPathToPosixPath(fileAbsolutePath)
   }
 
+  // 2.1.162 (ADAPT): Windows paths are case-insensitive and backslash is a
+  // separator, so C:\Foo\Bar and c:/foo/bar must match the same rule.
+  // Lowercase both sides (patterns are lowercased below) on Windows only;
+  // POSIX stays exact.
+  const isWindows = getPlatform() === 'windows'
+  if (isWindows) {
+    fileAbsolutePath = fileAbsolutePath.replace(/\\/g, '/').toLowerCase()
+  }
+
   const patternsByRoot = getPatternsByRoot(
     toolPermissionContext,
     toolType,
@@ -981,6 +990,10 @@ export function matchingRuleForInput(
       // the path itself and everything inside it
       if (adjustedPattern.endsWith('/**')) {
         adjustedPattern = adjustedPattern.slice(0, -3)
+      }
+      // 2.1.162: match Windows case/backslash variants of the pattern text.
+      if (isWindows) {
+        adjustedPattern = adjustedPattern.replace(/\\/g, '/').toLowerCase()
       }
 
       return adjustedPattern
@@ -1022,6 +1035,23 @@ export function matchingRuleForInput(
 
   // No matching rule found
   return null
+}
+
+/**
+ * Realpath()-resolve a path for permission checks (2.1.289/290). Returns null
+ * when the path does not exist or cannot be resolved — callers treat null as
+ * "lexical path only" and must not assume the path is safe.
+ */
+export function realpathForPermissionCheck(path: string): string | null {
+  try {
+    const fsImpl = getFsImplementation()
+    const abs = expandPath(path)
+    if (!fsImpl.existsSync(abs)) return null
+    const resolved = getPathsForPermissionCheck(abs)
+    return resolved.length > 0 ? resolved[resolved.length - 1]! : null
+  } catch {
+    return null
+  }
 }
 
 /**

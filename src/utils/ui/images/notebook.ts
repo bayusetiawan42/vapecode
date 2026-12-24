@@ -16,6 +16,7 @@ import type {
 import { getFsImplementation } from '../../filePersistence/fsOperations.js'
 import { expandPath } from '../../filePersistence/path.js'
 import { jsonParse } from '../../telemetry/slowOperations.js'
+import { stripBOM } from '../../jsonRead.js'
 
 const LARGE_OUTPUT_THRESHOLD = 10000
 
@@ -75,6 +76,16 @@ function processOutput(output: NotebookCellOutput) {
         output_type: output.output_type,
         text: processOutputText(
           `${output.ename}: ${output.evalue}\n${output.traceback.join('\n')}`,
+        ),
+      }
+    default:
+      // Unknown-output tolerance (CCNVFA Wave 4, upstream 2.1.327/340):
+      // output types this build does not model (e.g. newer Jupyter
+      // extensions) must not fail the whole Read. Surface a placeholder.
+      return {
+        output_type: 'stream' as const,
+        text: processOutputText(
+          `[unsupported output type: ${(output as { output_type?: string }).output_type ?? 'unknown'}]`,
         ),
       }
   }
@@ -168,7 +179,9 @@ export async function readNotebook(
   const fullPath = expandPath(notebookPath)
   const buffer = await getFsImplementation().readFileBytes(fullPath)
   const content = buffer.toString('utf-8')
-  const notebook = jsonParse(content) as NotebookContent
+  // BOM tolerance (CCNVFA Wave 4, upstream 2.1.327/330): notebooks saved
+  // with a UTF-8 BOM must still parse.
+  const notebook = jsonParse(stripBOM(content)) as NotebookContent
   const language = notebook.metadata.language_info?.name ?? 'python'
   if (cellId) {
     const cell = notebook.cells.find(c => c.id === cellId)

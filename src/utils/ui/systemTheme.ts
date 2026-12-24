@@ -11,7 +11,7 @@
  * updated by the watcher once the OSC 11 response arrives.
  */
 
-import type { ThemeName, ThemeSetting } from './theme.js'
+import { THEME_SETTINGS, type ThemeName, type ThemeSetting } from './theme.js'
 
 export type SystemTheme = 'dark' | 'light'
 
@@ -38,9 +38,20 @@ export function setCachedSystemTheme(theme: SystemTheme): void {
 
 /**
  * Resolve a ThemeSetting (which may be 'auto') to a concrete ThemeName.
+ *
+ * Upstream 2.1.277: a malformed `theme` value in ~/.claude.json (wrong
+ * type, unknown name) must not crash launch. Callers read the setting
+ * untyped from the global config file, so validate here: anything that
+ * isn't a known ThemeSetting falls back to the system theme.
  */
 export function resolveThemeSetting(setting: ThemeSetting): ThemeName {
   if (setting === 'auto') {
+    return getSystemThemeName()
+  }
+  if (
+    typeof setting !== 'string' ||
+    !(THEME_SETTINGS as readonly string[]).includes(setting)
+  ) {
     return getSystemThemeName()
   }
   return setting

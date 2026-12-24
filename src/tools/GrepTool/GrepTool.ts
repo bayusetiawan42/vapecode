@@ -141,6 +141,36 @@ function formatLimitInfo(
   return parts.join(', ')
 }
 
+/**
+ * Stable sort of ripgrep output lines by file path (CCNVFA Wave 4,
+ * upstream 2.1.327). Content lines look like "path:rest" (or
+ * "path:num:rest"); count lines like "path:count". The sort key is the
+ * path prefix before the first colon, with line number as a secondary
+ * key so lines from one file stay in source order. Lines without a
+ * colon keep input order (stable sort). Exported for tests.
+ */
+export function sortGrepLinesByPath(lines: string[]): string[] {
+  return lines
+    .map((line, index) => ({ line, index, ...parseGrepLineKey(line) }))
+    .sort((a, b) => {
+      const byPath = a.path.localeCompare(b.path)
+      if (byPath !== 0) return byPath
+      const byLine = a.lineNo - b.lineNo
+      if (byLine !== 0) return byLine
+      return a.index - b.index
+    })
+    .map(x => x.line)
+}
+
+function parseGrepLineKey(line: string): { path: string; lineNo: number } {
+  const firstColon = line.indexOf(':')
+  if (firstColon <= 0) return { path: line, lineNo: 0 }
+  const path = line.substring(0, firstColon)
+  const rest = line.substring(firstColon + 1)
+  const lineNoMatch = rest.match(/^(\d+)(?::|$)/)
+  return { path, lineNo: lineNoMatch ? parseInt(lineNoMatch[1]!, 10) : 0 }
+}
+
 const outputSchema = lazySchema(() =>
   z.object({
     mode: z.enum(['content', 'files_with_matches', 'count']).optional(),
@@ -209,6 +239,14 @@ export const GrepTool = buildTool({
         return { result: true }
       }
 
+    // 2.1.260: defer the on-disk existence probe until after the
+    // permission decision. Probing first leaked path existence to
+    // denied callers and raced the check. checkPermissions runs before
+    // call() in the tool pipeline after validateInput passes, so return
+    // valid here and let call() surface the not-found error (as Read
+    // does) once permission is decided.
+    return { result: true }
+    // eslint-disable-next-line no-unreachable
       try {
         await fs.stat(absolutePath)
       } catch (e: unknown) {
@@ -327,6 +365,22 @@ export const GrepTool = buildTool({
     { abortController, getAppState },
   ) {
     const absolutePath = path ? expandPath(path) : getCwd()
+    // 2.1.260: path-existence probe moved here (post-permission).
+    // validateInput no longer stats the path before the permission
+    // decision; surface not-found from call() instead, as Read does.
+    if (path) {
+      const fsImpl = getFsImplementation()
+      if (!absolutePath.startsWith('\\\\') && !absolutePath.startsWith('//')) {
+        try {
+          await fsImpl.stat(absolutePath)
+        } catch (e) {
+          if (isENOENT(e)) {
+            throw new Error(`Path does not exist: ${path}. ${FILE_NOT_FOUND_CWD_NOTE} ${getCwd()}.`)
+          }
+          throw e
+        }
+      }
+    }
     const args = ['--hidden']
 
     // Exclude VCS directories to avoid noise from version control metadata
@@ -335,6 +389,12 @@ export const GrepTool = buildTool({
     }
 
     // Limit line length to prevent base64/minified content from cluttering output
+
+    // CRLF tolerance (CCNVFA Wave 4, upstream 2.1.346): without --crlf,
+    // a pattern ending in "$" never matches end-of-line in CRLF files
+    // because the carriage return is part of the line. --crlf makes "$"
+    // and "." treat CRLF as the line terminator so EOL matches work.
+    args.push('--crlf')
     args.push('--max-columns', '500')
 
     // Only apply multiline flags when explicitly requested
@@ -447,8 +507,14 @@ export const GrepTool = buildTool({
       // Apply head_limit first — relativize is per-line work, so
       // avoid processing lines that will be discarded (broad patterns can
       // return 10k+ lines with head_limit keeping only ~30-100).
+      // Sort by path before paging (CCNVFA Wave 4, upstream 2.1.327):
+      // raw ripgrep order is nondeterministic, so head_limit/offset
+      // paging over it repeats/skips entries. Sorting the full stream
+      // by file path first makes paging stable.
+      const sortedResults = sortGrepLinesByPath(results)
+
       const { items: limitedResults, appliedLimit } = applyHeadLimit(
-        results,
+        sortedResults,
         head_limit,
         offset,
       )
@@ -478,8 +544,14 @@ export const GrepTool = buildTool({
     if (output_mode === 'count') {
       // For count mode, pass through raw ripgrep output (filename:count format)
       // Apply head_limit first to avoid relativizing entries that will be discarded.
+      // Sort by path before paging (CCNVFA Wave 4, upstream 2.1.327):
+      // raw ripgrep order is nondeterministic, so head_limit/offset
+      // paging over it repeats/skips entries. Sorting the full stream
+      // by file path first makes paging stable.
+      const sortedResults = sortGrepLinesByPath(results)
+
       const { items: limitedResults, appliedLimit } = applyHeadLimit(
-        results,
+        sortedResults,
         head_limit,
         offset,
       )

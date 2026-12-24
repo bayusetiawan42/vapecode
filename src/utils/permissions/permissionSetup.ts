@@ -750,6 +750,16 @@ export function initialPermissionModeFromCLI({
   let settingsDefaultMode = settings.permissions?.defaultMode as
     | PermissionMode
     | undefined
+  // 2.1.341: honor a top-level "defaultMode" (managed/user settings) the
+  // same way nested permissions.defaultMode is honored. Without this,
+  // "defaultMode": "default" at the top level was ignored and sessions
+  // fell through to the interactive auto-default below.
+  if (!settingsDefaultMode) {
+    const topLevelMode = (settings as { defaultMode?: unknown }).defaultMode
+    if (typeof topLevelMode === 'string' && topLevelMode) {
+      settingsDefaultMode = topLevelMode as PermissionMode
+    }
+  }
   if (
     settingsDefaultMode === 'auto' ||
     settingsDefaultMode === 'bypassPermissions'

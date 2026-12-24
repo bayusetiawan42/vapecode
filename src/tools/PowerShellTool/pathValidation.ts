@@ -1023,19 +1023,27 @@ function validatePath(
   // platforms, but path.resolve on Linux/Mac treats them as literal characters.
   // Normalize before resolution so traversal patterns like dir\..\..\etc\shadow
   // are correctly detected.
-  const normalizedPath = cleanPath.replace(/\\/g, '/')
+  // 2.1.163: $HOME (and $env:HOME / ${HOME}) must expand before deny-
+  // rule matching, otherwise Read(~/Desktop/**) deny misses Bash/PS
+  // paths spelled $HOME/Desktop/... Expand the well-known home vars
+  // to the real homedir; other $VARs still require manual approval
+  // (handled below by the $ rejection).
+  const homeExpandedPath = normalizedPath
+    .replace(/\$(?:\{HOME\}|env:HOME|HOME)(?![A-Za-z0-9_])/gi, homedir())
+    .replace(/\$env:USERPROFILE/gi, homedir())
+  const effectivePath = homeExpandedPath
 
   // SECURITY: Backtick (`) is PowerShell's escape character. It is a no-op in
   // many positions (e.g., `/ === /) but defeats Node.js path checks like
   // isAbsolute(). Redirection targets use raw .Extent.Text which preserves
   // backtick escapes. Treat any path containing a backtick as unvalidatable.
-  if (normalizedPath.includes('`')) {
+  if (effectivePath.includes('`')) {
     // Red-team P3: backtick is already resolved for StringConstant args
     // (parser uses .value); this guard primarily fires for redirection
     // targets which use raw .Extent.Text. Strip is a no-op for most special
     // escapes (`n → n) but that's fine — wrong guess → no deny match →
     // falls to ask.
-    const backtickStripped = normalizedPath.replace(/`/g, '')
+    const backtickStripped = effectivePath.replace(/`/g, '')
     const denyHit = checkDenyRuleForGuessedPath(
       backtickStripped,
       cwd,
@@ -1051,7 +1059,7 @@ function validatePath(
     }
     return {
       allowed: false,
-      resolvedPath: normalizedPath,
+      resolvedPath: effectivePath,
       decisionReason: {
         type: 'other',
         reason:
@@ -1064,13 +1072,13 @@ function validatePath(
   // `Microsoft.PowerShell.Core\FileSystem::/etc/passwd` which resolves to
   // `/etc/passwd` via the FileSystem provider. The `::` is the provider
   // path separator and doesn't match the simple `^[a-z]{2,}:` regex.
-  if (normalizedPath.includes('::')) {
+  if (effectivePath.includes('::')) {
     // Strip everything up to and including the first :: — handles both
     // FileSystem::/path and Microsoft.PowerShell.Core\FileSystem::/path.
     // Double-:: (Foo::Bar::/x) strips first only → 'Bar::/x' → resolve
     // makes it {cwd}/Bar::/x → won't match real deny rules → falls to ask.
     // Safe.
-    const afterProvider = normalizedPath.slice(normalizedPath.indexOf('::') + 2)
+    const afterProvider = effectivePath.slice(effectivePath.indexOf('::') + 2)
     const denyHit = checkDenyRuleForGuessedPath(
       afterProvider,
       cwd,
@@ -1086,7 +1094,7 @@ function validatePath(
     }
     return {
       allowed: false,
-      resolvedPath: normalizedPath,
+      resolvedPath: effectivePath,
       decisionReason: {
         type: 'other',
         reason:
@@ -1098,13 +1106,13 @@ function validatePath(
   // SECURITY: Block UNC paths — they can trigger network requests and
   // leak NTLM/Kerberos credentials
   if (
-    normalizedPath.startsWith('//') ||
-    /DavWWWRoot/i.test(normalizedPath) ||
-    /@SSL@/i.test(normalizedPath)
+    effectivePath.startsWith('//') ||
+    /DavWWWRoot/i.test(effectivePath) ||
+    /@SSL@/i.test(effectivePath)
   ) {
     return {
       allowed: false,
-      resolvedPath: normalizedPath,
+      resolvedPath: effectivePath,
       decisionReason: {
         type: 'other',
         reason:
@@ -1114,10 +1122,10 @@ function validatePath(
   }
 
   // SECURITY: Reject paths containing shell expansion syntax
-  if (normalizedPath.includes('$') || normalizedPath.includes('%')) {
+  if (effectivePath.includes('$') || effectivePath.includes('%')) {
     return {
       allowed: false,
-      resolvedPath: normalizedPath,
+      resolvedPath: effectivePath,
       decisionReason: {
         type: 'other',
         reason: 'Variable expansion syntax in paths requires manual approval',
@@ -1147,23 +1155,23 @@ function validatePath(
   // missed those since `a1` is neither pure letters nor pure digits.
   const providerPathRegex =
     getPlatform() === 'windows' ? /^[a-z0-9]{2,}:/i : /^[a-z0-9]+:/i
-  if (providerPathRegex.test(normalizedPath)) {
+  if (providerPathRegex.test(effectivePath)) {
     return {
       allowed: false,
-      resolvedPath: normalizedPath,
+      resolvedPath: effectivePath,
       decisionReason: {
         type: 'other',
-        reason: `Path '${normalizedPath}' uses a non-filesystem provider and requires manual approval`,
+        reason: `Path '${effectivePath}' uses a non-filesystem provider and requires manual approval`,
       },
     }
   }
 
   // SECURITY: Block glob patterns in write/create operations
-  if (GLOB_PATTERN_REGEX.test(normalizedPath)) {
+  if (GLOB_PATTERN_REGEX.test(effectivePath)) {
     if (operationType === 'write' || operationType === 'create') {
       return {
         allowed: false,
-        resolvedPath: normalizedPath,
+        resolvedPath: effectivePath,
         decisionReason: {
           type: 'other',
           reason:
@@ -1175,10 +1183,10 @@ function validatePath(
     // For read operations with path traversal (e.g., /project/*/../../../etc/shadow),
     // resolve the full path (including glob chars) and validate that resolved path.
     // This catches patterns that escape the working directory via `..` after the glob.
-    if (containsPathTraversal(normalizedPath)) {
-      const absolutePath = isAbsolute(normalizedPath)
-        ? normalizedPath
-        : resolve(cwd, normalizedPath)
+    if (containsPathTraversal(effectivePath)) {
+      const absolutePath = isAbsolute(effectivePath)
+        ? effectivePath
+        : resolve(cwd, effectivePath)
       const { resolvedPath, isCanonical } = safeResolvePath(
         getFsImplementation(),
         absolutePath,
@@ -1208,7 +1216,7 @@ function validatePath(
     //
     // Still check deny rules on the base directory so explicit Read(/project/**)
     // deny rules fire. If no deny matches, force ask.
-    const basePath = getGlobBaseDirectory(normalizedPath)
+    const basePath = getGlobBaseDirectory(effectivePath)
     const absoluteBasePath = isAbsolute(basePath)
       ? basePath
       : resolve(cwd, basePath)
@@ -1242,9 +1250,9 @@ function validatePath(
   }
 
   // Resolve path
-  const absolutePath = isAbsolute(normalizedPath)
-    ? normalizedPath
-    : resolve(cwd, normalizedPath)
+  const absolutePath = isAbsolute(effectivePath)
+    ? effectivePath
+    : resolve(cwd, effectivePath)
   const { resolvedPath, isCanonical } = safeResolvePath(
     getFsImplementation(),
     absolutePath,

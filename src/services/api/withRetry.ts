@@ -467,6 +467,11 @@ export async function* withRetry<T>(
           ),
           PERSISTENT_RESET_CAP_MS,
         )
+      } else if (error instanceof APIError && error.status === 429) {
+        // 2.1.98 429 backoff floor: small Retry-After values (e.g. 1s)
+        // previously burned all attempts in ~13s. The exponential backoff
+        // is the floor; the server value can only raise the wait.
+        delayMs = getRetryDelay(attempt, retryAfter, 32_000, true)
       } else {
         delayMs = getRetryDelay(attempt, retryAfter)
       }
@@ -540,20 +545,28 @@ export function getRetryDelay(
   attempt: number,
   retryAfterHeader?: string | null,
   maxDelayMs = 32000,
+  // 2.1.98: a small Retry-After must not burn all attempts in seconds —
+  // the server value is a floor under the exponential backoff, not a
+  // replacement. `maxDelayMs` caps the server value only when it is not
+  // itself the floor (persistent mode passes a larger cap).
+  floorUnderBackoff = false,
 ): number {
-  if (retryAfterHeader) {
-    const seconds = parseInt(retryAfterHeader, 10)
-    if (!isNaN(seconds)) {
-      return seconds * 1000
-    }
-  }
-
   const baseDelay = Math.min(
     BASE_DELAY_MS * Math.pow(2, attempt - 1),
     maxDelayMs,
   )
   const jitter = Math.random() * 0.25 * baseDelay
-  return baseDelay + jitter
+  const backoff = baseDelay + jitter
+
+  if (retryAfterHeader) {
+    const seconds = parseInt(retryAfterHeader, 10)
+    if (!isNaN(seconds)) {
+      const retryAfterMs = seconds * 1000
+      return floorUnderBackoff ? Math.max(retryAfterMs, backoff) : retryAfterMs
+    }
+  }
+
+  return backoff
 }
 
 export function parseMaxTokensContextOverflowError(error: APIError):

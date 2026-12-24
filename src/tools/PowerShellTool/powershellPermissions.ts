@@ -50,6 +50,7 @@ import {
   argLeaksValue,
   isAllowlistedCommand,
   isCwdChangingCmdlet,
+  isCwdChangingCommandName,
   isProvablySafeStatement,
   isReadOnlyCommand,
   isSafeOutputCommand,
@@ -1126,7 +1127,7 @@ export async function powershellToolHasPermission(
   // compound guard, suppressing the per-subcommand auto-allow path. (bug #25)
   const hasCdSubCommand =
     allSubCommands.length > 1 &&
-    allSubCommands.some(({ element }) => isCwdChangingCmdlet(element.name))
+    allSubCommands.some(({ element }) => isCwdChangingCommandName(element.name))
   // Symlink-create compound guard (finding #18 / bug 001+004): when the
   // compound creates a filesystem link, subsequent writes through that link
   // land outside the validator's view. Same TOCTOU shape as cwd desync.

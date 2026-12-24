@@ -31,6 +31,7 @@ export const McpStdioServerConfigSchema = lazySchema(() =>
     command: z.string().min(1, 'Command cannot be empty'),
     args: z.array(z.string()).default([]),
     env: z.record(z.string(), z.string()).optional(),
+    request_timeout_ms: z.number().int().positive().optional(),
   }),
 )
 
@@ -62,6 +63,7 @@ export const McpSSEServerConfigSchema = lazySchema(() =>
     headers: z.record(z.string(), z.string()).optional(),
     headersHelper: z.string().optional(),
     oauth: McpOAuthConfigSchema().optional(),
+    request_timeout_ms: z.number().int().positive().optional(),
   }),
 )
 
@@ -93,6 +95,7 @@ export const McpHTTPServerConfigSchema = lazySchema(() =>
     headers: z.record(z.string(), z.string()).optional(),
     headersHelper: z.string().optional(),
     oauth: McpOAuthConfigSchema().optional(),
+    request_timeout_ms: z.number().int().positive().optional(),
   }),
 )
 
@@ -102,6 +105,7 @@ export const McpWebSocketServerConfigSchema = lazySchema(() =>
     url: z.string(),
     headers: z.record(z.string(), z.string()).optional(),
     headersHelper: z.string().optional(),
+    request_timeout_ms: z.number().int().positive().optional(),
   }),
 )
 

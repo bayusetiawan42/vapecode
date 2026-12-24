@@ -16,6 +16,12 @@ import {
 import {
   anthropicErrorResponse,
   anthropicMessageResponse,
+  betaTokenFromRejection,
+  isBetaRejection,
+  isEffortRejection,
+  isFieldRejection,
+  lowerEffortLevel,
+  readUpstreamError,
   translateUpstreamError,
 } from './errors.js'
 import { openHopFetchFor, readRequestBody } from './transport.js'
@@ -161,6 +167,206 @@ function adaptFreeAnthropicBody(body: Json): { adaptedBody: Json; toolCompat: To
 
 function hasToolCompat(toolCompat: ToolCompat): boolean {
   return toolCompat.nameMap.size > 0 || toolCompat.inputMap.size > 0
+}
+
+// Strip-and-retry / lower-and-retry / gateway-rewrite resend (CCNVFA Wave 3,
+// ADAPT of 2.1.276/280/295/304/305/310 strip-and-retry, 2.1.314
+// lower-and-retry, 2.1.334 bounded gateway 400/422 resend). The official
+// mechanisms assumed the Anthropic Messages API; on the OpenCode bridge the
+// route layer resends a stripped/lowered body — bounded so a rewriting
+// gateway can never brick the session with an infinite resend loop.
+// Kill-switch: VAPECODE_DISABLE_STRIP_RETRY=1.
+
+const MAX_STRIP_RETRIES = 2
+const MAX_EFFORT_RETRIES = 2
+const MAX_GATEWAY_RESENDS = 2
+
+/** Extract the current effort level from a request body (output_config-first). */
+function bodyEffort(body: Json): string | undefined {
+  const fromOutputConfig = body?.output_config?.effort
+  if (typeof fromOutputConfig === 'string' && fromOutputConfig.trim()) {
+    return fromOutputConfig.trim().toLowerCase()
+  }
+  const fromThinking = thinkingLevelFromBudget(body)
+  return fromThinking
+}
+
+function thinkingLevelFromBudget(body: Json): string | undefined {
+  if (body?.thinking?.type !== 'enabled') return undefined
+  const budget = typeof body.thinking.budget_tokens === 'number' ? body.thinking.budget_tokens : 0
+  return budget <= 2048 ? 'low' : budget >= 16000 ? 'high' : 'medium'
+}
+
+/**
+ * Strip the offending beta token(s) from a comma-separated anthropic-beta
+ * header value. Falls back to removing advisor/context-1m tokens when the
+ * rejection did not name a specific token.
+ */
+function stripBetaHeader(headerValue: string | undefined, offending?: string): string | undefined {
+  if (!headerValue) return undefined
+  const tokens = headerValue
+    .split(',')
+    .map((token) => token.trim())
+    .filter(Boolean)
+  if (tokens.length === 0) return undefined
+  const lowerOffending = offending?.toLowerCase()
+  const kept = tokens.filter((token) => {
+    const lower = token.toLowerCase()
+    if (lowerOffending && lower === lowerOffending) return false
+    if (!lowerOffending && (lower.includes('advisor') || lower.includes('context-1m'))) return false
+    return true
+  })
+  return kept.length > 0 ? kept.join(',') : undefined
+}
+
+/**
+ * Strip beta-gated / gateway-rejected fields from a cloned request body:
+ * output_config/context_management (when named in the rejection),
+ * advisor server_tool_use blocks, redacted_thinking blocks, and
+ * tool_reference blocks in tool results. Mutates the clone in place.
+ */
+function stripRejectedFields(body: Json, rejectionText: string): void {
+  const text = rejectionText.toLowerCase()
+  const mentions = (needle: string) => text.includes(needle)
+
+  if (mentions('output_config') || mentions('effort')) {
+    delete body.output_config
+  }
+  if (mentions('context_management') || mentions('context-1m')) {
+    delete body.context_management
+  }
+  if (mentions('thinking') && mentions('unsupported')) {
+    delete body.thinking
+  }
+  if (
+    mentions('advisor') ||
+    mentions('redacted_thinking') ||
+    mentions('tool_reference') ||
+    mentions('toolsearch') ||
+    mentions('tool-search') ||
+    mentions('tool search')
+  ) {
+    if (!Array.isArray(body.messages)) return
+    for (const message of body.messages) {
+      if (!message || typeof message !== 'object' || !Array.isArray(message.content)) continue
+      message.content = message.content.filter((block: any) => {
+        if (!block || typeof block !== 'object') return true
+        if (block.type === 'server_tool_use' && block.name === 'advisor') return false
+        if (block.type === 'redacted_thinking') return false
+        if (block.type === 'tool_result' && Array.isArray(block.content)) {
+          block.content = block.content.filter(
+            (inner: any) => !(inner && typeof inner === 'object' && inner.type === 'tool_reference'),
+          )
+        }
+        return true
+      })
+    }
+  }
+}
+
+/**
+ * Lower the reasoning effort in a cloned request body by one rung. Covers
+ * output_config.effort (Anthropic passthrough), thinking budget (stepped
+ * down sequentially), and the translated-protocol effort fields. Returns
+ * false when there is nothing left to lower.
+ */
+function lowerBodyEffort(body: Json): boolean {
+  const outputConfig = body?.output_config
+  if (outputConfig && typeof outputConfig === 'object' && typeof outputConfig.effort === 'string') {
+    const lowered = lowerEffortLevel(outputConfig.effort)
+    if (lowered === undefined) {
+      delete outputConfig.effort
+      if (Object.keys(outputConfig).length === 0) delete body.output_config
+    } else {
+      outputConfig.effort = lowered
+    }
+    return true
+  }
+  if (typeof body.reasoning_effort === 'string') {
+    const lowered = lowerEffortLevel(body.reasoning_effort)
+    if (lowered === undefined) delete body.reasoning_effort
+    else body.reasoning_effort = lowered
+    return true
+  }
+  if (body.reasoning && typeof body.reasoning === 'object' && typeof body.reasoning.effort === 'string') {
+    const lowered = lowerEffortLevel(body.reasoning.effort)
+    if (lowered === undefined) delete body.reasoning.effort
+    else body.reasoning.effort = lowered
+    return true
+  }
+  if (body.reasoning && typeof body.reasoning === 'object' && typeof body.reasoning.thinking_level === 'string') {
+    const lowered = lowerEffortLevel(body.reasoning.thinking_level)
+    if (lowered === undefined) delete body.reasoning.thinking_level
+    else body.reasoning.thinking_level = lowered
+    return true
+  }
+  if (body.thinkingConfig && typeof body.thinkingConfig === 'object' && typeof body.thinkingConfig.thinkingLevel === 'string') {
+    const lowered = lowerEffortLevel(body.thinkingConfig.thinkingLevel)
+    if (lowered === undefined) delete body.thinkingConfig.thinkingLevel
+    else body.thinkingConfig.thinkingLevel = lowered
+    return true
+  }
+  if (body.thinking && typeof body.thinking === 'object' && body.thinking.type === 'enabled') {
+    const budget = typeof body.thinking.budget_tokens === 'number' ? body.thinking.budget_tokens : 0
+    const steps: Array<[number, number]> = [
+      [16000, 8192],
+      [8192, 4096],
+      [4096, 2048],
+      [2048, 1024],
+    ]
+    for (const [threshold, next] of steps) {
+      if (budget >= threshold) {
+        body.thinking.budget_tokens = next
+        return true
+      }
+    }
+    delete body.thinking
+    return true
+  }
+  return false
+}
+
+/** Remove thinking/replayed-thinking fields for the gateway-rewrite final resend (2.1.334). */
+function stripThinkingFields(body: Json): boolean {
+  let changed = false
+  if (body.thinking !== undefined) {
+    delete body.thinking
+    changed = true
+  }
+  if (body.output_config?.effort !== undefined && body.output_config) {
+    delete body.output_config.effort
+    if (Object.keys(body.output_config).length === 0) delete body.output_config
+    changed = true
+  }
+  if (body.reasoning_effort !== undefined) {
+    delete body.reasoning_effort
+    changed = true
+  }
+  if (body.reasoning !== undefined) {
+    delete body.reasoning
+    changed = true
+  }
+  if (body.thinkingConfig !== undefined) {
+    delete body.thinkingConfig
+    changed = true
+  }
+  if (Array.isArray(body.messages)) {
+    for (const message of body.messages) {
+      if (!message || typeof message !== 'object' || !Array.isArray(message.content)) continue
+      const before = message.content.length
+      message.content = message.content.filter(
+        (block: any) =>
+          !(block && typeof block === 'object' && (block.type === 'thinking' || block.type === 'redacted_thinking')),
+      )
+      if (message.content.length !== before) changed = true
+    }
+  }
+  return changed
+}
+
+function stripRetryDisabled(): boolean {
+  const raw = process.env.VAPECODE_DISABLE_STRIP_RETRY?.trim().toLowerCase()
+  return raw === '1' || raw === 'true' || raw === 'yes'
 }
 
 // Rewrite an Anthropic Messages stream so tool_use names/inputs use original
@@ -506,18 +712,91 @@ export async function handleMessagesRequest(
         ? adaptFreeAnthropicBody(wireBody)
         : undefined
     const requestSource = freeAdapt ? freeAdapt.adaptedBody : wireBody
-    const upstreamBody = {
-      ...requestSource,
+    const buildUpstreamBody = (source: Json): Json => ({
+      ...source,
       ...(resolved.provider?.body ?? {}),
       model: resolved.wireModelID,
-    }
+    })
     try {
-      const upstream = await openHopFetchFor(resolved, resolved.baseURL, {
+      let upstream = await openHopFetchFor(resolved, resolved.baseURL, {
         method: 'POST',
         headers,
-        body: JSON.stringify(upstreamBody),
+        body: JSON.stringify(buildUpstreamBody(requestSource)),
         signal,
       })
+      // Strip-and-retry / lower-and-retry / gateway-rewrite resend (2.1.276/
+      // 280/295/304/305/310 + 2.1.314 + 2.1.334): gateways reject betas or
+      // fields the Anthropic API accepts and fail every request. Resend a
+      // stripped/lowered body a bounded number of times instead. Each
+      // mechanism fires at most its budget; exhausted budgets surface the
+      // translated upstream error (cause preserved via the original text).
+      let stripRetries = 0
+      let effortRetries = 0
+      let gatewayResends = 0
+      let currentSource: Json = requestSource
+      while (!upstream.ok && !signal?.aborted && !stripRetryDisabled()) {
+        const peek = await readUpstreamError(upstream.clone())
+        const status = upstream.status
+        const text = peek.text
+        const message = peek.message
+
+        if (
+          stripRetries < MAX_STRIP_RETRIES &&
+          (isBetaRejection(status, text, peek.parsed, peek.error, message) ||
+            isFieldRejection(status, text, peek.parsed, peek.error, message))
+        ) {
+          stripRetries += 1
+          const nextSource: Json = JSON.parse(JSON.stringify(currentSource))
+          stripRejectedFields(nextSource, `${text} ${message}`)
+          currentSource = nextSource
+          const offending = betaTokenFromRejection(text)
+          const strippedBeta = stripBetaHeader(getHeader(incomingHeaders, 'anthropic-beta'), offending)
+          if (strippedBeta) headers.set('anthropic-beta', strippedBeta)
+          else headers.delete('anthropic-beta')
+          upstream = await openHopFetchFor(resolved, resolved.baseURL, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify(buildUpstreamBody(currentSource)),
+            signal,
+          })
+          continue
+        }
+
+        if (
+          effortRetries < MAX_EFFORT_RETRIES &&
+          isEffortRejection(status, text, peek.parsed, peek.error, message)
+        ) {
+          effortRetries += 1
+          const nextSource: Json = JSON.parse(JSON.stringify(currentSource))
+          if (lowerBodyEffort(nextSource)) {
+            currentSource = nextSource
+            upstream = await openHopFetchFor(resolved, resolved.baseURL, {
+              method: 'POST',
+              headers,
+              body: JSON.stringify(buildUpstreamBody(currentSource)),
+              signal,
+            })
+            continue
+          }
+          break
+        }
+
+        if ((status === 400 || status === 422) && gatewayResends < MAX_GATEWAY_RESENDS) {
+          gatewayResends += 1
+          const nextSource: Json = JSON.parse(JSON.stringify(currentSource))
+          if (gatewayResends === 2) stripThinkingFields(nextSource)
+          currentSource = nextSource
+          upstream = await openHopFetchFor(resolved, resolved.baseURL, {
+            method: 'POST',
+            headers,
+            body: JSON.stringify(buildUpstreamBody(currentSource)),
+            signal,
+          })
+          continue
+        }
+
+        break
+      }
       if (!upstream.ok) return translateUpstreamError(upstream)
       if (!freeAdapt || !hasToolCompat(freeAdapt.toolCompat)) {
         return collapseIfStreamed(upstream, callerWantedStream, signal)
@@ -562,40 +841,41 @@ export async function handleMessagesRequest(
     }
   }
 
-  if (resolved.api === 'openai-responses') {
-    return collapseIfStreamed(
-      await handleResponsesRequest(wireBody, resolved, token, signal),
-      callerWantedStream,
-      signal,
-    )
-  }
-  if (resolved.api === 'gemini-generate-content') {
-    return collapseIfStreamed(
-      await handleGeminiRequest(wireBody, resolved, token, signal),
-      callerWantedStream,
-      signal,
-    )
-  }
-  if (resolved.api === 'google-interactions') {
-    return collapseIfStreamed(
-      await handleInteractionsRequest(wireBody, resolved, token, signal),
-      callerWantedStream,
-      signal,
-    )
-  }
-  if (resolved.api === 'mistral-chat') {
-    return collapseIfStreamed(
-      await handleMistralRequest(wireBody, resolved, token, signal),
-      callerWantedStream,
-      signal,
-    )
-  }
+  // Translated protocols (OpenAI/Gemini/etc.): effort rejection gets a
+  // lower-and-retry here (2.1.314) — vapecode clamps locally in effort.ts but
+  // never retries when the upstream rejects the level. Bounded to
+  // MAX_EFFORT_RETRIES lowered resends; exhausted budgets surface the
+  // translated error. Beta/field stripping is Anthropic-passthrough only
+  // (these paths translate effort and drop advisor/thinking blocks).
+  const translatedHandlers: Array<
+    (body: Json, resolvedArg: ResolvedOpenCodeModel, tokenArg: string | undefined, signalArg: AbortSignal | undefined) => Promise<Response>
+  > = []
+  if (resolved.api === 'openai-responses') translatedHandlers.push(handleResponsesRequest)
+  else if (resolved.api === 'gemini-generate-content') translatedHandlers.push(handleGeminiRequest)
+  else if (resolved.api === 'google-interactions') translatedHandlers.push(handleInteractionsRequest)
+  else if (resolved.api === 'mistral-chat') translatedHandlers.push(handleMistralRequest)
+  else translatedHandlers.push(handleOpenAIChatRequest)
 
-  return collapseIfStreamed(
-    await handleOpenAIChatRequest(wireBody, resolved, token, signal),
-    callerWantedStream,
-    signal,
-  )
+  const handler = translatedHandlers[0]!
+  let response = await handler(wireBody, resolved, token, signal)
+  let loweredRetries = 0
+  let currentWireBody: Json = wireBody
+  while (
+    !response.ok &&
+    !signal?.aborted &&
+    !stripRetryDisabled() &&
+    loweredRetries < MAX_EFFORT_RETRIES &&
+    (response.status === 400 || response.status === 422)
+  ) {
+    const peek = await readUpstreamError(response.clone())
+    if (!isEffortRejection(response.status, peek.text, peek.parsed, peek.error, peek.message)) break
+    const nextBody: Json = JSON.parse(JSON.stringify(currentWireBody))
+    if (!lowerBodyEffort(nextBody)) break
+    loweredRetries += 1
+    currentWireBody = nextBody
+    response = await handler(currentWireBody, resolved, token, signal)
+  }
+  return collapseIfStreamed(response, callerWantedStream, signal)
 }
 
 export function createOpenCodeFetch(): typeof fetch {

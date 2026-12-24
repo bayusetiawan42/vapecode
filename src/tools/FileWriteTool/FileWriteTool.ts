@@ -25,7 +25,10 @@ import {
   fileHistoryTrackEdit,
 } from '../../utils/session/fileHistory.js'
 import { logFileOperation } from '../../utils/filePersistence/fileOperationAnalytics.js'
-import { readFileSyncWithMetadata } from '../../utils/filePersistence/fileRead.js'
+import {
+  readFileSyncWithMetadataForEdit,
+  refuseNonUtf8EditTarget,
+} from '../../utils/filePersistence/fileRead.js'
 import { getFsImplementation } from '../../utils/filePersistence/fsOperations.js'
 import {
   fetchSingleFileGitDiff,
@@ -188,6 +191,31 @@ export const FileWriteTool = buildTool({
     try {
       const fileStat = await fs.stat(fullFilePath)
       fileMtimeMs = fileStat.mtimeMs
+      // Upstream 2.1.296/299: refuse overwriting non-UTF-8 / UTF-16BE files
+      // (silent conversion destroys their content). Odd-byte UTF-16LE is
+      // refused by the same guard (2.1.333).
+      const meta = readFileSyncWithMetadataForEdit(fullFilePath)
+      const refusal = refuseNonUtf8EditTarget(meta.rawBuffer, meta.encoding)
+      if (refusal !== null) {
+        return {
+          result: false,
+          message: `Cannot write ${file_path}: ${refusal}`,
+          errorCode: 4,
+        }
+      }
+      // UTF-16BE has no BufferEncoding; detectEncodingForResolvedPath never
+      // returns it, so sniff the BOM here for an explicit refusal.
+      if (
+        fileStat.size >= 2 &&
+        meta.rawBuffer[0] === 0xfe &&
+        meta.rawBuffer[1] === 0xff
+      ) {
+        return {
+          result: false,
+          message: `Cannot write ${file_path}: This file is UTF-16BE, which cannot be written without corrupting it. Convert it to UTF-8 first (e.g. with iconv), then write.`,
+          errorCode: 5,
+        }
+      }
     } catch (e) {
       if (isENOENT(e)) {
         return { result: true }
@@ -265,9 +293,15 @@ export const FileWriteTool = buildTool({
 
     // Load current state and confirm no changes since last read.
     // Please avoid async operations between here and writing to disk to preserve atomicity.
-    let meta: ReturnType<typeof readFileSyncWithMetadata> | null
+    let meta: ReturnType<typeof readFileSyncWithMetadataForEdit> | null
     try {
-      meta = readFileSyncWithMetadata(fullFilePath)
+      meta = readFileSyncWithMetadataForEdit(fullFilePath)
+      // Belt-and-suspenders (2.1.296/299): validateInput already refused,
+      // but the file may have changed between validation and call.
+      const refusal = refuseNonUtf8EditTarget(meta.rawBuffer, meta.encoding)
+      if (refusal !== null) {
+        throw new Error(`Cannot write ${fullFilePath}: ${refusal}`)
+      }
     } catch (e) {
       if (isENOENT(e)) {
         meta = null

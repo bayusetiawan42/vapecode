@@ -1030,6 +1030,84 @@ export function getMcpConfigsByScope(
  * @param name The name of the server
  * @returns The server configuration with scope, or undefined if not found
  */
+/**
+ * Redact expanded env-var values in an MCP server config for DISPLAY
+ * (CCNVFA Wave 4, upstream 2.1.268): `${VAR}` interpolations in url/
+ * headers/command/args/env must never show their resolved secret values
+ * in /mcp, `mcp list/get`, or login errors. Values that came from a
+ * `${VAR}` expansion are replaced with the configured `${VAR}` form;
+ * other values pass through. Original config objects are not mutated.
+ * Exported for tests.
+ */
+export function redactExpandedEnvVars<T extends McpServerConfig>(
+  config: T,
+): T {
+  // Collect candidate secret values: every env var whose name looks
+  // secret-ish OR simply any ${VAR} referenced by this config. We redact
+  // by VALUE match (the expanded value appearing in the displayed string).
+  const referenced = new Set<string>()
+  const visit = (v: unknown): void => {
+    if (typeof v === 'string') {
+      for (const m of v.matchAll(/\$\{([^}:]+)(?::-[^}]*)?\}/g)) {
+        if (m[1]) referenced.add(m[1])
+      }
+    } else if (Array.isArray(v)) {
+      v.forEach(visit)
+    } else if (v != null && typeof v === 'object') {
+      Object.values(v as Record<string, unknown>).forEach(visit)
+    }
+  }
+  visit(config)
+  // Value-based fallback: display configs arrive EXPANDED (the literal
+  // ${VAR} text is gone), so also treat any process.env value that
+  // appears verbatim in this config as a candidate secret.
+  for (const [name, val] of Object.entries(process.env)) {
+    if (!val || val.length < 4) continue
+    const haystack = JSON.stringify(config)
+    if (haystack.includes(val)) referenced.add(name)
+  }  // NOTE: at display time the config is already expanded, so the literal
+  // ${VAR} text may be gone; the redaction below works on value matches
+  // against process.env for the referenced names captured from the RAW
+  // shape when available, and otherwise redacts any env value that is a
+  // substring of a displayed field.
+  const secrets: Array<{ value: string; placeholder: string }> = []
+  for (const name of referenced) {
+    const val = process.env[name]
+    if (val) secrets.push({ value: val, placeholder: '${' + name + '}' })
+  }
+  if (secrets.length === 0) return config
+  const redactStr = (str: string): string => {
+    let out = str
+    for (const { value, placeholder } of secrets) {
+      if (out.includes(value)) out = out.split(value).join(placeholder)
+    }
+    return out
+  }
+  const walk = (v: unknown): unknown => {
+    if (typeof v === 'string') return redactStr(v)
+    if (Array.isArray(v)) return v.map(walk)
+    if (v != null && typeof v === 'object') {
+      const out: Record<string, unknown> = {}
+      for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
+        out[k] = walk(val)
+      }
+      return out
+    }
+    return v
+  }
+  return walk(config) as T
+}
+
+/**
+ * Display-safe variant of getMcpConfigByName (see redactExpandedEnvVars).
+ */
+export function getMcpConfigByNameForDisplay(
+  name: string,
+): ScopedMcpServerConfig | null {
+  const config = getMcpConfigByName(name)
+  return config ? redactExpandedEnvVars(config) : null
+}
+
 export function getMcpConfigByName(name: string): ScopedMcpServerConfig | null {
   const { servers: enterpriseServers } = getMcpConfigsByScope('enterprise')
 

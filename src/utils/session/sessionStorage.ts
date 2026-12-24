@@ -2049,15 +2049,28 @@ function findLatestMessage<T extends { timestamp: string }>(
 ): T | undefined {
   let latest: T | undefined
   let maxTime = -Infinity
+  // Upstream 2.1.326/327/330 (resume durability): a message with a
+  // missing/malformed timestamp parses to NaN, and `NaN > maxTime` is
+  // always false — so one bad-timestamp leaf silently dropped the whole
+  // tail of a session from --resume. Track file order (iteration order)
+  // as a fallback: an invalid-timestamp message wins over any earlier
+  // entry when no validly-timestamped entry follows it. Valid timestamps
+  // still take precedence — file order only breaks ties / covers NaN.
+  let latestInvalid: T | undefined
   for (const m of messages) {
     if (!predicate(m)) continue
     const t = Date.parse(m.timestamp)
+    if (Number.isNaN(t)) {
+      latestInvalid = m
+      continue
+    }
     if (t > maxTime) {
       maxTime = t
       latest = m
+      latestInvalid = undefined
     }
   }
-  return latest
+  return latest ?? latestInvalid
 }
 
 /**
@@ -3640,6 +3653,14 @@ export async function loadTranscriptFile(
         continue
       }
       if (isTranscriptMessage(entry)) {
+        // Upstream 2.1.326/327/330: a resend after a kill can append the
+        // same message UUID twice (same content, possibly a re-stamped
+        // sessionId). Dedupe by UUID — first occurrence wins, matching
+        // append-only transcript semantics (children already chain to the
+        // first copy's position).
+        if (messages.has(entry.uuid)) {
+          continue
+        }
         if (entry.parentUuid && progressBridge.has(entry.parentUuid)) {
           entry.parentUuid = progressBridge.get(entry.parentUuid) ?? null
         }

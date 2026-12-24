@@ -89,12 +89,110 @@ export function writeTextContent(
 ): void {
   let toWrite = content
   if (endings === 'CRLF') {
-    // Normalize any existing CRLF to LF first so a new_string that already
-    // contains \r\n (raw model output) doesn't become \r\r\n after the join.
-    toWrite = content.replaceAll('\r\n', '\n').split('\n').join('\r\n')
+    toWrite = applyCrlfEndings(filePath, content, encoding)
   }
 
   writeFileSyncAndFlush_DEPRECATED(filePath, toWrite, { encoding })
+}
+
+/**
+ * CRLF preservation for mixed-ending files (upstream 2.1.339). The read side
+ * normalizes every CRLF to LF, so `content` here has lost the per-line
+ * ending information. When the on-disk file is NOT uniformly CRLF, rewriting
+ * every line as CRLF (the old majority-endings behavior) silently rewrites
+ * the endings of lines this edit never touched.
+ *
+ * Strategy: re-read the current on-disk content with endings intact and
+ * compare line-by-line (see preserveMixedLineEndings). Lines identical to
+ * the original keep the original line's ending; changed/inserted lines take
+ * the file's majority ending. Uniform CRLF files (and CRLF content the model
+ * supplied explicitly in a full-file Write) fall through to the plain join,
+ * which is a no-op for them. Any read failure (new file, unreadable) also
+ * falls through to the plain join.
+ */
+function applyCrlfEndings(
+  filePath: string,
+  content: string,
+  encoding: BufferEncoding,
+): string {
+  try {
+    const fs = getFsImplementation()
+    const { resolvedPath } = safeResolvePath(fs, filePath)
+    const raw = fs.readFileSync(resolvedPath, { encoding })
+    return preserveMixedLineEndings(raw, content)
+  } catch {
+    return content.replaceAll('\r\n', '\n').split('\n').join('\r\n')
+  }
+}
+
+/**
+ * Pure mixed-line-ending preservation used by writeTextContent.
+ * `originalRaw` is the on-disk content with endings intact; `updated` is the
+ * new content (CRLF-normalized by the read side, plus the edit). Lines that
+ * are unchanged keep their original ending; new/changed lines take the
+ * original file's majority ending.
+ */
+export function preserveMixedLineEndings(
+  originalRaw: string,
+  updated: string,
+): string {
+  const splitWithEndings = (s: string): { text: string; ending: string }[] => {
+    const parts: { text: string; ending: string }[] = []
+    let start = 0
+    for (let i = 0; i < s.length; i++) {
+      if (s[i] === '\n') {
+        const hasCr = i > start && s[i - 1] === '\r'
+        parts.push({
+          text: hasCr ? s.slice(start, i - 1) : s.slice(start, i),
+          ending: hasCr ? '\r\n' : '\n',
+        })
+        start = i + 1
+      }
+    }
+    if (start < s.length) {
+      parts.push({ text: s.slice(start), ending: '' })
+    }
+    return parts
+  }
+
+  const original = splitWithEndings(originalRaw)
+  const originalTexts = original.map(p => p.text)
+  const majorityEnding =
+    original.filter(p => p.ending === '\r\n').length >
+    original.filter(p => p.ending === '\n').length
+      ? '\r\n'
+      : '\n'
+
+  // Fast path: uniform endings — plain join is correct and preserves the
+  // previous behavior for uniformly-CRLF files.
+  const uniform = original.every(
+    p => p.ending === majorityEnding || p.ending === '',
+  )
+  if (uniform) {
+    return updated.replaceAll('\r\n', '\n').split('\n').join('\r\n')
+  }
+
+  const updatedLines = updated.replaceAll('\r\n', '\n').split('\n')
+  // Greedy in-order alignment: for each updated line, find the next unused
+  // original line with identical text; if found, reuse its ending. An edit
+  // typically touches a small region, so remainders stay aligned.
+  const used = new Array(original.length).fill(false)
+  let searchFrom = 0
+  const out: string[] = []
+  for (let i = 0; i < updatedLines.length; i++) {
+    const line = updatedLines[i]!
+    let ending = majorityEnding
+    for (let j = searchFrom; j < original.length; j++) {
+      if (!used[j] && originalTexts[j] === line) {
+        ending = original[j]!.ending === '' ? majorityEnding : original[j]!.ending
+        used[j] = true
+        searchFrom = j + 1
+        break
+      }
+    }
+    out.push(line + (i < updatedLines.length - 1 ? ending : ''))
+  }
+  return out.join('')
 }
 
 export function detectFileEncoding(filePath: string): BufferEncoding {
@@ -450,30 +548,17 @@ export function writeFileSyncAndFlush_DEPRECATED(
       logForDebugging(`Failed to clean up temp file: ${cleanupError}`)
     }
 
-    // Fallback to non-atomic write
-    logForDebugging(`Falling back to non-atomic write for ${targetPath}`)
-    try {
-      const fallbackOptions: {
-        encoding: BufferEncoding
-        flush: boolean
-        mode?: number
-      } = {
-        encoding: options.encoding,
-        flush: true,
-      }
-      // Only set mode for new files
-      if (!targetExists && options.mode !== undefined) {
-        fallbackOptions.mode = options.mode
-      }
-
-      fsWriteFileSync(targetPath, content, fallbackOptions)
-      logForDebugging(
-        `File ${targetPath} written successfully with non-atomic fallback`,
-      )
-    } catch (fallbackError) {
-      logForDebugging(`Non-atomic write also failed: ${fallbackError}`)
-      throw fallbackError
-    }
+    // No non-atomic fallback (upstream 2.1.354): a direct overwrite truncates
+    // the target first, so on network filesystems (sshfs/FUSE) where the
+    // temp-file rename fails, a failed or interrupted fallback write leaves
+    // an empty/corrupt file. Fail closed instead — the caller's original
+    // file is untouched and the error tells them to move the file local or
+    // fix the mount.
+    logForDebugging(
+      `Refusing non-atomic fallback write for ${targetPath} after atomic write failed`,
+      { level: 'error' },
+    )
+    throw atomicError
   }
 }
 

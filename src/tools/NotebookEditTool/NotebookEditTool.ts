@@ -17,6 +17,7 @@ import { parseCellId } from '../../utils/ui/images/notebook.js'
 import { checkWritePermissionForTool } from '../../utils/permissions/filesystem.js'
 import type { PermissionDecision } from '../../utils/permissions/PermissionResult.js'
 import { jsonParse, jsonStringify } from '../../utils/telemetry/slowOperations.js'
+import { stripBOM } from '../../utils/jsonRead.js'
 import { NOTEBOOK_EDIT_TOOL_NAME } from './constants.js'
 import { DESCRIPTION, PROMPT } from './prompt.js'
 import {
@@ -330,7 +331,10 @@ export const NotebookEditTool = buildTool({
       // any subsequent call() with the same file content.
       let notebook: NotebookContent
       try {
-        notebook = jsonParse(content) as NotebookContent
+        // BOM tolerance (CCNVFA Wave 4, upstream 2.1.327/330): notebooks
+        // saved with a UTF-8 BOM must still parse (validateInput already
+        // tolerates BOM via safeParseJSON; this raw-parse site did not).
+        notebook = jsonParse(stripBOM(content)) as NotebookContent
       } catch {
         return {
           data: {
@@ -423,7 +427,35 @@ export const NotebookEditTool = buildTool({
           targetCell.outputs = []
         }
         if (cell_type && cell_type !== targetCell.cell_type) {
+          // Invalid-save guard (CCNVFA Wave 4, upstream 2.1.332): turning
+          // a markdown cell with attachments into a code cell (or vice
+          // versa) writes an invalid notebook. Refuse attachment-bearing
+          // conversions; strip code-only fields when going code->markdown.
+          const cellLike = targetCell as NotebookCell & { attachments?: unknown; outputs?: unknown }
+          const hasAttachments =
+            cellLike.attachments != null &&
+            typeof cellLike.attachments === 'object' &&
+            Object.keys(cellLike.attachments as object).length > 0
+          if (cell_type === 'code' && hasAttachments) {
+            return {
+              data: {
+                new_source,
+                cell_type: cell_type ?? 'code',
+                language: 'python',
+                edit_mode: 'replace',
+                error: 'Refusing to change cell type: cell has attachments that are only valid on markdown cells. Delete the attachments first or keep the cell as markdown.',
+                cell_id,
+                notebook_path: fullPath,
+                original_file: '',
+                updated_file: '',
+              },
+            }
+          }
           targetCell.cell_type = cell_type
+          if (cell_type === 'markdown') {
+            delete (targetCell as { execution_count?: unknown }).execution_count
+            delete cellLike.outputs
+          }
         }
       }
       // Write back to file
@@ -442,7 +474,14 @@ export const NotebookEditTool = buildTool({
       })
       const data = {
         new_source,
-        cell_type: cell_type ?? 'code',
+        // Report the cell's real type after the edit (2.1.332), not the
+        // requested/default type.
+        cell_type:
+          (notebook.cells[cellIndex] as { cell_type?: string } | undefined)
+            ?.cell_type === 'markdown' ||
+            (edit_mode === 'insert' && cell_type === 'markdown')
+            ? 'markdown'
+            : 'code',
         language,
         edit_mode: edit_mode ?? 'replace',
         cell_id: new_cell_id || undefined,

@@ -26,6 +26,7 @@ import {
 import { EXIT_WORKTREE_TOOL_NAME } from './constants.js'
 import { getExitWorktreeToolPrompt } from './prompt.js'
 import { renderToolResultMessage, renderToolUseMessage } from './UI.js'
+import { getLiveSessionsInWorktree } from '../../utils/session/concurrentSessions.js'
 
 const inputSchema = lazySchema(() =>
   z.strictObject({
@@ -184,6 +185,63 @@ export const ExitWorktreeTool: Tool<InputSchema, Output> = buildTool({
         message:
           'No-op: there is no active EnterWorktree session to exit. This tool only operates on worktrees created by EnterWorktree in the current session — it will not touch worktrees created manually or in a previous session. No filesystem changes were made.',
         errorCode: 1,
+      }
+    }
+
+    // Upstream 2.1.330: another live session running inside this worktree
+    // must never lose it underneath itself. Refuse outright — even
+    // discard_changes does not override this guard (the other session's
+    // uncommitted work is not ours to discard). Checked regardless of
+    // discard_changes so there is no bypass.
+    if (input.action === 'remove') {
+      const liveSessions = await getLiveSessionsInWorktree(
+        session.worktreePath,
+      )
+      if (liveSessions.length > 0) {
+        const who = liveSessions
+          .map(s => `pid ${s.pid}${s.sessionId ? ` (session ${s.sessionId})` : ''}`)
+          .join(', ')
+        return {
+          result: false,
+          message: `Refusing to remove worktree at ${session.worktreePath}: another live session is working there (${who}). Coordinate with that session first, or use action: "keep" to preserve the worktree.`,
+          errorCode: 4,
+        }
+      }
+
+      // Upstream 2.1.301/304: a detached HEAD or commits with no upstream
+      // tracking branch are invisible to the changed-files/commits count
+      // below in the same way pushed work is, and removing the worktree
+      // deletes them permanently. Require discard_changes confirmation.
+      if (!input.discard_changes) {
+        const headState = await execFileNoThrow('git', [
+          '-C',
+          session.worktreePath,
+          'rev-parse',
+          '--abbrev-ref',
+          'HEAD',
+        ])
+        if (headState.code === 0 && headState.stdout.trim() === 'HEAD') {
+          return {
+            result: false,
+            message: `Worktree at ${session.worktreePath} is in detached HEAD state. Removing it will discard any commits made while detached. Confirm with the user, then re-invoke with discard_changes: true — or use action: "keep" to preserve the worktree.`,
+            errorCode: 5,
+          }
+        }
+        const upstream = await execFileNoThrow('git', [
+          '-C',
+          session.worktreePath,
+          'rev-parse',
+          '--abbrev-ref',
+          '--symbolic-full-name',
+          '@{u}',
+        ])
+        if (upstream.code !== 0) {
+          return {
+            result: false,
+            message: `Worktree branch at ${session.worktreePath} has no upstream tracking branch, so its commits may be unpushed. Removing the worktree will discard them permanently. Confirm with the user, then re-invoke with discard_changes: true — or use action: "keep" to preserve the worktree.`,
+            errorCode: 6,
+          }
+        }
       }
     }
 

@@ -1033,6 +1033,33 @@ export function isCwdChangingCmdlet(name: string): boolean {
 }
 
 /**
+ * Builtin `cd` forms that change cwd without naming a cmdlet (2.1.149):
+ *   cd..        (no space, parent dir - cmd.exe/PowerShell builtin)
+ *   cd\         (backslash form)
+ *   cd~         (home dir)
+ *   cd:         / drive forms (cd C:, cd D:\...)
+ *   cd: ~ forms with colon separator
+ * These were parsed as unknown command names by the AST, so compound
+ * cwd-desync checks (cd + read/write) missed them. Detect by raw name.
+ */
+export function isBuiltinCdForm(name: string): boolean {
+  const n = name.trim().toLowerCase()
+  if (n === 'cd..' || n === 'cd\\' || n === 'cd~') return true
+  if (/^cd:[\\/~]?[a-z0-9_\\\/.~-]*$/i.test(n)) return true
+  if (/^[a-z]:$/i.test(n)) return true // bare drive form: C:
+  return false
+}
+
+/**
+ * Combined cwd-changing test: canonical cmdlet (isCwdChangingCmdlet)
+ * OR builtin cd form (isBuiltinCdForm). Use this at compound-command
+ * call sites so `cd..; Get-Content x` cannot desync validation cwd.
+ */
+export function isCwdChangingCommandName(name: string): boolean {
+  return isCwdChangingCmdlet(name) || isBuiltinCdForm(name)
+}
+
+/**
  * Checks if a command name (after alias resolution) is a safe output cmdlet.
  */
 export function isSafeOutputCommand(name: string): boolean {
@@ -1226,7 +1253,7 @@ export function isReadOnlyCommand(
   )
   if (totalCommands > 1) {
     const hasCd = segments.some(seg =>
-      seg.commands.some(cmd => isCwdChangingCmdlet(cmd.name)),
+      seg.commands.some(cmd => isCwdChangingCommandName(cmd.name)),
     )
     if (hasCd) {
       return false

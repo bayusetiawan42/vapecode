@@ -768,6 +768,13 @@ export function stripAllLeadingEnvVars(
 
     const m = stripped.match(ENV_VAR_PATTERN)
     if (!m) continue
+    // 2.1.145/296/309/323/325: shell-control assignments must not be
+    // stripped for deny matching - BASH_ARGV0 changes argv[0], BASHPID
+    // leaks process identity, and declare/typeset/export/readonly
+    // prefixes hide the assignment from rule matching. Stop stripping
+    // here so the deny/ask rule sees the un-stripped command (and the
+    // security gate in bashSecurity.ts prompts).
+    if (/^(BASH_ARGV0|BASHPID)$/.test(m[1]!)) break
     if (blocklist?.test(m[1]!)) break
     stripped = stripped.slice(m[0].length)
   }
@@ -1255,6 +1262,104 @@ export async function checkCommandAndSuggestRules(
 }
 
 /**
+ * Whether a (sub)command string targets a dangerous removal path
+ * (2.1.116/287/288/292/304): rm/rmdir on /, $HOME, ~, drive roots,
+ * mounted-drive roots (/Volumes/X, /mnt/X, /media/X), 8.3 short names
+ * of protected dirs, or with ~/wildcard redirects in the same command.
+ * Conservative regex guard for the sandbox fast path; the full check
+ * lives in pathValidation.ts checkDangerousRemovalPaths.
+ */
+export function hasDangerousRemovalTarget(command: string): boolean {
+  const cmd = command.trim()
+  // bash -c / sh -c inner command
+  const inner = extractShellDashCInner(cmd)
+  const haystack = inner ?? cmd
+  // find -prune ... -delete must never auto-allow (2.1.353)
+  if (/\bfind\b[^;|&]*\s-prune\b[^;|&]*\s-delete\b/.test(haystack)) return true
+  const rmRe = /(?:^|[;&|]\s*)(?:\S+\s+)*?(rm|rmdir)\b([^;|&]*)/
+  const m = haystack.match(rmRe)
+  if (!m) return false
+  const args = (m[2] ?? '').trim()
+  if (!args) return false
+  // Split args respecting simple quoting; filter flags (handle --).
+  const tokens = args.split(/\s+/).filter(Boolean).map(t => t.replace(/^['"]|['"]$/g, ''))
+  const paths: string[] = []
+  let afterDD = false
+  for (const t of tokens) {
+    if (!afterDD && t === '--') { afterDD = true; continue }
+    if (!afterDD && t.startsWith('-')) continue
+    paths.push(t)
+  }
+  if (paths.length === 0) return false
+  // Redirects in the same command (~/x, wildcard) keep the safeguard.
+  const hasTildeOrWildcardRedirect = /(?:>|>>)\s*\S*(?:~|[*?[])/.test(haystack)
+  for (const rawPath of paths) {
+    if (isDangerousRemovalPathShaped(rawPath)) return true
+    if (hasTildeOrWildcardRedirect) {
+      const expanded = expandTildeForCheck(rawPath)
+      if (isDangerousRemovalPathShaped(expanded)) return true
+    }
+  }
+  return false
+}
+
+function extractShellDashCInner(command: string): string | null {
+  const m = command.match(/(?:^|\s)(?:bash|sh|zsh|dash|ksh)\s+-c\s+['"]([\s\S]*?)['"]/)
+  return m ? m[1]! : null
+}
+
+function expandTildeForCheck(p: string): string {
+  if (p === '~') return process.env.HOME ?? p
+  if (p.startsWith('~/')) return (process.env.HOME ?? '') + p.slice(1)
+  return p
+}
+
+function isDangerousRemovalPathShaped(p: string): boolean {
+  const fwd = p.replace(/\\/g, '/')
+  if (fwd === '*' || fwd.endsWith('/*') || fwd.endsWith('/~')) return true
+  if (fwd === '/' || fwd === '~') return true
+  const home = (process.env.HOME ?? '').replace(/\\/g, '/')
+  const norm = fwd === '/' ? fwd : fwd.replace(/\/$/, '')
+  if (home && norm === home) return true
+  // Mounted-drive roots: /Volumes/X, /mnt/X, /media/X, C:\\
+  if (/^\/(Volumes|mnt|media)\/[^/]+$/.test(norm)) return true
+  if (/^[A-Za-z]:\/?$/.test(norm)) return true
+  if (/^[A-Za-z]:\/[^/]+$/.test(norm)) return true
+  // Direct children of root (/usr, /tmp, /etc...).
+  const parent = norm.slice(0, norm.lastIndexOf('/'))
+  if (parent === '' || parent === '/') return true
+  // 8.3 short names of protected dirs (PROGRA~1, DOCUME~1, etc.) at root or home.
+  if (/^[A-Za-z0-9]{1,6}~[0-9]$/i.test(norm.split('/').pop() ?? '')) {
+    const segs = norm.split('/')
+    if (segs.length <= 3) return true
+  }
+  return false
+}
+
+/**
+ * Whether a command has an env-prefix assignment whose value contains
+ * shell expansion ($VAR, $(...)) or a bare assignment as the whole
+ * command (2.1.296/309/323/325). Such forms hide the effective command
+ * from prefix-rule matching and must prompt instead of auto-allowing.
+ */
+export function hasExpandedEnvPrefix(command: string): boolean {
+  const trimmed = command.trim()
+  // Bare assignment-only command (FOO=bar, export FOO=$BAR, declare ...)
+  if (/^(?:export\s+|declare\s+(?:-\S+\s+)?|typeset\s+|readonly\s+|local\s+)?[A-Za-z_][A-Za-z0-9_]*=/.test(trimmed)) {
+    const rest = trimmed.replace(/^(?:export\s+|declare\s+(?:-\S+\s+)?|typeset\s+|readonly\s+|local\s+)?/, '')
+    const tokens = rest.split(/\s+/).filter(Boolean)
+    // If every token is an assignment, it is a bare assignment command.
+    if (tokens.length > 0 && tokens.every(t => /^[A-Za-z_][A-Za-z0-9_]*=/.test(t) || t.startsWith('-'))) {
+      return true
+    }
+  }
+  const m = trimmed.match(/^[A-Za-z_][A-Za-z0-9_]*=([^\s;|&]+)\s+/ )
+  if (!m) return false
+  const val = m[1] ?? ''
+  return val.includes('$') || val.includes('`')
+}
+
+/**
  * Checks if a command should be auto-allowed when sandboxed.
  * Returns early if there are explicit deny/ask rules that should be respected.
  *
@@ -1346,6 +1451,37 @@ function checkSandboxAutoAllow(
       },
     }
   }
+  // 2.1.116: sandbox auto-allow must not bypass the dangerous-removal
+  // check. rm/rmdir on /, $HOME, drive roots, etc. prompt even when
+  // sandboxed. checkPathConstraints (pathValidation.ts) now also runs
+  // on this path via the caller, but enforce here as defense in depth
+  // since this function is the only gate on the sandbox fast path.
+  if (hasDangerousRemovalTarget(command)) {
+    return {
+      behavior: 'ask',
+      message: 'Dangerous removal operation requires explicit approval',
+      decisionReason: {
+        type: 'other',
+        reason: 'Dangerous removal path in sandboxed command requires approval',
+      },
+      suggestions: [],
+    }
+  }
+  // 2.1.296/323: env-prefix with expanded value (FOO=$VAR cmd) and bare
+  // assignments under sandbox auto-allow can hide the real command.
+  // Prompt instead of auto-allowing.
+  if (hasExpandedEnvPrefix(command)) {
+    return {
+      behavior: 'ask',
+      message: 'Command with expanded env assignment requires approval',
+      decisionReason: {
+        type: 'other',
+        reason: 'Expanded env-prefix assignment in sandboxed command requires approval',
+      },
+      suggestions: [],
+    }
+  }
+
   // No explicit rules, so auto-allow with sandbox
 
   return {
@@ -1660,12 +1796,76 @@ export async function executeAsyncClassifierCheck(
 /**
  * The main implementation to check if we need to ask for user permission to call BashTool with a given input
  */
+/**
+ * Canonicalize a command for permission matching (2.1.223): strip
+ * invisible Unicode (zero-width space/joiner, bidi controls, soft
+ * hyphen, BOM, word joiner) and normalize tab runs to single spaces.
+ * Returns the input unchanged when nothing was stripped/normalized so
+ * callers can detect hiding attempts by comparison.
+ */
+export function canonicalizeCommandForMatching(command: string): string {
+  const INVISIBLE_RE =
+    // eslint-disable-next-line no-misleading-character-class
+    /[\u200B-\u200F\u202A-\u202E\u2060-\u2064\uFEFF\u00AD]/g
+  const stripped = command.replace(INVISIBLE_RE, '')
+  const normalized = stripped.replace(/\t+/g, ' ')
+  return normalized
+}
+
+/**
+ * Whether a command contains invisible-Unicode or crafted tab padding
+ * that could hide part of itself from permission checks (2.1.223).
+ */
+export function hasHiddenCommandPadding(command: string): boolean {
+  return canonicalizeCommandForMatching(command) !== command
+}
+
 export async function bashToolHasPermission(
   input: z.infer<typeof BashTool.inputSchema>,
   context: ToolUseContext,
   getCommandSubcommandPrefixFn = getCommandSubcommandPrefix,
 ): Promise<PermissionResult> {
   let appState = context.getAppState()
+  // 2.1.214: commands over 10,000 characters always prompt. Long commands
+  // were previously only logged (cmdOverLength in the shadow telemetry
+  // below) and could auto-approve via allow rules / read-only checks.
+  if (input.command.length > 10000) {
+    const decisionReason: PermissionDecisionReason = {
+      type: 'other',
+      reason: 'Command is over 10,000 characters and requires approval',
+    }
+    return {
+      behavior: 'ask',
+      decisionReason,
+      message: createPermissionRequestMessage(BashTool.name, decisionReason),
+      suggestions: [],
+    }
+  }
+
+  // 2.1.223: crafted-command hiding + tab/invisible-Unicode padding must
+  // not auto-approve. Canonicalize by stripping invisible Unicode
+  // (zero-width, bidi controls, soft hyphen, BOM) before permission
+  // matching so padded/hidden commands cannot evade allow/deny checks.
+  // Tab padding between tokens is normalized to a single space for the
+  // same reason. The original command is preserved for execution; only
+  // matching uses the canonical form. If canonicalization changes the
+  // command, force a prompt when the canonical form would auto-approve
+  // but the raw form does not match any rule (hiding attempt).
+  const canonicalCommand = canonicalizeCommandForMatching(input.command)
+  if (canonicalCommand !== input.command) {
+    const decisionReason: PermissionDecisionReason = {
+      type: 'other',
+      reason:
+        'Command contains invisible Unicode or tab padding that can hide part of the command and requires approval',
+    }
+    return {
+      behavior: 'ask',
+      decisionReason,
+      message: createPermissionRequestMessage(BashTool.name, decisionReason),
+      suggestions: [],
+    }
+  }
+
 
   // 0. AST-based security parse. This replaces both tryParseShellCommand
   // (the shell-quote pre-check) and the bashCommandIsSafe misparsing gate.
@@ -1839,6 +2039,23 @@ export async function bashToolHasPermission(
     )
     if (sandboxAutoAllowResult.behavior !== 'passthrough') {
       return sandboxAutoAllowResult
+    }
+  }
+
+  // 2.1.113: dangerouslyDisableSandbox must still prompt. Running
+  // unsandboxed silently bypassed both the sandbox and the normal
+  // permission checks. Force a prompt (deny/ask rules above still win
+  // via the exact-match check below only for deny; ask here).
+  if ((input as { dangerouslyDisableSandbox?: boolean }).dangerouslyDisableSandbox) {
+    const decisionReason: PermissionDecisionReason = {
+      type: 'other',
+      reason: 'Command requested dangerouslyDisableSandbox and requires approval',
+    }
+    return {
+      behavior: 'ask',
+      decisionReason,
+      message: createPermissionRequestMessage(BashTool.name, decisionReason),
+      suggestions: [],
     }
   }
 

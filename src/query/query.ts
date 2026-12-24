@@ -10,7 +10,11 @@ import {
   isAutoCompactEnabled,
   type AutoCompactTrackingState,
 } from '../services/compact/autoCompact.js'
-import { buildPostCompactMessages } from '../services/compact/compact.js'
+import {
+  buildPostCompactMessages,
+  notePostCompactPtl,
+  postCompactPtlRetryAllowed,
+} from '../services/compact/compact.js'
 /* eslint-disable @typescript-eslint/no-require-imports */
 const reactiveCompact = feature('REACTIVE_COMPACT')
   ? (require('../services/compact/reactiveCompact.js') as typeof import('../services/compact/reactiveCompact.js'))
@@ -210,6 +214,8 @@ type State = {
   maxOutputTokensOverride: number | undefined
   pendingToolUseSummary: Promise<ToolUseSummaryMessage | null> | undefined
   stopHookActive: boolean | undefined
+  // Consecutive Stop-hook blocks this turn (upstream 2.1.143 cap: 8).
+  stopHookBlockCount?: number
   turnCount: number
   // Why the previous iteration continued. Undefined on first iteration.
   // Lets tests assert recovery paths fired without inspecting message contents.
@@ -1079,6 +1085,12 @@ async function* queryLoop(
         lastMessage?.type === 'assistant' &&
         lastMessage.isApiErrorMessage &&
         isPromptTooLongMessage(lastMessage)
+      // Clean turn (real assistant reply, not a withheld PTL): reset the
+      // post-compact PTL retry budget so a later unrelated overflow gets
+      // its own bounded retries (upstream 2.1.284 semantics).
+      if (!isWithheld413 && lastMessage?.type === 'assistant') {
+        notePostCompactPtl(false)
+      }
       // Media-size rejections (image/PDF/many-image) are recoverable via
       // reactive compact's strip-retry. Unlike PTL, media errors skip the
       // collapse drain — collapse doesn't strip images. mediaRecoveryEnabled
@@ -1125,8 +1137,19 @@ async function* queryLoop(
         }
       }
       if ((isWithheld413 || isWithheldMedia) && reactiveCompact) {
+        // CCNVFA (upstream 2.1.284): a post-compact PTL gets a bounded
+        // second re-compact instead of surfacing immediately. The
+        // predicate caps total post-compact retries (reset on clean
+        // turns); media errors do not consume the PTL budget.
+        if (isWithheld413) {
+          notePostCompactPtl(true)
+        }
+        const allowPostCompactRetry =
+          isWithheld413 &&
+          state.transition?.reason === 'reactive_compact_retry' &&
+          postCompactPtlRetryAllowed()
         const compacted = await reactiveCompact.tryReactiveCompact({
-          hasAttempted: hasAttemptedReactiveCompact,
+          hasAttempted: hasAttemptedReactiveCompact && !allowPostCompactRetry,
           querySource,
           aborted: toolUseContext.abortController.signal.aborted,
           messages: messagesForQuery,
@@ -1288,6 +1311,19 @@ async function* queryLoop(
       }
 
       if (stopHookResult.blockingErrors.length > 0) {
+        // Upstream 2.1.143: a Stop hook that blocks every turn loops
+        // forever, burning tokens. Cap consecutive blocks at 8, then let
+        // the turn end (the blocking errors are already surfaced as
+        // messages above, so the user sees why).
+        const MAX_CONSECUTIVE_STOP_HOOK_BLOCKS = 8
+        const blockCount = (state.stopHookBlockCount ?? 0) + 1
+        if (blockCount > MAX_CONSECUTIVE_STOP_HOOK_BLOCKS) {
+          logForDebugging(
+            `Stop hooks blocked ${MAX_CONSECUTIVE_STOP_HOOK_BLOCKS} times in a row; ending turn to break the loop`,
+            { level: 'warn' },
+          )
+          return { reason: 'stop_hook_blocking' }
+        }
         const next: State = {
           messages: [
             ...messagesForQuery,
@@ -1306,6 +1342,7 @@ async function* queryLoop(
           maxOutputTokensOverride: undefined,
           pendingToolUseSummary: undefined,
           stopHookActive: true,
+          stopHookBlockCount: blockCount,
           turnCount,
           transition: { reason: 'stop_hook_blocking' },
         }

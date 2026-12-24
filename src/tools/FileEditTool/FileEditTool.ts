@@ -32,7 +32,8 @@ import {
 import { logFileOperation } from '../../utils/filePersistence/fileOperationAnalytics.js'
 import {
   type LineEndingType,
-  readFileSyncWithMetadata,
+  readFileSyncWithMetadataForEdit,
+  refuseNonUtf8EditTarget,
 } from '../../utils/filePersistence/fileRead.js'
 import { formatFileSize } from '../../utils/ui/format.js'
 import { getFsImplementation } from '../../utils/filePersistence/fsOperations.js'
@@ -211,6 +212,31 @@ export const FileEditTool = buildTool({
         fileBuffer[1] === 0xfe
           ? 'utf16le'
           : 'utf8'
+      // UTF-16BE has no BufferEncoding (2.1.296/299): refuse explicitly.
+      if (
+        fileBuffer.length >= 2 &&
+        fileBuffer[0] === 0xfe &&
+        fileBuffer[1] === 0xff
+      ) {
+        return {
+          result: false,
+          behavior: 'ask',
+          message: `Cannot edit ${file_path}: This file is UTF-16BE, which cannot be edited without corrupting it. Convert it to UTF-8 first (e.g. with iconv), then edit.`,
+          errorCode: 12,
+        }
+      }
+      // Upstream 2.1.296/299 + 2.1.333: refuse files we cannot round-trip
+      // (odd-byte UTF-16LE, non-UTF-8 legacy encodings) instead of decoding
+      // lossily and writing the corruption back.
+      const refusal = refuseNonUtf8EditTarget(fileBuffer, encoding)
+      if (refusal !== null) {
+        return {
+          result: false,
+          behavior: 'ask',
+          message: `Cannot edit ${file_path}: ${refusal}`,
+          errorCode: 11,
+        }
+      }
       fileContent = fileBuffer.toString(encoding).replaceAll('\r\n', '\n')
     } catch (e) {
       if (isENOENT(e)) {
@@ -604,7 +630,13 @@ function readFileForEdit(absoluteFilePath: string): {
 } {
   try {
     // eslint-disable-next-line custom-rules/no-sync-fs
-    const meta = readFileSyncWithMetadata(absoluteFilePath)
+    const meta = readFileSyncWithMetadataForEdit(absoluteFilePath)
+    // Belt-and-suspenders (2.1.296/299, 2.1.333): validateInput already
+    // refused, but the file may have changed between validation and call.
+    const refusal = refuseNonUtf8EditTarget(meta.rawBuffer, meta.encoding)
+    if (refusal !== null) {
+      throw new Error(`Cannot edit ${absoluteFilePath}: ${refusal}`)
+    }
     return {
       content: meta.content,
       fileExists: true,

@@ -103,6 +103,14 @@ export const GlobTool = buildTool({
       }
 
       let stats
+    // 2.1.260: defer the on-disk existence probe until after the
+    // permission decision. Probing first leaked path existence to
+    // denied callers and raced the check. checkPermissions runs before
+    // call() in the tool pipeline after validateInput passes, so return
+    // valid here and let call() surface the not-found error (as Read
+    // does) once permission is decided.
+    return { result: true }
+    // eslint-disable-next-line no-unreachable
       try {
         stats = await fs.stat(absolutePath)
       } catch (e: unknown) {
@@ -152,6 +160,26 @@ export const GlobTool = buildTool({
     return filenames.join('\n')
   },
   async call(input, { abortController, getAppState, globLimits }) {
+    // 2.1.260: path-existence probe moved here (post-permission).
+    // validateInput no longer stats the path before the permission
+    // decision; surface not-found from call() instead, as Read does.
+    if (input.path) {
+      const fsImpl = getFsImplementation()
+      const absPath = expandPath(input.path)
+      if (!absPath.startsWith('\\\\') && !absPath.startsWith('//')) {
+        try {
+          const stats = await fsImpl.stat(absPath)
+          if (!stats.isDirectory()) {
+            throw new Error(`Path is not a directory: ${input.path}`)
+          }
+        } catch (e) {
+          if (isENOENT(e)) {
+            throw new Error(`Directory does not exist: ${input.path}. ${FILE_NOT_FOUND_CWD_NOTE} ${getCwd()}.`)
+          }
+          throw e
+        }
+      }
+    }
     const start = Date.now()
     const appState = getAppState()
     const limit = globLimits?.maxResults ?? 100

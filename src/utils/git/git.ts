@@ -24,6 +24,16 @@ import { whichSync } from '../shell/which.js'
 
 const GIT_ROOT_NOT_FOUND = Symbol('git-root-not-found')
 
+/**
+ * Slow `git status` bound (upstream 2.1.333–345): a stuck status (huge repo
+ * scan, network/sshfs working tree, lock contention) otherwise hangs the
+ * first prompt / subagent spawn / `-p` / quit-resume for up to the 10-minute
+ * exec default. ~30s is generous for any healthy status; on timeout the
+ * callers above treat the result as unknown (empty/fail-closed), never as
+ * confirmed-clean. Intentional git mutations keep their own timeouts.
+ */
+export const GIT_STATUS_TIMEOUT_MS = 30_000
+
 const findGitRootImpl = memoizeWithLRU(
   (startPath: string): string | typeof GIT_ROOT_NOT_FOUND => {
     const startTime = Date.now()
@@ -360,9 +370,16 @@ export const getIsClean = async (options?: {
   if (options?.ignoreUntracked) {
     args.push('-uno')
   }
-  const { stdout } = await execFileNoThrow(gitExe(), args, {
+  const { stdout, code } = await execFileNoThrow(gitExe(), args, {
     preserveOutputOnError: false,
+    // Upstream 2.1.333–345: bound slow `git status` (~30s) instead of the
+    // 10-minute default in execFileNoThrow.
+    timeout: GIT_STATUS_TIMEOUT_MS,
   })
+  // Batch-6 finding: a FAILED git status (lock, corrupt index, timeout)
+  // produced empty stdout and read as "clean" — the dangerous answer.
+  // Report not-clean (fail-closed) so callers prompt instead of proceeding.
+  if (code !== 0) return false
   return stdout.trim().length === 0
 }
 
@@ -372,6 +389,7 @@ export const getChangedFiles = async (): Promise<string[]> => {
     ['--no-optional-locks', 'status', '--porcelain'],
     {
       preserveOutputOnError: false,
+      timeout: GIT_STATUS_TIMEOUT_MS,
     },
   )
   return stdout
@@ -392,6 +410,7 @@ export const getFileStatus = async (): Promise<GitFileStatus> => {
     ['--no-optional-locks', 'status', '--porcelain'],
     {
       preserveOutputOnError: false,
+      timeout: GIT_STATUS_TIMEOUT_MS,
     },
   )
 

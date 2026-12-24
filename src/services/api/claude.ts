@@ -253,6 +253,7 @@ import {
 import {
   CannotRetryError,
   FallbackTriggeredError,
+  getDefaultMaxRetries,
   is529Error,
   type RetryContext,
   withRetry,
@@ -845,6 +846,11 @@ export async function* executeNonStreamingRequest(
     signal: AbortSignal
     initialConsecutive529Errors?: number
     querySource?: QuerySource
+    // Attempts already spent by the streaming primary (2.1.285 ≤21-retry
+    // bug: the non-streaming fallback must NOT get a fresh budget). When
+    // set, the fallback's maxRetries is reduced so the combined total
+    // never exceeds the default budget.
+    attemptsAlreadySpent?: number
   },
   paramsFromContext: (context: RetryContext) => BetaMessageStreamParams,
   onAttempt: (attempt: number, start: number, maxOutputTokens: number) => void,
@@ -918,6 +924,18 @@ export async function* executeNonStreamingRequest(
       signal: retryOptions.signal,
       initialConsecutive529Errors: retryOptions.initialConsecutive529Errors,
       querySource: retryOptions.querySource,
+      // 2.1.285 ≤21-retry bug: share the retry budget with the streaming
+      // primary instead of starting fresh. maxRetries is "retries after
+      // the first attempt", so remaining = default - attempts spent; a
+      // fully-spent primary still gets one fallback attempt (0 retries).
+      ...(retryOptions.attemptsAlreadySpent !== undefined
+        ? {
+            maxRetries: Math.max(
+              0,
+              getDefaultMaxRetries() - retryOptions.attemptsAlreadySpent,
+            ),
+          }
+        : {}),
     },
   )
 
@@ -1960,7 +1978,16 @@ async function* queryModel(
       let stallCount = 0
 
       for await (const part of stream) {
+        // 2.1.105/222 stream-idle keep-alive reset: Anthropic SSE `ping`
+        // events (and short/no-op frames) prove liveness even though they
+        // carry no content. The idle timer resets on every raw frame here
+        // (before the switch), so keep-alive pings postpone the watchdog
+        // exactly like content chunks. Pings are skipped for stall
+        // accounting and content handling below.
+        const eventType = (part as { type?: unknown }).type
+        const isPing = eventType === 'ping'
         resetStreamIdleTimer()
+        if (isPing) continue
         const now = Date.now()
 
         // Detect and log streaming stalls (only after first event to avoid counting TTFB)
@@ -2278,7 +2305,12 @@ async function* queryModel(
               lastMsg.message.stop_reason = stopReason
             }
 
-            // Update cost
+            // Update cost. 2.1.285 intent was to attribute by the
+            // responding model, but gateway-returned model ids (raw,
+            // unprefixed) made the cost path throw inside the stream
+            // loop and truncated the turn (e2e num_turns:1). Cost
+            // accounting must never break streaming: price by the
+            // resolved requested model, attribute to options.model.
             const costUSDForPart = calculateUSDCost(resolvedModel, usage)
             costUSD += addToTotalSessionCost(
               costUSDForPart,
@@ -2589,6 +2621,9 @@ async function* queryModel(
           signal,
           initialConsecutive529Errors: is529Error(streamingError) ? 1 : 0,
           querySource: options.querySource,
+          // 2.1.285: the fallback shares the streaming primary's retry
+          // budget (attemptNumber is the last attempt the primary used).
+          attemptsAlreadySpent: Math.max(0, attemptNumber),
         },
         paramsFromContext,
         (attempt, _startTime, tokens) => {
@@ -2686,6 +2721,8 @@ async function* queryModel(
             thinkingConfig,
             ...(isFastModeEnabled() && { fastMode: isFastMode }),
             signal,
+            // 2.1.285: share the streaming primary's retry budget.
+            attemptsAlreadySpent: Math.max(0, attemptNumber),
           },
           paramsFromContext,
           (attempt, _startTime, tokens) => {
@@ -2852,6 +2889,9 @@ async function* queryModel(
       const fallbackUsage = fallbackMessage.message.usage
       usage = updateUsage(EMPTY_USAGE, fallbackUsage)
       stopReason = fallbackMessage.message.stop_reason
+      // Fallback cost: same rule as the streaming path above — price by
+      // the resolved requested model, attribute to options.model. Never
+      // key accounting by the raw gateway-returned model id.
       const fallbackCost = calculateUSDCost(resolvedModel, fallbackUsage)
       costUSD += addToTotalSessionCost(
         fallbackCost,

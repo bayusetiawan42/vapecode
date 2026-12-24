@@ -724,7 +724,20 @@ export function getAssistantMessageFromError(
     error.status === 400 &&
     error.message.includes('unexpected `tool_use_id` found in `tool_result`')
   ) {
+    // 2.1.274: heal or surface /rewind — never an infinite retry loop.
+    // ensureToolResultPairing already strips orphan tool_results before
+    // send and the bridge drops orphans in message conversion, so reaching
+    // here means a new corruption path. Give the user the recovery path
+    // (like the duplicate-id branch below) instead of only logging.
     logEvent('tengu_unexpected_tool_result', {})
+    const rewindInstruction = getIsNonInteractiveSession()
+      ? ''
+      : ' Run /rewind to recover the conversation (an orphaned tool result was removed automatically on the next attempt if possible).'
+    return createAssistantAPIErrorMessage({
+      content: `API Error: 400 unexpected tool_use_id in conversation history.${rewindInstruction}`,
+      error: 'invalid_request',
+      errorDetails: error.message,
+    })
   }
 
   // Duplicate tool_use IDs (CC-1212). ensureToolResultPairing strips these

@@ -277,7 +277,9 @@ export function MarkdownTable({
   function renderVerticalFormat(): string {
     const lines_2: string[] = [];
     const headers = token.header.map(h => getPlainText(h.tokens));
-    const separatorWidth = Math.min(terminalWidth - 1, 40);
+    // Upstream 2.1.229: clamp >= 0 — a very narrow terminal makes
+    // terminalWidth - 1 negative and '─'.repeat(negative) throws.
+    const separatorWidth = Math.max(0, Math.min(terminalWidth - 1, 40));
     const separator = '─'.repeat(separatorWidth);
     // Small indent for wrapped lines (just 2 spaces)
     const wrapIndent = '  ';

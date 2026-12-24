@@ -538,7 +538,16 @@ async function applySnapshot(
   state: FileHistoryState,
   targetSnapshot: FileHistorySnapshot,
 ): Promise<string[]> {
+  // Two-phase apply (upstream 2.1.331/333): a failed restore must abort the
+  // whole rewind BEFORE any file is deleted. Previously deletions ran inline
+  // and continued after a failed restore, destroying files the snapshot said
+  // should exist (data loss). Phase 1 restores every file that has a backup;
+  // phase 2 (deletions) runs only when phase 1 completed without error.
   const filesChanged: string[] = []
+  const pendingDeletions: string[] = []
+  let restoreFailed = false
+
+  // Phase 1: restore all files that existed at the target version.
   for (const trackingPath of state.trackedFiles) {
     try {
       const filePath = maybeExpandFilePath(trackingPath)
@@ -556,19 +565,14 @@ async function applySnapshot(
         logEvent('tengu_file_history_rewind_restore_file_failed', {
           dryRun: false,
         })
+        restoreFailed = true
         continue
       }
 
       if (backupFileName === null) {
-        // File did not exist at the target version; delete it if present.
-        try {
-          await unlink(filePath)
-          logForDebugging(`FileHistory: [Rewind] Deleted ${filePath}`)
-          filesChanged.push(filePath)
-        } catch (e: unknown) {
-          if (!isENOENT(e)) throw e
-          // Already absent; nothing to do.
-        }
+        // File did not exist at the target version — defer deletion to
+        // phase 2 so a failed restore elsewhere aborts it.
+        pendingDeletions.push(filePath)
         continue
       }
 
@@ -581,10 +585,37 @@ async function applySnapshot(
         filesChanged.push(filePath)
       }
     } catch (error) {
+      restoreFailed = true
       logError(error)
       logEvent('tengu_file_history_rewind_restore_file_failed', {
         dryRun: false,
       })
+    }
+  }
+
+  if (restoreFailed) {
+    logError(
+      new Error(
+        'FileHistory: [Rewind] aborted deletions because a restore failed; files that did not exist at the target version were left in place',
+      ),
+    )
+    return filesChanged
+  }
+
+  // Phase 2: delete files that did not exist at the target version.
+  for (const filePath of pendingDeletions) {
+    try {
+      await unlink(filePath)
+      logForDebugging(`FileHistory: [Rewind] Deleted ${filePath}`)
+      filesChanged.push(filePath)
+    } catch (e: unknown) {
+      if (!isENOENT(e)) {
+        logError(e)
+        logEvent('tengu_file_history_rewind_restore_file_failed', {
+          dryRun: false,
+        })
+      }
+      // ENOENT: already absent; nothing to do.
     }
   }
   return filesChanged

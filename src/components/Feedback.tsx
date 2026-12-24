@@ -91,20 +91,27 @@ export function redactSensitiveInfo(text: string): string {
   // eslint-disable-next-line custom-rules/no-lookbehind-regex -- same as above
   /(?<![A-Za-z0-9])([a-z0-9-]+@[a-z0-9-]+\.iam\.gserviceaccount\.com)(?![A-Za-z0-9])/g, '[REDACTED_GCP_SERVICE_ACCOUNT]');
 
-  // Generic API keys in headers
-  redacted = redacted.replace(/(["']?x-api-key["']?\s*[:=]\s*["']?)[^"',\s)}\]]+/gi, '$1[REDACTED_API_KEY]');
+  // Generic API keys in headers. CCNVFA glue: the value charset must
+  // not stop at `)`/`,`/`]` — real tokens can contain those (and
+  // %-encoded sequences); stopping early left a leaking tail. Exclude
+  // only whitespace and quote delimiters.
+  redacted = redacted.replace(/(["']?x-api-key["']?\s*[:=]\s*["']?)[^"'\s]+/gi, '$1[REDACTED_API_KEY]');
 
-  // Authorization headers and Bearer tokens
-  redacted = redacted.replace(/(["']?authorization["']?\s*[:=]\s*["']?(bearer\s+)?)[^"',\s)}\]]+/gi, '$1[REDACTED_TOKEN]');
+  // Authorization headers and Bearer/Basic tokens (same charset fix).
+  redacted = redacted.replace(/(["']?authorization["']?\s*[:=]\s*["']?(?:bearer|basic)\s+)[^"'\s]+/gi, '$1[REDACTED_TOKEN]');
+  redacted = redacted.replace(/(["']?authorization["']?\s*[:=]\s*["']?)[^"'\s]+/gi, '$1[REDACTED_TOKEN]');
+
+  // URL passwords: scheme://user:pass@host — redact the password part.
+  redacted = redacted.replace(/(\b[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^/\s:@]+:)[^/\s@]+@/g, '$1[REDACTED]@');
 
   // AWS environment variables
-  redacted = redacted.replace(/(AWS[_-][A-Za-z0-9_]+\s*[=:]\s*)["']?[^"',\s)}\]]+["']?/gi, '$1[REDACTED_AWS_VALUE]');
+  redacted = redacted.replace(/(AWS[_-][A-Za-z0-9_]+\s*[=:]\s*)["']?[^"'\s]+["']?/gi, '$1[REDACTED_AWS_VALUE]');
 
   // GCP environment variables
-  redacted = redacted.replace(/(GOOGLE[_-][A-Za-z0-9_]+\s*[=:]\s*)["']?[^"',\s)}\]]+["']?/gi, '$1[REDACTED_GCP_VALUE]');
+  redacted = redacted.replace(/(GOOGLE[_-][A-Za-z0-9_]+\s*[=:]\s*)["']?[^"'\s]+["']?/gi, '$1[REDACTED_GCP_VALUE]');
 
   // Environment variables with keys
-  redacted = redacted.replace(/((API[-_]?KEY|TOKEN|SECRET|PASSWORD)\s*[=:]\s*)["']?[^"',\s)}\]]+["']?/gi, '$1[REDACTED]');
+  redacted = redacted.replace(/((API[-_]?KEY|TOKEN|SECRET|PASSWORD)\s*[=:]\s*)["']?[^"'\s]+["']?/gi, '$1[REDACTED]');
   return redacted;
 }
 

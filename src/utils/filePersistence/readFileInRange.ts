@@ -43,6 +43,29 @@ import { formatFileSize } from '../ui/format.js'
 
 const FAST_PATH_MAX_SIZE = 10 * 1024 * 1024 // 10 MB
 
+/**
+ * Long-single-line blowup guard (upstream 2.1.208). A file with no newlines
+ * (minified bundles, generated blobs) makes the fast path hold the whole
+ * file as one line and the streaming path accumulate an unbounded `partial`
+ * fragment. Cap any single line's contribution: past this size the read
+ * fails with a clean, actionable error instead of ballooning memory.
+ * 10 MB matches the fast-path ceiling — a single line larger than that is
+ * never useful to return whole through a text Read.
+ */
+export const MAX_SINGLE_LINE_BYTES = 10 * 1024 * 1024
+
+export class SingleLineTooLargeError extends Error {
+  constructor(
+    public sizeInBytes: number,
+    public maxSizeBytes: number,
+  ) {
+    super(
+      `File contains a single line of at least ${formatFileSize(sizeInBytes)} with no line breaks, which exceeds the maximum supported single-line size (${formatFileSize(maxSizeBytes)}). Reading the whole line would use too much memory. Use BashTool (e.g. head -c, cut, grep -o) to extract the portion you need instead.`,
+    )
+    this.name = 'SingleLineTooLargeError'
+  }
+}
+
 export type ReadFileRangeResult = {
   content: string
   lineCount: number
@@ -161,6 +184,18 @@ function readFileInRangeFast(
 
   while ((newlinePos = text.indexOf('\n', startPos)) !== -1) {
     if (lineIndex >= offset && lineIndex < endLine && !truncatedByBytes) {
+      if (
+        newlinePos - startPos > MAX_SINGLE_LINE_BYTES &&
+        truncateAtBytes === undefined
+      ) {
+        // Non-truncating reads (the FileReadTool default) would otherwise
+        // return one giant line. Truncating reads cap at maxBytes below,
+        // so only guard the legacy throw-on-overflow mode.
+        throw new SingleLineTooLargeError(
+          newlinePos - startPos,
+          MAX_SINGLE_LINE_BYTES,
+        )
+      }
       let line = text.slice(startPos, newlinePos)
       if (line.endsWith('\r')) {
         line = line.slice(0, -1)
@@ -173,6 +208,15 @@ function readFileInRangeFast(
 
   // Final fragment (no trailing newline).
   if (lineIndex >= offset && lineIndex < endLine && !truncatedByBytes) {
+    if (
+      text.length - startPos > MAX_SINGLE_LINE_BYTES &&
+      truncateAtBytes === undefined
+    ) {
+      throw new SingleLineTooLargeError(
+        text.length - startPos,
+        MAX_SINGLE_LINE_BYTES,
+      )
+    }
     let line = text.slice(startPos)
     if (line.endsWith('\r')) {
       line = line.slice(0, -1)
@@ -284,6 +328,21 @@ function streamOnData(this: StreamState, chunk: string): void {
       this.currentLineIndex < this.endLine
     ) {
       const fragment = data.slice(startPos)
+      // Long-single-line blowup guard (upstream 2.1.208): in legacy
+      // (non-truncating) mode `partial` grows without bound when the
+      // selected range contains one enormous line. Fail cleanly instead.
+      if (
+        !this.truncateOnByteLimit &&
+        this.partial.length + fragment.length > MAX_SINGLE_LINE_BYTES
+      ) {
+        this.stream.destroy(
+          new SingleLineTooLargeError(
+            this.partial.length + fragment.length,
+            MAX_SINGLE_LINE_BYTES,
+          ),
+        )
+        return
+      }
       // In truncate mode, `partial` can grow unboundedly if the selected
       // range contains a huge single line (no newline across many chunks).
       // Once the fragment alone would overflow the remaining budget, we know

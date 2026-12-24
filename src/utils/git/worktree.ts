@@ -22,13 +22,11 @@ import {
   getCommonDir,
   readWorktreeHeadSha,
   resolveGitDir,
-  resolveRef,
 } from './gitFilesystem.js'
 import {
   findCanonicalGitRoot,
   findGitRoot,
   getBranch,
-  getDefaultBranch,
   gitExe,
 } from './git.js'
 import {
@@ -44,6 +42,7 @@ import {
 } from '../settings/settings.js'
 import { sleep } from '../sleep.js'
 import { isInITerm2 } from '../swarm/backends/detection.js'
+import { getLiveSessionsInWorktree } from '../session/concurrentSessions.js'
 
 const VALID_WORKTREE_SLUG_SEGMENT = /^[a-zA-Z0-9._-]+$/
 const MAX_WORKTREE_SLUG_LENGTH = 64
@@ -275,35 +274,15 @@ async function getOrCreateWorktree(
     }
     baseBranch = 'FETCH_HEAD'
   } else {
-    // If origin/<branch> already exists locally, skip fetch. In large repos
-    // (210k files, 16M objects) fetch burns ~6-8s on a local commit-graph
-    // scan before even hitting the network. A slightly stale base is fine —
-    // the user can pull in the worktree if they want latest.
-    // resolveRef reads the loose/packed ref directly; when it succeeds we
-    // already have the SHA, so the later rev-parse is skipped entirely.
-    const [defaultBranch, gitDir] = await Promise.all([
-      getDefaultBranch(),
-      resolveGitDir(repoRoot),
-    ])
-    const originRef = `origin/${defaultBranch}`
-    const originSha = gitDir
-      ? await resolveRef(gitDir, `refs/remotes/origin/${defaultBranch}`)
-      : null
-    if (originSha) {
-      baseBranch = originRef
-      baseSha = originSha
-    } else {
-      const { code: fetchCode } = await execFileNoThrowWithCwd(
-        gitExe(),
-        ['fetch', 'origin', defaultBranch],
-        { cwd: repoRoot, stdin: 'ignore', env: fetchEnv },
-      )
-      baseBranch = fetchCode === 0 ? originRef : 'HEAD'
-    }
+    // Base on local HEAD (upstream 2.1.128): unpushed commits on the current
+    // branch are preserved in the new worktree. Basing on origin/<default>
+    // silently dropped them — the prompt already promises HEAD-based
+    // worktrees, so this also fixes a docs/impl mismatch. No fetch needed:
+    // HEAD is local by construction.
+    baseBranch = 'HEAD'
   }
 
-  // For the fetch/PR-fetch paths we still need the SHA — the fs-only resolveRef
-  // above only covers the "origin/<branch> already exists locally" case.
+  // Resolve the base SHA for the new worktree's HEAD (the HEAD/PR paths).
   if (!baseSha) {
     const { stdout, code: shaCode } = await execFileNoThrowWithCwd(
       gitExe(),
@@ -810,6 +789,38 @@ export async function keepWorktree(): Promise<void> {
   }
 }
 
+/**
+ * Nested-worktree guard (upstream 2.1.346/354). `git worktree remove` on a
+ * parent worktree deletes any worktree nested inside it, including another
+ * session's uncommitted work. Policy choice: REFUSE (the safest option —
+ * never transfer/reparent a nested worktree implicitly). Returns the child
+ * worktree paths found under `parentPath`, or [] when none / cannot tell.
+ * Best-effort: `git worktree list --porcelain` is authoritative; on failure
+ * we return [] and let the caller's other guards apply.
+ */
+export async function findNestedWorktrees(
+  parentPath: string,
+  cwd: string,
+): Promise<string[]> {
+  const { stdout, code } = await execFileNoThrowWithCwd(
+    gitExe(),
+    ['worktree', 'list', '--porcelain'],
+    { cwd },
+  )
+  if (code !== 0) return []
+  const norm = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '')
+  const parent = norm(parentPath)
+  const worktrees: string[] = []
+  for (const line of stdout.split('\n')) {
+    if (!line.startsWith('worktree ')) continue
+    const p = norm(line.slice('worktree '.length).trim())
+    if (p !== parent && p.startsWith(parent + '/')) {
+      worktrees.push(p)
+    }
+  }
+  return worktrees
+}
+
 export async function cleanupWorktree(): Promise<void> {
   if (!currentWorktreeSession) {
     return
@@ -818,6 +829,29 @@ export async function cleanupWorktree(): Promise<void> {
   try {
     const { worktreePath, originalCwd, worktreeBranch, hookBased } =
       currentWorktreeSession
+
+    // Upstream 2.1.346/354 + 2.1.330: never remove a worktree that has
+    // nested worktrees inside it, or that another live session is using.
+    // REFUSE rather than delete children — the caller must clean up the
+    // nested worktrees / coordinate with the other session first.
+    if (!hookBased) {
+      const nested = await findNestedWorktrees(worktreePath, originalCwd)
+      if (nested.length > 0) {
+        logForDebugging(
+          `Refusing to remove worktree at ${worktreePath}: it contains nested worktree(s) ${nested.join(', ')}. Remove those first.`,
+          { level: 'error' },
+        )
+        return
+      }
+      const liveSessions = await getLiveSessionsInWorktree(worktreePath)
+      if (liveSessions.length > 0) {
+        logForDebugging(
+          `Refusing to remove worktree at ${worktreePath}: live session(s) ${liveSessions.map(s => s.pid).join(', ')} are working there.`,
+          { level: 'error' },
+        )
+        return
+      }
+    }
 
     // Change back to original directory first
     process.chdir(originalCwd)
@@ -981,6 +1015,25 @@ export async function removeAgentWorktree(
     logForDebugging('Cannot remove agent worktree: no git root provided', {
       level: 'error',
     })
+    return false
+  }
+
+  // Upstream 2.1.346/354: refuse to delete a worktree containing nested
+  // worktrees, or one another live session is using. REFUSE policy.
+  const nested = await findNestedWorktrees(worktreePath, gitRoot)
+  if (nested.length > 0) {
+    logForDebugging(
+      `Refusing to remove agent worktree at ${worktreePath}: nested worktree(s) ${nested.join(', ')} inside. Remove those first.`,
+      { level: 'error' },
+    )
+    return false
+  }
+  const liveSessions = await getLiveSessionsInWorktree(worktreePath)
+  if (liveSessions.length > 0) {
+    logForDebugging(
+      `Refusing to remove agent worktree at ${worktreePath}: live session(s) ${liveSessions.map(s => s.pid).join(', ')} are working there.`,
+      { level: 'error' },
+    )
     return false
   }
 

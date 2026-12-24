@@ -90,19 +90,89 @@ export function toolResultMediaDataUrl(media: ToolResultMedia): string {
   return media.url ?? ''
 }
 
+/**
+ * Tool-output sanitizers (CCNVFA Wave 3, ADAPT): gateway/tool output can
+ * carry NUL bytes (e.g. `find -print0` output, 2.1.354) that poison every
+ * later provider request. Stripping is applied at the shared message-
+ * conversion seams so all wire protocols benefit. 2.1.354.
+ */
+export function stripNulBytes(text: string): string {
+  return text.includes('\0') ? text.replace(/\0/g, '') : text
+}
+
+/**
+ * Sanitize a tool_use input that arrived as a non-object (array/string/
+ * number/boolean/null) — 2.1.334 sanitize-once. Objects pass through;
+ * arrays keep their elements under `value`; scalars wrap under `value`;
+ * strings that parse as JSON objects parse, other strings wrap raw.
+ * Null/undefined become {}. Never throws.
+ */
+export function sanitizeToolInput(input: unknown): Json {
+  if (input && typeof input === 'object' && !Array.isArray(input)) return input as Json
+  if (input === null || input === undefined) return {}
+  if (typeof input === 'string') {
+    const trimmed = input.trim()
+    if (!trimmed) return {}
+    try {
+      const parsed = JSON.parse(trimmed)
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as Json
+      return { value: parsed }
+    } catch {
+      return { value: input }
+    }
+  }
+  if (Array.isArray(input)) return { value: input }
+  return { value: input }
+}
+
+/**
+ * Normalize a provider stop reason to Anthropic lowercase form: gateways
+ * emit `END_TURN`/`STOP`/etc. (2.1.354) and exact-match consumers
+ * (`stopReason === 'end_turn'`) then block safe actions. Known wire names
+ * map to Anthropic kinds; unknown values pass through trimmed.
+ */
+export function normalizeStopReason(reason: string | undefined | null): string {
+  if (!reason) return 'end_turn'
+  const trimmed = reason.trim()
+  if (!trimmed) return 'end_turn'
+  const upper = trimmed.toUpperCase()
+  switch (upper) {
+    case 'END_TURN':
+    case 'STOP':
+      return 'end_turn'
+    case 'TOOL_USE':
+    case 'TOOL_CALLS':
+    case 'FUNCTION_CALL':
+      return 'tool_use'
+    case 'MAX_TOKENS':
+    case 'LENGTH':
+      return 'max_tokens'
+    case 'STOP_SEQUENCE':
+      return 'stop_sequence'
+    case 'CONTENT_FILTER':
+      return 'content_filter'
+    case 'REFUSAL':
+      return 'refusal'
+    case 'PAUSE_TURN':
+      return 'pause_turn'
+    default:
+      return trimmed.toLowerCase()
+  }
+}
+
 export function parseToolResultContent(content: unknown): ParsedToolResultContent {
-  if (typeof content === 'string') return { text: content, media: [] }
+  if (typeof content === 'string') return { text: stripNulBytes(content), media: [] }
   if (Array.isArray(content)) {
     const texts: string[] = []
     const media: ToolResultMedia[] = []
     for (const block of content) {
       if (typeof block === 'string') {
-        if (block) texts.push(block)
+        if (block) texts.push(stripNulBytes(block))
         continue
       }
       if (!block || typeof block !== 'object') continue
       if (block.type === 'text' && typeof block.text === 'string') {
-        if (block.text) texts.push(block.text)
+        if (block.text) texts.push(stripNulBytes(block.text))
         continue
       }
       if (block.type === 'image') {
@@ -113,27 +183,27 @@ export function parseToolResultContent(content: unknown): ParsedToolResultConten
       if (block.type === 'document') {
         const sourceText = documentTextFromSource(block.source)
         if (sourceText) {
-          texts.push(sourceText)
+          texts.push(stripNulBytes(sourceText))
           continue
         }
         const item = mediaFromSource(block.source, 'application/pdf')
         if (item) media.push(item)
-        else if (typeof block.text === 'string' && block.text) texts.push(block.text)
+        else if (typeof block.text === 'string' && block.text) texts.push(stripNulBytes(block.text))
         continue
       }
-      if (typeof block.text === 'string' && block.text) texts.push(block.text)
+      if (typeof block.text === 'string' && block.text) texts.push(stripNulBytes(block.text))
     }
     return { text: texts.join('\n'), media }
   }
   if (content == null) return { text: '', media: [] }
   if (typeof content === 'object') {
     try {
-      return { text: JSON.stringify(content), media: [] }
+      return { text: stripNulBytes(JSON.stringify(content)), media: [] }
     } catch {
-      return { text: String(content), media: [] }
+      return { text: stripNulBytes(String(content)), media: [] }
     }
   }
-  return { text: String(content), media: [] }
+  return { text: stripNulBytes(String(content)), media: [] }
 }
 
 export function stringifyToolResultContent(content: unknown): string {
@@ -150,9 +220,17 @@ export function normalizeOpenAIContentParts(parts: any[]): string | any[] {
 export function convertAnthropicMessages(body: Json): any[] {
   const out: any[] = []
   const system = flattenSystem(body.system)
-  if (system) out.push({ role: 'system', content: system })
+  if (system) out.push({ role: 'system', content: stripNulBytes(system) })
 
   const messages = Array.isArray(body.messages) ? body.messages : []
+  // Tool-call ids declared by assistant messages so far. A tool_result whose
+  // id matches none is an orphan (`unexpected tool_use_id`, 2.1.274): the
+  // bridge drops it instead of forwarding a guaranteed-400 payload that
+  // would loop. Ids are synthesized deterministically for id-less tool_use
+  // blocks (2.1.246) so later tool_results can still pair.
+  const declaredToolIds = new Set<string>()
+  let synthesizedToolCounter = 0
+
   for (const message of messages) {
     if (!message || typeof message !== 'object') continue
     const role = message.role === 'assistant' ? 'assistant' : 'user'
@@ -162,7 +240,7 @@ export function convertAnthropicMessages(body: Json): any[] {
       const toolMessages: any[] = []
       const parts: any[] = []
       const pushText = (text: string) => {
-        parts.push({ type: 'text', text })
+        parts.push({ type: 'text', text: stripNulBytes(text) })
       }
       const pushImage = (block: any) => {
         const source = block?.source
@@ -190,11 +268,15 @@ export function convertAnthropicMessages(body: Json): any[] {
           if (!block || typeof block !== 'object') continue
           if (block.type === 'tool_result') {
             const toolCallId = block.tool_use_id ?? block.toolUseId ?? ''
+            // Drop orphan results (no preceding tool_use declares the id):
+            // forwarding them 400s every request (2.1.274 loop). Empty ids
+            // are dropped for the same reason.
+            if (!toolCallId || !declaredToolIds.has(toolCallId)) continue
             const parsed = parseToolResultContent(block.content)
             toolMessages.push({
               role: 'tool',
               tool_call_id: toolCallId,
-              content: parsed.text,
+              content: parsed.text || (block.is_error ? 'Tool execution failed.' : ''),
             })
             for (const media of parsed.media) {
               parts.push({
@@ -203,6 +285,13 @@ export function convertAnthropicMessages(body: Json): any[] {
               })
             }
           } else if (block.type === 'text' && typeof block.text === 'string') {
+            // Empty text blocks beside other content 400 (2.1.277) — skip
+            // empty/whitespace-only text when siblings exist; a lone empty
+            // text still round-trips through normalizeOpenAIContentParts.
+            if (!block.text.trim()) {
+              if (content.length === 1) pushText(block.text)
+              continue
+            }
             pushText(block.text)
           } else if (block.type === 'image') {
             pushImage(block)
@@ -225,28 +314,42 @@ export function convertAnthropicMessages(body: Json): any[] {
     const textParts: string[] = []
     const toolCalls: any[] = []
     if (typeof content === 'string') {
-      if (content.length) textParts.push(content)
+      if (content.length) textParts.push(stripNulBytes(content))
     } else if (Array.isArray(content)) {
       for (const block of content) {
         if (typeof block === 'string') {
-          textParts.push(block)
+          textParts.push(stripNulBytes(block))
           continue
         }
         if (!block || typeof block !== 'object') continue
         if (block.type === 'text' && typeof block.text === 'string') {
-          textParts.push(block.text)
+          // Drop empty text blocks beside content (2.1.277); a sole empty
+          // text block still yields an empty-string assistant content below.
+          if (!block.text.trim() && content.length > 1) continue
+          textParts.push(stripNulBytes(block.text))
         } else if (block.type === 'tool_use') {
+          // Empty-name tool calls fail the call, not the session (2.1.331):
+          // drop the block here so no wire call with an empty name is sent.
+          const name = typeof block.name === 'string' ? block.name.trim() : ''
+          if (!name) continue
+          // Third-party tool_use without id: synthesize one (2.1.246) so the
+          // matching tool_result can pair on later turns.
+          const toolId =
+            typeof block.id === 'string' && block.id
+              ? block.id
+              : `toolu_synth_${++synthesizedToolCounter}_${randomUUID().replace(/-/g, '').slice(0, 12)}`
+          declaredToolIds.add(toolId)
           let args: string
           try {
-            args = JSON.stringify(block.input ?? {})
+            args = JSON.stringify(sanitizeToolInput(block.input))
           } catch {
             args = '{}'
           }
           toolCalls.push({
-            id: block.id || createToolId(),
+            id: toolId,
             type: 'function',
             function: {
-              name: block.name ?? '',
+              name,
               arguments: args,
             },
           })
@@ -717,6 +820,12 @@ export function createAnthropicSSEWriter(
   const ensureTool = (key: string, id: string, wireName: string) => {
     let state = tools.get(key)
     if (state) return state
+    // Empty-name tool calls fail the call, not the session (2.1.331): the
+    // caller-facing toolStart/toolCall guards drop nameless calls before
+    // they reach here. This guard is defense-in-depth: a state created
+    // without a name is still keyed so later toolArgs/toolDone finalize
+    // harmlessly, but its wireName stays empty and no block is relied on.
+    const effectiveName = wireName && wireName.trim() ? wireName : ''
     startMessage()
     closeText()
     closeThinking()
@@ -726,7 +835,7 @@ export function createAnthropicSSEWriter(
     state = {
       index: nextIndex++,
       id: id || createToolId(),
-      wireName,
+      wireName: effectiveName,
       pending: '',
       hasDelta: false,
       closed: false,
@@ -739,7 +848,7 @@ export function createAnthropicSSEWriter(
       content_block: {
         type: 'tool_use',
         id: state.id,
-        name: mapResponseToolName(wireName, toolCompat),
+        name: mapResponseToolName(effectiveName, toolCompat),
         input: {},
       },
     })
@@ -787,6 +896,8 @@ export function createAnthropicSSEWriter(
       emit({ type: 'content_block_delta', index, delta: { type: 'thinking_delta', thinking: text } })
     },
     toolStart(key: string, id: string, wireName: string) {
+      // Empty-name tool calls fail the call, not the session (2.1.331).
+      if (!wireName || !wireName.trim()) return
       ensureTool(key, id, wireName)
     },
     toolArgs(key: string, delta: string) {
@@ -811,6 +922,8 @@ export function createAnthropicSSEWriter(
       finalizeTool(state, fullArgs)
     },
     toolCall(key: string, id: string, wireName: string, argsJson: string) {
+      // Empty-name tool calls fail the call, not the session (2.1.331).
+      if (!wireName || !wireName.trim()) return
       const state = ensureTool(key, id, wireName)
       if (state.closed) return
       if (argsJson && !state.hasDelta) {
@@ -839,7 +952,8 @@ export function createAnthropicSSEWriter(
       const normalized = makeAnthropicUsage(usage)
       emit({
         type: 'message_delta',
-        delta: { stop_reason: stopReason, stop_sequence: null },
+        // Normalize gateway stop-reason casing (2.1.354 END_TURN etc.).
+        delta: { stop_reason: normalizeStopReason(stopReason), stop_sequence: null },
         usage: {
           input_tokens: normalized.input_tokens,
           output_tokens: normalized.output_tokens,
@@ -920,6 +1034,8 @@ export function createCollectorSink(
     flushText()
   }
   const pushTool = (state: { id: string; wireName: string; args: string }) => {
+    // Empty-name tool calls fail the call, not the session (2.1.331).
+    if (!state.wireName || !state.wireName.trim()) return
     flushAll()
     blocks.push({
       type: 'tool_use',
@@ -942,7 +1058,8 @@ export function createCollectorSink(
         role: 'assistant',
         model: requestedModel || resolved.displayModel,
         content: blocks,
-        stop_reason: stopReason,
+        // Normalize gateway stop-reason casing (2.1.354 END_TURN etc.).
+        stop_reason: normalizeStopReason(stopReason),
         stop_sequence: null,
         usage: makeAnthropicUsage(usage),
       }
@@ -958,6 +1075,8 @@ export function createCollectorSink(
       pendingThinking += text
     },
     toolStart(key, id, wireName) {
+      // Empty-name tool calls fail the call, not the session (2.1.331).
+      if (!wireName || !wireName.trim()) return
       if (pendingTools.has(key)) return
       flushAll()
       pendingTools.set(key, { id: id || createToolId(), wireName, args: '' })
@@ -974,6 +1093,8 @@ export function createCollectorSink(
       pushTool(state)
     },
     toolCall(key, id, wireName, argsJson) {
+      // Empty-name tool calls fail the call, not the session (2.1.331).
+      if (!wireName || !wireName.trim()) return
       if (pendingTools.has(key)) pendingTools.delete(key)
       pushTool({ id, wireName, args: argsJson })
     },
@@ -988,7 +1109,8 @@ export function createCollectorSink(
         role: 'assistant',
         model: requestedModel || resolved.displayModel,
         content: blocks,
-        stop_reason: stopReason,
+        // Normalize gateway stop-reason casing (2.1.354 END_TURN etc.).
+        stop_reason: normalizeStopReason(stopReason),
         stop_sequence: null,
         usage: makeAnthropicUsage(usage),
       })
@@ -1190,7 +1312,8 @@ export async function collapseAnthropicStream(
     type: 'message',
     role: 'assistant',
     content,
-    stop_reason: stopReason ?? message.stop_reason ?? 'end_turn',
+    // Normalize gateway stop-reason casing (2.1.354 END_TURN etc.).
+    stop_reason: normalizeStopReason(stopReason ?? message.stop_reason ?? 'end_turn'),
     stop_sequence: message.stop_sequence ?? null,
     usage: makeAnthropicUsage({
       input: usage.input_tokens,
@@ -1220,8 +1343,14 @@ export function geminiThinkingEffort(effort: string): string {
   return effort
 }
 export function normalizeToolInput(rawArguments: unknown): Json {
+  // Non-object inputs (array/string/number) sanitize-once instead of
+  // throwing or bricking the session (2.1.334).
   if (rawArguments && typeof rawArguments === 'object' && !Array.isArray(rawArguments)) {
     return rawArguments as Json
+  }
+  if (Array.isArray(rawArguments)) return { value: rawArguments }
+  if (typeof rawArguments === 'number' || typeof rawArguments === 'boolean') {
+    return { value: rawArguments }
   }
   if (typeof rawArguments !== 'string' || !rawArguments.trim()) return {}
   try {
@@ -1229,6 +1358,6 @@ export function normalizeToolInput(rawArguments: unknown): Json {
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed
     return { value: parsed }
   } catch {
-    return {}
+    return { value: rawArguments }
   }
 }

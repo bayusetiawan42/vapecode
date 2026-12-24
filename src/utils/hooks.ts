@@ -445,8 +445,14 @@ function parseHookOutput(stdout: string): {
     logForDebugging(errorMessage)
     return { plainText: stdout, validationError: errorMessage }
   } catch (e) {
-    logForDebugging(`Failed to parse hook output as JSON: ${e}`)
-    return { plainText: stdout }
+    // CCNVFA Wave 4 (upstream 2.1.248): stdout starting with "{" that is
+    // not valid JSON is plain text with a reported parse error -- NOT a
+    // silent success. Callers surface validationError as a non-blocking
+    // error, so the parse failure is reported instead of swallowed.
+    const parseError =
+      `Hook stdout looks like JSON (starts with "{") but failed to parse: ${e instanceof Error ? e.message : String(e)}`
+    logForDebugging(parseError)
+    return { plainText: stdout, validationError: parseError }
   }
 }
 
@@ -1230,32 +1236,56 @@ async function execCommandHook(
     aborted?: boolean
   }>(resolve => {
     let exitCode: number | null = null
+    let settled = false
+
+    const finish = () => {
+      if (settled) return
+      settled = true
+      // Strip lines we processed as prompt requests so parseHookOutput
+      // only sees the final hook result. Content-matching against the set
+      // of actually-processed lines means prompt JSON can never leak
+      // through (fail-closed), regardless of line positioning.
+      const finalStdout =
+        processedPromptLines.size === 0
+          ? stdout
+          : stdout
+              .split('\n')
+              .filter(line => !processedPromptLines.has(line.trim()))
+              .join('\n')
+
+      resolve({
+        stdout: finalStdout,
+        stderr,
+        output,
+        status: exitCode!,
+        aborted: signal.aborted,
+      })
+    }
 
     child.on('close', code => {
       exitCode = code ?? 1
 
+      // Upstream 2.1.285: when the hook's direct child exits, a background
+      // grandchild (`some-daemon &`) inheriting stdout/stderr keeps those
+      // pipes open forever — waiting for stream EOF hangs the sync hook
+      // indefinitely. Resolve on child exit after a short drain grace
+      // (300ms) so legitimately-buffered output still lands, instead of
+      // waiting for EOF that may never come. shellCommand (wrapSpawn)
+      // already tree-kills the process group on its own timeout/abort.
       // Wait for both streams to end before resolving with the final output
+      let drainTimer: ReturnType<typeof setTimeout> | undefined
       void Promise.all([stdoutEndPromise, stderrEndPromise]).then(() => {
-        // Strip lines we processed as prompt requests so parseHookOutput
-        // only sees the final hook result. Content-matching against the set
-        // of actually-processed lines means prompt JSON can never leak
-        // through (fail-closed), regardless of line positioning.
-        const finalStdout =
-          processedPromptLines.size === 0
-            ? stdout
-            : stdout
-                .split('\n')
-                .filter(line => !processedPromptLines.has(line.trim()))
-                .join('\n')
-
-        resolve({
-          stdout: finalStdout,
-          stderr,
-          output,
-          status: exitCode!,
-          aborted: signal.aborted,
-        })
+        if (drainTimer) clearTimeout(drainTimer)
+        finish()
       })
+      drainTimer = setTimeout(() => {
+        logForDebugging(
+          `Hooks: grandchild holding stdout/stderr open after child exit (hook event: ${hookEvent}); resolving after drain grace`,
+          { level: 'warn' },
+        )
+        finish()
+      }, 300)
+      drainTimer.unref?.()
     })
   })
 
@@ -2502,6 +2532,31 @@ async function* executeHooks({
       )
 
       if (validationError) {
+        // CCNVFA Wave 4 (upstream 2.1.214): exit code 2 is an explicit
+        // block and must win over a stdout JSON validation failure.
+        // (Wave 2 owns hook hang/loop guards; this is only the
+        // stdout-classification / exit-2 boundary in the same function.)
+        if (result.status === 2) {
+          emitHookResponse({
+            hookId,
+            hookName,
+            hookEvent,
+            output: result.output,
+            stdout: result.stdout,
+            stderr: result.stderr,
+            exitCode: result.status,
+            outcome: 'error',
+          })
+          yield {
+            blockingError: {
+              blockingError: `[${hook.command}]: ${result.stderr || 'No stderr output'}`,
+              command: hook.command,
+            },
+            outcome: 'blocking' as const,
+            hook,
+          }
+          return
+        }
         emitHookResponse({
           hookId,
           hookName,

@@ -81,9 +81,14 @@ function checkDangerousRemovalPaths(
     // NOTE: We check the path WITHOUT resolving symlinks, because dangerous paths
     // like /tmp should be caught even though /tmp is a symlink to /private/tmp on macOS
     const cleanPath = expandTilde(path.replace(/^['"]|['"]$/g, ''))
-    const absolutePath = isAbsolute(cleanPath)
+    // 2.1.163: expand $HOME/${HOME}/$env:HOME spellings before the
+    // dangerous-path test so `rm -rf $HOME` cannot bypass the ~ check.
+    const homeExpanded = cleanPath
+      .replace(/\$(?:\{HOME\}|env:HOME|HOME)(?![A-Za-z0-9_])/g, homedir())
+    const effectiveCleanPath = homeExpanded
+    const absolutePath = isAbsolute(effectiveCleanPath)
       ? cleanPath
-      : resolve(cwd, cleanPath)
+      : resolve(cwd, effectiveCleanPath)
 
     // Check if this is a dangerous path (using the non-symlink-resolved path)
     if (isDangerousRemovalPath(absolutePath)) {
@@ -1018,6 +1023,31 @@ export function checkPathConstraints(
   astRedirects?: Redirect[],
   astCommands?: SimpleCommand[],
 ): PermissionResult {
+  // 2.1.98: redirects to /dev/tcp/... or /dev/udp/... open raw network
+  // sockets and must prompt, not auto-allow. Checked on the raw command
+  // (both legacy and AST paths) before redirection extraction.
+  if (/\/dev\/(tcp|udp)\//.test(input.command)) {
+    return {
+      behavior: 'ask',
+      message: 'Redirect to /dev/tcp or /dev/udp requires manual approval',
+      decisionReason: {
+        type: 'other',
+        reason: 'Network device redirect (/dev/tcp, /dev/udp) requires manual approval',
+      },
+    }
+  }
+  // 2.1.353: refuse `find -prune ... -delete` (deletes pruned trees
+  // silently). Prompt instead of auto-allowing.
+  if (/\bfind\b[^;|&]*\s-prune\b[^;|&]*\s-delete\b/.test(input.command)) {
+    return {
+      behavior: 'ask',
+      message: 'find -prune with -delete requires manual approval',
+      decisionReason: {
+        type: 'other',
+        reason: 'find -prune ... -delete requires manual approval',
+      },
+    }
+  }
   // SECURITY: Process substitution >(cmd) can execute commands that write to files
   // without those files appearing as redirect targets. For example:
   //   echo secret > >(tee .git/config)

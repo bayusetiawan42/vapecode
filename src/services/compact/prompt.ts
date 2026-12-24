@@ -324,7 +324,10 @@ export function formatCompactSummary(summary: string): string {
     const content = summaryMatch[1] || ''
     formattedSummary = formattedSummary.replace(
       /<summary>[\s\S]*?<\/summary>/,
-      `Summary:\n${content.trim()}`,
+      // Replacer function (CCNVFA Wave 4, upstream 2.1.268): summary text
+      // containing dollar-patterns must stay literal (a replacement
+      // string would expand dollar-patterns against the match).
+      () => `Summary:\n${content.trim()}`,
     )
   }
 

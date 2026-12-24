@@ -468,7 +468,10 @@ function getSandboxEnabledSetting(): boolean {
 
 function isAutoAllowBashIfSandboxedEnabled(): boolean {
   const settings = getSettings_DEPRECATED()
-  return settings?.sandbox?.autoAllowBashIfSandboxed ?? true
+  // CCNVFA (upstream 2.1.345): auto-allow must be opt-in. Defaulting to
+  // true silently auto-approved unsandboxed bash for anyone who enabled
+  // the sandbox without setting this flag explicitly.
+  return settings?.sandbox?.autoAllowBashIfSandboxed ?? false
 }
 
 function areUnsandboxedCommandsAllowed(): boolean {

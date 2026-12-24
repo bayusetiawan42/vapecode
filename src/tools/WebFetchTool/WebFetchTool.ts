@@ -47,6 +47,41 @@ type OutputSchema = ReturnType<typeof outputSchema>
 
 export type Output = z.infer<OutputSchema>
 
+/**
+ * Find a WebFetch rule whose domain pattern contains a wildcard
+ * (2.1.172): `domain:*.example.com` must match subdomains like
+ * `api.example.com`. Exact lookups miss these, so scan the rule map.
+ */
+function findWildcardDomainRule(
+  permissionContext: Parameters<typeof getRuleByContentsForTool>[0],
+  behavior: 'deny' | 'ask' | 'allow',
+  ruleContent: string,
+): ReturnType<typeof getRuleByContentsForTool> extends Map<string, infer T> ? T : never {
+  if (!ruleContent.startsWith('domain:')) return undefined as never
+  const host = ruleContent.slice('domain:'.length)
+  const rules = getRuleByContentsForTool(permissionContext, WebFetchTool, behavior)
+  for (const [pattern, rule] of rules.entries()) {
+    if (!pattern.startsWith('domain:')) continue
+    const patHost = pattern.slice('domain:'.length)
+    if (!patHost.includes('*')) continue
+    if (matchDomainWildcard(patHost, host)) return rule as never
+  }
+  return undefined as never
+}
+
+/** Match a hostname against a wildcard domain pattern (`*.example.com`). */
+function matchDomainWildcard(pattern: string, host: string): boolean {
+  const p = pattern.toLowerCase()
+  const h = host.toLowerCase()
+  if (p.startsWith('*.')) {
+    const suffix = p.slice(1) // '.example.com'
+    return h.length > suffix.length && h.endsWith(suffix)
+  }
+  // General * wildcard: convert to regex.
+  const re = new RegExp('^' + p.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*') + '$')
+  return re.test(h)
+}
+
 function webFetchToolInputToPermissionRuleContent(input: {
   [k: string]: unknown
 }): string {
@@ -105,21 +140,6 @@ export const WebFetchTool = buildTool({
     const appState = context.getAppState()
     const permissionContext = appState.toolPermissionContext
 
-    // Check if the hostname is in the preapproved list
-    try {
-      const { url } = input as { url: string }
-      const parsedUrl = new URL(url)
-      if (isPreapprovedHost(parsedUrl.hostname, parsedUrl.pathname)) {
-        return {
-          behavior: 'allow',
-          updatedInput: input,
-          decisionReason: { type: 'other', reason: 'Preapproved host' },
-        }
-      }
-    } catch {
-      // If URL parsing fails, continue with normal permission checks
-    }
-
     // Check for a rule specific to the tool input (matching hostname)
     const ruleContent = webFetchToolInputToPermissionRuleContent(input)
 
@@ -127,7 +147,7 @@ export const WebFetchTool = buildTool({
       permissionContext,
       WebFetchTool,
       'deny',
-    ).get(ruleContent)
+    ).get(ruleContent) ?? findWildcardDomainRule(permissionContext, 'deny', ruleContent)
     if (denyRule) {
       return {
         behavior: 'deny',
@@ -143,7 +163,7 @@ export const WebFetchTool = buildTool({
       permissionContext,
       WebFetchTool,
       'ask',
-    ).get(ruleContent)
+    ).get(ruleContent) ?? findWildcardDomainRule(permissionContext, 'ask', ruleContent)
     if (askRule) {
       return {
         behavior: 'ask',
@@ -160,7 +180,7 @@ export const WebFetchTool = buildTool({
       permissionContext,
       WebFetchTool,
       'allow',
-    ).get(ruleContent)
+    ).get(ruleContent) ?? findWildcardDomainRule(permissionContext, 'allow', ruleContent)
     if (allowRule) {
       return {
         behavior: 'allow',
@@ -170,6 +190,24 @@ export const WebFetchTool = buildTool({
           rule: allowRule,
         },
       }
+    }
+
+    // 2.1.162: explicit deny/ask/allow rules beat preapproved-host
+    // auto-allow. The rule checks above already returned for deny/ask/
+    // allow; only auto-allow via the preapproved list here.
+    // Check if the hostname is in the preapproved list
+    try {
+      const { url } = input as { url: string }
+      const parsedUrl = new URL(url)
+      if (isPreapprovedHost(parsedUrl.hostname, parsedUrl.pathname)) {
+        return {
+          behavior: 'allow',
+          updatedInput: input,
+          decisionReason: { type: 'other', reason: 'Preapproved host' },
+        }
+      }
+    } catch {
+      // If URL parsing fails, continue with normal permission checks
     }
 
     return {

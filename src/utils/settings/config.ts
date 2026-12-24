@@ -842,36 +842,17 @@ export function saveGlobalConfig(
       writeThroughGlobalConfigCache(written)
     }
   } catch (error) {
-    logForDebugging(`Failed to save config with lock: ${error}`, {
-      level: 'error',
-    })
-    // Fall back to non-locked version on error. This fallback is a race
-    // window: if another process is mid-write (or the file got truncated),
-    // getConfig returns defaults. Refuse to write those over a good cached
-    // config to avoid wiping auth. See GH #3117.
-    const currentConfig = getConfig(
-      getGlobalClaudeFile(),
-      createDefaultGlobalConfig,
+    // Upstream 2.1.330 (concurrent-save durability): do NOT fall back to an
+    // unlocked write on lock failure. The unlocked path races another
+    // process's write and can persist a stale snapshot, losing the other
+    // instance's changes (or, on a momentarily-corrupt read, wipe auth —
+    // see GH #3117). Failing loudly keeps both files intact; a retry by
+    // the caller (next save) usually succeeds once contention clears.
+    logForDebugging(
+      `Failed to save config with lock (refusing unlocked fallback to avoid losing concurrent saves): ${error}`,
+      { level: 'error' },
     )
-    if (wouldLoseAuthState(currentConfig)) {
-      logForDebugging(
-        'saveGlobalConfig fallback: re-read config is missing auth that cache has; refusing to write. See GH #3117.',
-        { level: 'error' },
-      )
-      logEvent('tengu_config_auth_loss_prevented', {})
-      return
-    }
-    const config = updater(currentConfig)
-    // Skip if no changes (same reference returned)
-    if (config === currentConfig) {
-      return
-    }
-    written = {
-      ...config,
-      projects: removeProjectHistory(currentConfig.projects),
-    }
-    saveConfig(getGlobalClaudeFile(), written, DEFAULT_GLOBAL_CONFIG)
-    writeThroughGlobalConfigCache(written)
+    logEvent('tengu_config_lock_save_failed', {})
   }
 }
 
@@ -1288,24 +1269,76 @@ function saveConfigWithLock<A extends object>(
       if (shouldCreateBackup) {
         const backupPath = join(backupDir, `${fileBase}.backup.${Date.now()}`)
         fs.copyFileSync(file, backupPath)
+        // Upstream 2.1.330: a truncated backup (disk full mid-copy) must not
+        // displace the last-known-good one during pruning below. Verify by
+        // size + parse; delete the bad copy immediately.
+        try {
+          const srcSize = fs.statSync(file).size
+          const bakSize = fs.statSync(backupPath).size
+          if (bakSize !== srcSize) {
+            throw new Error(`backup size mismatch (${bakSize} != ${srcSize})`)
+          }
+          jsonParse(fs.readFileSync(backupPath, { encoding: 'utf-8' }))
+        } catch (verifyErr) {
+          logForDebugging(
+            `Discarding incomplete config backup ${backupPath}: ${verifyErr}`,
+            { level: 'error' },
+          )
+          try {
+            fs.unlinkSync(backupPath)
+          } catch {
+            // Best-effort cleanup
+          }
+        }
       }
 
-      // Clean up old backups, keeping only the 5 most recent
+      // Clean up old backups, keeping only the 5 most recent *valid* ones.
+      // Upstream 2.1.330: the newest good backup must survive pruning even
+      // when newer backups are incomplete.
       const MAX_BACKUPS = 5
-      // Re-read if we just created one; otherwise reuse the list
-      const backupsForCleanup = shouldCreateBackup
-        ? fs
-            .readdirStringSync(backupDir)
-            .filter(f => f.startsWith(`${fileBase}.backup.`))
-            .sort()
-            .reverse()
-        : existingBackups
+      const candidates = (
+        shouldCreateBackup
+          ? fs
+              .readdirStringSync(backupDir)
+              .filter(f => f.startsWith(`${fileBase}.backup.`))
+          : existingBackups
+      )
+        .slice()
+        .sort()
+        .reverse() // Most recent first (timestamps sort lexicographically)
 
-      for (const oldBackup of backupsForCleanup.slice(MAX_BACKUPS)) {
+      let keptValid = 0
+      for (const candidate of candidates) {
+        if (keptValid >= MAX_BACKUPS) {
+          try {
+            fs.unlinkSync(join(backupDir, candidate))
+          } catch {
+            // Ignore cleanup errors
+          }
+          continue
+        }
+        // Validate before counting toward the keep budget: an unreadable /
+        // unparseable backup doesn't displace a good older one, but is also
+        // pruned once we already hold MAX_BACKUPS valid backups.
+        let valid = false
         try {
-          fs.unlinkSync(join(backupDir, oldBackup))
+          const p = join(backupDir, candidate)
+          const size = fs.statSync(p).size
+          if (size > 0) {
+            jsonParse(fs.readFileSync(p, { encoding: 'utf-8' }))
+            valid = true
+          }
         } catch {
-          // Ignore cleanup errors
+          valid = false
+        }
+        if (valid) {
+          keptValid++
+        } else {
+          try {
+            fs.unlinkSync(join(backupDir, candidate))
+          } catch {
+            // Ignore cleanup errors
+          }
         }
       }
     } catch (e) {
@@ -1428,6 +1461,71 @@ function findMostRecentBackup(file: string): string | null {
   return null
 }
 
+/**
+ * Malformed ~/.claude.json guards (upstream 2.1.277): bad `theme`, bad
+ * `customApiKeyResponses`, bad `claudeAiMcpEverConnected`, bad
+ * `mcpNeedsAuthNoticed` values must not crash or hang launch. The config
+ * file is hand-edited often; consumers call `.includes()` on these fields
+ * assuming arrays / enum strings. Sanitize at the read boundary: drop
+ * wrong-typed values (defaults win), coerce arrays to string[].
+ */
+function sanitizeMalformedConfigFields(config: Record<string, unknown>): void {
+  // theme: only a known enum string survives; resolveThemeSetting also
+  // validates, but dropping here keeps every other consumer safe.
+  const theme = config.theme
+  if (
+    theme !== undefined &&
+    (typeof theme !== 'string' ||
+      !(
+        theme === 'auto' ||
+        theme === 'dark' ||
+        theme === 'light' ||
+        theme === 'light-daltonized' ||
+        theme === 'dark-daltonized' ||
+        theme === 'light-ansi' ||
+        theme === 'dark-ansi'
+      ))
+  ) {
+    delete config.theme
+  }
+
+  const asStringArray = (v: unknown): string[] | undefined =>
+    Array.isArray(v) ? v.filter(x => typeof x === 'string') : undefined
+
+  const everConnected = asStringArray(config.claudeAiMcpEverConnected)
+  if (everConnected === undefined) {
+    delete config.claudeAiMcpEverConnected
+  } else {
+    config.claudeAiMcpEverConnected = everConnected
+  }
+
+  const noticed = asStringArray(config.mcpNeedsAuthNoticed)
+  if (noticed === undefined) {
+    delete config.mcpNeedsAuthNoticed
+  } else {
+    config.mcpNeedsAuthNoticed = noticed
+  }
+
+  const responses = config.customApiKeyResponses
+  if (responses !== undefined) {
+    if (!responses || typeof responses !== 'object' || Array.isArray(responses)) {
+      delete config.customApiKeyResponses
+    } else {
+      const r = responses as Record<string, unknown>
+      const approved = asStringArray(r.approved)
+      const rejected = asStringArray(r.rejected)
+      if (approved === undefined && rejected === undefined) {
+        delete config.customApiKeyResponses
+      } else {
+        config.customApiKeyResponses = {
+          ...(approved !== undefined ? { approved } : {}),
+          ...(rejected !== undefined ? { rejected } : {}),
+        }
+      }
+    }
+  }
+}
+
 function getConfig<A>(
   file: string,
   createDefault: () => A,
@@ -1446,7 +1544,13 @@ function getConfig<A>(
     })
     try {
       // Strip BOM before parsing - PowerShell 5.x adds BOM to UTF-8 files
-      const parsedConfig = jsonParse(stripBOM(fileContent))
+      const parsedConfig = jsonParse(stripBOM(fileContent)) as Record<
+        string,
+        unknown
+      >
+      // Upstream 2.1.277: malformed theme/auth-array fields must not crash
+      // launch — sanitize before spreading over defaults.
+      sanitizeMalformedConfigFields(parsedConfig)
       return {
         ...createDefault(),
         ...parsedConfig,
@@ -1673,37 +1777,13 @@ export function saveCurrentProjectConfig(
       writeThroughGlobalConfigCache(written)
     }
   } catch (error) {
-    logForDebugging(`Failed to save config with lock: ${error}`, {
-      level: 'error',
-    })
-
-    // Same race window as saveGlobalConfig's fallback -- refuse to write
-    // defaults over good cached config. See GH #3117.
-    const config = getConfig(getGlobalClaudeFile(), createDefaultGlobalConfig)
-    if (wouldLoseAuthState(config)) {
-      logForDebugging(
-        'saveCurrentProjectConfig fallback: re-read config is missing auth that cache has; refusing to write. See GH #3117.',
-        { level: 'error' },
-      )
-      logEvent('tengu_config_auth_loss_prevented', {})
-      return
-    }
-    const currentProjectConfig =
-      config.projects?.[absolutePath] ?? DEFAULT_PROJECT_CONFIG
-    const newProjectConfig = updater(currentProjectConfig)
-    // Skip if no changes (same reference returned)
-    if (newProjectConfig === currentProjectConfig) {
-      return
-    }
-    written = {
-      ...config,
-      projects: {
-        ...config.projects,
-        [absolutePath]: newProjectConfig,
-      },
-    }
-    saveConfig(getGlobalClaudeFile(), written, DEFAULT_GLOBAL_CONFIG)
-    writeThroughGlobalConfigCache(written)
+    // Upstream 2.1.330: same policy as saveGlobalConfig — never fall back
+    // to an unlocked write (loses concurrent saves / risks auth wipe). GH #3117.
+    logForDebugging(
+      `Failed to save project config with lock (refusing unlocked fallback): ${error}`,
+      { level: 'error' },
+    )
+    logEvent('tengu_config_lock_save_failed', {})
   }
 }
 
