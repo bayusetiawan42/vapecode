@@ -74,3 +74,29 @@ export function getActiveAgentForInput(
 
   return { type: 'leader' }
 }
+
+/**
+ * Model setting for the agent currently being viewed, if any.
+ *
+ * A viewed teammate uses its `model` override (TaskState model field);
+ * a viewed named agent uses its resolved model. Falls back to the
+ * leader's model (session override, then main-loop setting) when the
+ * leader is viewed or the viewed task has no model recorded. Returns a
+ * string setting so header rendering (renderModelSetting) stays
+ * provider-agnostic. Upstream 2.1.314/2.1.326: the welcome header must
+ * name the viewed agent's model, not the session's.
+ */
+export function getViewedAgentModelSetting(
+  appState: Pick<
+    AppState,
+    'viewingAgentTaskId' | 'tasks' | 'mainLoopModel' | 'mainLoopModelForSession'
+  >,
+): string | undefined {
+  const active = getActiveAgentForInput(appState as AppState)
+  const viewedModel =
+    active.task && 'model' in active.task ? active.task.model : undefined
+  if (viewedModel) return viewedModel
+  // No viewed-agent override: a viewed teammate/named agent without its
+  // own recorded model runs on the leader's model, so fall through.
+  return appState.mainLoopModelForSession ?? appState.mainLoopModel ?? undefined
+}

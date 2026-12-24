@@ -8,6 +8,9 @@ import {
   markAnnouncementsShown,
   parseAnnouncements,
   selectAnnouncements,
+  MAX_ANNOUNCEMENTS_RENDERED,
+  hiddenAnnouncementsCount,
+  announcementsOverflowLine,
   type Announcement,
 } from '../../services/release/announcements.js';
 import { color } from '../design-system/color.js';
@@ -165,18 +168,22 @@ export function Announcements() {
 
   // Only count an impression when the announcement is actually visible:
   // skip while hidden (human turn exists) and re-check when it appears.
-  useEffect(() => {
-    if (!hideAnnouncements && announcements.length > 0) {
-      markAnnouncementsShown(announcements.map(a => a.id));
-    }
-  }, [announcements, hideAnnouncements]);
-
+  // Overflow past the render cap never wastes an impression (upstream
+  // 2.1.326: never record as seen what was never in view).
   const all = [...announcements, ...(newVersion ? [newVersion] : [])];
+  const visible = all.slice(0, MAX_ANNOUNCEMENTS_RENDERED);
+  const hiddenCount = hiddenAnnouncementsCount(all);
+  useEffect(() => {
+    if (!hideAnnouncements && visible.length > 0) {
+      markAnnouncementsShown(visible.map(a => a.id));
+    }
+  }, [visible, hideAnnouncements]);
+
   if (hideAnnouncements || all.length === 0) return null;
 
   return (
     <>
-      {all.map(ann => (
+      {visible.map(ann => (
         <Box key={ann.id} paddingLeft={2} flexDirection="column">
           {ann.title ? (
             <Box>
@@ -190,6 +197,11 @@ export function Announcements() {
           ))}
         </Box>
       ))}
+      {hiddenCount > 0 ? (
+        <Box paddingLeft={2}>
+          <Text dimColor={true}>{announcementsOverflowLine(hiddenCount)}</Text>
+        </Box>
+      ) : null}
     </>
   );
 }

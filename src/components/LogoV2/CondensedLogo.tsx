@@ -1,7 +1,7 @@
 import { c as _c } from "react/compiler-runtime";
 import * as React from 'react';
 import { type ReactNode, useEffect } from 'react';
-import { useMainLoopModel } from '../../hooks/useMainLoopModel.js';
+import { useViewedAgentModel } from '../../hooks/useViewedAgentModel.js';
 import { useTerminalSize } from '../../hooks/useTerminalSize.js';
 import { stringWidth } from '../../ink/stringWidth.js';
 import { Box, Text } from '../../ink.js';
@@ -23,7 +23,7 @@ export function CondensedLogo() {
   } = useTerminalSize();
   const agent = useAppState(_temp);
   const effortValue = useAppState(_temp2);
-  const model = useMainLoopModel();
+  const model = useViewedAgentModel();
   const modelDisplayName = renderModelSetting(model);
   const {
     version,

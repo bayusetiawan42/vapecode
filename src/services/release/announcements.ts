@@ -50,6 +50,13 @@ const ANNOUNCE_TTL_MS = (() => {
 
 const DEFAULT_MAX_SHOWS = 3
 const MAX_ANNOUNCEMENTS_SHOWN = 3
+/**
+ * Max announcements rendered under the logo per launch; mirrors upstream's
+ * one-promo-per-session cap (2.1.179) adapted to the announcements slot.
+ * Overflow past this cap is reported via `hiddenAnnouncementsCount` and
+ * rendered as an "N more notices hidden" line (upstream 2.1.277 wording).
+ */
+export const MAX_ANNOUNCEMENTS_RENDERED = 1
 
 export type Announcement = {
   id: string
@@ -242,6 +249,20 @@ export function selectAnnouncements(
     })
     .sort((a, b) => b.priority - a.priority)
     .slice(0, MAX_ANNOUNCEMENTS_SHOWN)
+}
+
+/**
+ * How many selected announcements the under-logo slot hides behind the
+ * overflow line. `selected` is `selectAnnouncements` output (priority
+ * order); only the top `MAX_ANNOUNCEMENTS_RENDERED` render. Pure.
+ */
+export function hiddenAnnouncementsCount(selected: Announcement[]): number {
+  return Math.max(0, selected.length - MAX_ANNOUNCEMENTS_RENDERED)
+}
+
+/** Overflow line text under the logo (upstream 2.1.277 wording). */
+export function announcementsOverflowLine(hidden: number): string {
+  return hidden > 0 ? `${hidden} more notice${hidden === 1 ? '' : 's'} hidden` : ''
 }
 
 // --- Cache + fetch (mirrors releaseNotes.ts) --------------------------------

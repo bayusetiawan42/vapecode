@@ -42,7 +42,7 @@ import { useShowOverageCreditUpsell, incrementOverageCreditUpsellSeenCount, crea
 import { plural } from '../../utils/ui/stringUtils.js';
 import { useAppState } from '../../state/AppState.js';
 import { getEffortSuffix } from '../../utils/model/effort.js';
-import { useMainLoopModel } from '../../hooks/useMainLoopModel.js';
+import { useViewedAgentModel } from '../../hooks/useViewedAgentModel.js';
 import { renderModelSetting } from '../../utils/model/model.js';
 const LEFT_PANEL_MAX_WIDTH = 50;
 export function LogoV2() {
@@ -157,7 +157,7 @@ export function LogoV2() {
     t8 = $[12];
   }
   useEffect(t7, t8);
-  const model = useMainLoopModel();
+  const model = useViewedAgentModel();
   const fullModelDisplayName = renderModelSetting(model);
   const {
     version,

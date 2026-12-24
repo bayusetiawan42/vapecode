@@ -9,6 +9,7 @@ import {
   truncateToWidth,
   truncateToWidthNoEllipsis,
 } from './format.js'
+import stripAnsi from 'strip-ansi'
 import { getStoredChangelogFromMemory, parseChangelog } from '../../services/release/releaseNotes.js'
 import { gt } from '../semver.js'
 import { loadMessageLogs } from '../session/sessionStorage.js'
@@ -98,6 +99,25 @@ export function formatWelcomeMessage(username: string | null): string {
   return !username || username.length > MAX_USERNAME_LENGTH
     ? 'Welcome back!'
     : `Welcome back ${username}!`
+}
+
+// C0 controls (incl. ESC, \n, \r), DEL, and C1 controls. A folder or agent
+// name containing these must never reach the header: ESC sequences are a
+// terminal-injection surface, and newlines split the one-line header rows.
+const HEADER_CONTROL_RE = /[\u0000-\u001F\u007F-\u009F]/g
+
+/**
+ * Make an untrusted display string (agent name, cwd) safe for a one-line
+ * header row: drop ANSI escapes and control characters (tab becomes a
+ * space) and collapse whitespace runs. Pure; call before width
+ * measurement/truncation (upstream 2.1.325).
+ */
+export function sanitizeHeaderText(text: string): string {
+  return stripAnsi(text)
+    .replace(/\t/g, ' ')
+    .replace(HEADER_CONTROL_RE, '')
+    .replace(/ {2,}/g, ' ')
+    .trim()
 }
 
 /**
@@ -249,15 +269,23 @@ export function getLogoDisplayData(): {
   const displayPath = process.env.DEMO_VERSION
     ? '/code/claude'
     : getDisplayPath(getCwd())
-  const cwd = serverUrl
-    ? `${displayPath} in ${serverUrl.replace(/^https?:\/\//, '')}`
-    : displayPath
+  const cwd = sanitizeHeaderText(
+    serverUrl
+      ? `${displayPath} in ${serverUrl.replace(/^https?:\/\//, '')}`
+      : displayPath,
+  )
   const selection = getDefaultOpenCodeSelection()
   const billingType =
     selection.providerID === OPENCODE_DEFAULT_PROVIDER
       ? 'OpenCode'
       : selection.providerID
-  const agentName = getInitialSettings().agent
+  // Sanitize untrusted display strings before any width math downstream
+  // (upstream 2.1.325): control chars/newlines in a folder or agent name
+  // must not render as terminal sequences or split header lines.
+  const agentNameRaw = getInitialSettings().agent
+  const agentName = agentNameRaw
+    ? sanitizeHeaderText(agentNameRaw) || undefined
+    : agentNameRaw
 
   return {
     version,
