@@ -146,24 +146,42 @@ jobs:
   sign-macos:
     # Best-effort only: signing/notarizing darwin binaries requires a real
     # macOS runner, which is exactly the scarce pool this workflow removes
-    # from the critical path. This job runs only when Developer ID secrets
-    # are configured, never blocks the release, and uses continue-on-error.
+    # from the critical path. Never blocks the release (continue-on-error,
+    # and `release` does not need this job). The job-level `secrets` check
+    # is not possible (secrets context is unavailable in `if:`), so the
+    # first step self-skips when no Developer ID identity is configured.
     # Unsigned cross-compiled darwin binaries still ship in the main build;
     # Gatekeeper prompts on first run are the accepted trade-off when no
     # signing identity is configured.
-    if: ${{ secrets.MACOS_SIGNING_CERT_P12 != '' && secrets.MACOS_SIGNING_IDENTITY != '' }}
     needs: build
     runs-on: macos-15
     continue-on-error: true
     steps:
+      - name: Check signing identity configured
+        id: gating
+        shell: bash
+        env:
+          MACOS_SIGNING_CERT_P12: ${{ secrets.MACOS_SIGNING_CERT_P12 }}
+          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+        run: |
+          if [ -z "${MACOS_SIGNING_CERT_P12:-}" ] || [ -z "${MACOS_SIGNING_IDENTITY:-}" ]; then
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "No macOS signing identity configured; skipping sign-macos"
+          else
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: actions/checkout@v4
+        if: steps.gating.outputs.configured == 'true'
 
       - uses: actions/download-artifact@v4
+        if: steps.gating.outputs.configured == 'true'
         with:
           name: native-assets
           path: staging
 
       - name: Sign macOS binaries (best-effort)
+        if: steps.gating.outputs.configured == 'true'
         shell: bash
         env:
           MACOS_SIGNING_CERT_P12: ${{ secrets.MACOS_SIGNING_CERT_P12 }}
@@ -199,7 +217,7 @@ jobs:
           echo "macOS binaries signed"
 
       - uses: actions/upload-artifact@v4
-        if: ${{ always() }}
+        if: ${{ always() && steps.gating.outputs.configured == 'true' }}
         with:
           name: signed-macos-assets
           path: staging/*.gz
