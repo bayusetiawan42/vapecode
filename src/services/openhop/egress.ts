@@ -6,15 +6,14 @@ import { connect as tlsConnect } from 'node:tls'
 import { fetch as undiciFetch, ProxyAgent, type Dispatcher } from 'undici'
 import { fastHopEnabled, findWarpCli, hopWarpFast, hopWarpOnce, repairWarpConnection } from './warp.js'
 import { hopTorOnce, parseHostPort, torControlAddress } from './tor.js'
-import { burnedBlockCount, isBurnedBlock, markBurnedBlock, nextDailyResetAt, normalizeEgressBlock, parseCloudflareTrace, type EgressIdentity } from './identity.js'
-import { markPoolEntryBurned, mineEgress, pickFreshEgress, refillPool } from './pool.js'
+import { burnedBlockCount, isBurnedBlock, markBurnedBlock, mergeBurnedBlocks, normalizeEgressBlock, parseCloudflareTrace, type EgressIdentity } from './identity.js'
+import { markPoolEntryBurned, mineEgress, pickFreshEgress, refillPool, verifyPoolEndpointBlock } from './pool.js'
 import {
   paceForBlock,
   pacingEnabled,
   recordFreeLimitHit,
   recordRotation,
   recordSuccess,
-  setCooldown,
 } from './telemetry.js'
 import {
   consumeStandby,
@@ -36,7 +35,12 @@ const DEFAULT_MAX_FREE_LIMIT_ROTATIONS = 3
 const DEFAULT_HOP_TRIES = 8
 const TURBO_HOP_TRIES = 50
 const TURBO_BASE_BUDGET_MS = 10 * 60_000
-const TURBO_MAX_FAILED_ROTATIONS = 60
+// Turbo milestone only: every this many consecutive failed rotations gets
+// logged. It is NOT a terminal budget — in turbo mode nothing surfaces an
+// error to the caller except the caller's own abort (Esc).
+const TURBO_FAILED_ROTATION_MILESTONE = 60
+// Turbo checkpoint interval: every elapsed multiple of this gets logged
+// ("still rotating, continuing"). Never a terminal budget anymore.
 const DEFAULT_TURBO_MAX_ELAPSED_MS = 600_000
 const DEFAULT_ROTATION_FAILURE_COOLDOWN_MS = 1500
 let turboFallbackLogged = false
@@ -1735,6 +1739,9 @@ function applyFreshEgress(): void {
   closeUpstreamSockets()
   proxyAvailability.clear()
   cachedIdentity = undefined
+  // The previous egress block is gone with the hop; leaving it in
+  // lastEgressBlock would attribute the next snapshot to a stale address.
+  lastEgressBlock = undefined
   rotationEpoch += 1
 }
 
@@ -1785,9 +1792,7 @@ async function mergeBrokerLedger(): Promise<void> {
   if (!client) return
   const ledger = await client.getLedger().catch(() => undefined)
   if (!ledger) return
-  for (const [block, at] of Object.entries(ledger)) {
-    if (typeof at === 'number' && at > 0) markBurnedBlock(block, at)
-  }
+  mergeBurnedBlocks(ledger)
 }
 
 /** How long the pool refill waits for an idle window before giving up. */
@@ -1833,6 +1838,7 @@ function schedulePoolRefill(delayMs = 250): void {
  */
 async function tryBufferedEgressSwitch(
   currentBlock: string | undefined,
+  signal?: AbortSignal,
 ): Promise<boolean> {
   if (!poolEnabled()) return false
   const standby = consumeStandby()
@@ -1842,6 +1848,11 @@ async function tryBufferedEgressSwitch(
     standby.block !== currentBlock &&
     !isBurnedBlock(standby.block)
   ) {
+    // Adopt the standby identity as the known current block. The actual
+    // egress may still lag behind (WARP switch cadence), so the retry that
+    // follows may briefly leave on the old address — upstream will answer
+    // with FreeUsageLimitError again and the outer loop rotates for real.
+    // Attributing that address now also means the next snapshot is correct.
     applyFreshEgress()
     lastEgressBlock = standby.block
     lastRotationError = undefined
@@ -1854,6 +1865,22 @@ async function tryBufferedEgressSwitch(
   const entry = await pickFreshEgress(currentBlock)
   if (!entry || entry.block === currentBlock || isBurnedBlock(entry.block)) {
     return false
+  }
+  // Re-probe the pooled endpoint: its stored block is from mining time and
+  // may be stale. Adopt the probed block, and refuse if it is burned or the
+  // very block being escaped.
+  if (!probeDisabled()) {
+    const probedBlock = await verifyPoolEndpointBlock(entry.endpoint).catch(
+      () => undefined,
+    )
+    if (!probedBlock || probedBlock === currentBlock || isBurnedBlock(probedBlock)) {
+      recordEvent(
+        'rotation',
+        `Pooled egress ${entry.endpoint} no longer on ${entry.block} (probed ${probedBlock ?? 'unknown'}) — skipping switch`,
+      )
+      return false
+    }
+    entry.block = probedBlock
   }
   poolEndpointOverride = entry.endpoint
   applyFreshEgress()
@@ -1881,9 +1908,7 @@ function ensurePredictiveWired(): void {
       return rotateForFreeLimit(false, 1)
     })
     setIdentityProbe(() => probeEgressIdentity().catch(() => undefined))
-    setCurrentBlockProvider(
-      () => lastEgressBlock ?? normalizeEgressBlock(cachedIdentity?.address),
-    )
+    setCurrentBlockProvider(() => lastEgressBlock)
     startPredictiveLoop()
   } catch {
     predictiveWired = false
@@ -1926,16 +1951,22 @@ function joinSharedRotation(
   confirmedBurn: boolean,
   budgetScale: number,
   signal?: AbortSignal,
+  burnBlock?: string,
+  burnEpoch?: number,
 ): Promise<boolean> {
   const shared = sharedRotation
   if (!shared) return Promise.resolve(false)
   shared.waiters += 1
   // Merge requirements: never shrink another waiter's deadline, and a
-  // confirmed burn from ANY waiter blacklists the current block.
+  // confirmed burn from ANY waiter blacklists the block *that waiter's
+  // attempt actually used* — never the current global, which the shared
+  // rotation may already have moved past. A waiter whose epoch already
+  // moved (a concurrent rotation left its block behind) still burns its
+  // snapshot: that address really did answer with the free limit.
+  void burnEpoch
   shared.deadlineAt = Math.max(shared.deadlineAt, Date.now() + rotationBudgetMs(budgetScale))
-  if (confirmedBurn) {
-    const block = lastEgressBlock ?? normalizeEgressBlock(cachedIdentity?.address)
-    if (block) markBurnedBlock(block)
+  if (confirmedBurn && burnBlock) {
+    markBurnedBlock(burnBlock)
   }
   hopStats.coalescedWaits += 1
   return awaitSharedRotation(shared, signal)
@@ -1983,13 +2014,15 @@ async function rotateForFreeLimit(
   confirmedBurn = false,
   budgetScale = 1,
   signal?: AbortSignal,
+  burnBlock?: string,
+  burnEpoch?: number,
 ): Promise<boolean> {
   if (isOpenHopDisabled()) {
     lastRotationOutcome = 'failed'
     return false
   }
   if (rotationPromise) {
-    return joinSharedRotation(confirmedBurn, budgetScale, signal)
+    return joinSharedRotation(confirmedBurn, budgetScale, signal, burnBlock, burnEpoch)
   }
   if (signal?.aborted) {
     lastRotationOutcome = 'deferred'
@@ -2068,12 +2101,26 @@ async function rotateForFreeLimit(
           ? await probeEgressIdentity().catch(() => undefined)
           : undefined
         const beforeBlock = normalizeEgressBlock(before?.address)
-        if (confirmedBurn && beforeBlock) {
-          markBurnedBlock(beforeBlock)
-          if (broker) void broker.markBurned(beforeBlock).catch(() => undefined)
-          recordBlockRequest(beforeBlock, 'limit')
-          setCooldown(beforeBlock, nextDailyResetAt())
-          if (poolEnabled()) void markPoolEntryBurned(beforeBlock).catch(() => undefined)
+        // Burn the block the caller's attempt actually used. Resolution:
+        // (a) no snapshot + confirmed burn → the pre-hop probe (nothing else
+        //     exists yet); (b) snapshot with the epoch unchanged since the
+        //     attempt → the pre-hop probe still measures the address that
+        //     attempt used (the snapshot global can be stale when WARP moved
+        //     externally without an epoch bump), so prefer it when present;
+        // (c) snapshot with a moved epoch (a concurrent rotation already
+        //     left that block behind) → burn the snapshot, never the probe,
+        //     which would burn the fresh block we just rotated into.
+        const snapshotBlock = normalizeEgressBlock(burnBlock)
+        const epochUnchanged = burnEpoch !== undefined && burnEpoch === rotationEpoch
+        const probeBlock = confirmedBurn ? beforeBlock : undefined
+        const burnTarget =
+          (!snapshotBlock ? probeBlock : undefined) ??
+          (epochUnchanged && probeBlock ? probeBlock : snapshotBlock)
+        if (confirmedBurn && burnTarget) {
+          markBurnedBlock(burnTarget)
+          if (broker) void broker.markBurned(burnTarget).catch(() => undefined)
+          recordBlockRequest(burnTarget, 'limit')
+          if (poolEnabled()) void markPoolEntryBurned(burnTarget).catch(() => undefined)
         }
         const tries = hopTries()
         // At most one WARP-proxy repair per rotation invocation (defect B):
@@ -2167,9 +2214,19 @@ async function rotateForFreeLimit(
             continue
           }
           if (mode === 'warp' && after?.warp === 'off') {
-            // warp-cli says "Connected" while the traffic leaves on the real
-            // address. Another hop will not change that. Flag it so the
-            // caller stops cycling rotations instead of re-hitting this.
+            // warp-cli says "Connected" while traffic may still leave on the
+            // real address. In non-turbo mode another hop will not change a
+            // genuinely disconnected tunnel, so stop cycling. In turbo mode
+            // this is frequently a stale read taken while the tunnel drains,
+            // so keep trying: the outer loop re-enters rotation and
+            // re-probes until warp reports on (or the caller aborts).
+            if (isOpenHopTurboModeEnabled()) {
+              lastRotationError =
+                'WARP probe still warming up after hop (warp:off) — retrying in turbo'
+              recordEvent('error', `Rotation try ${attempt}: ${lastRotationError}`)
+              await pauseBeforeNextHop(attempt, tries, shared.deadlineAt)
+              continue
+            }
             rotationWarpOff = true
             lastRotationOutcome = 'warp-off'
             lastRotationError =
@@ -2255,23 +2312,104 @@ function isGoActiveRefusal(text: string): boolean {
   return /freelimitgoactiveerror|go_active/i.test(text)
 }
 
+/** Structured error codes reported by OpenCode Zen in `error.type`/`error.code`. */
+function structuredErrorCodes(text: string): string[] {
+  const codes: string[] = []
+  try {
+    const parsed = JSON.parse(text) as Record<string, unknown>
+    const collect = (value: unknown): void => {
+      if (typeof value === 'string' && value) codes.push(value.toLowerCase())
+    }
+    const error = parsed?.error as Record<string, unknown> | undefined
+    collect(parsed?.code)
+    collect(parsed?.type)
+    collect(error?.code)
+    collect(error?.type)
+    collect(error?.error_type)
+    const details = Array.isArray(error?.details) ? error.details : []
+    for (const detail of details) {
+      if (detail && typeof detail === 'object') {
+        collect((detail as Record<string, unknown>).reason)
+      }
+    }
+    const metadata = parsed?.metadata as Record<string, unknown> | undefined
+    collect(metadata?.reason)
+  } catch {
+    // Non-JSON bodies carry no structured code; callers fall back to wording.
+  }
+  return codes
+}
+
+/**
+ * True only when the upstream actually reported the per-egress free-tier
+ * quota as exhausted — the one signal that makes an address "used up" for
+ * the day. Mirrors upstream's own classification: `FreeUsageLimitError` in a
+ * structured error code. A generic 429 throttle (`rate_limit_error`,
+ * `too_many_requests`), a 402 billing refusal, or stray words like “usage”
+ * anywhere in the body never burn an address: it may have served hundreds of
+ * requests and still be far from its (unpublished) daily limit.
+ */
+/** Extract `error.message` / `message` text for wording fallback checks. */
+function errorMessageText(text: string): string {
+  try {
+    const parsed = JSON.parse(text) as Record<string, unknown>
+    const error = parsed?.error as Record<string, unknown> | string | undefined
+    if (typeof error === 'string') return error
+    if (typeof error?.message === 'string') return error.message
+    if (typeof parsed?.message === 'string') return parsed.message
+    return ''
+  } catch {
+    return text
+  }
+}
+
+/**
+ * Message-wording fallback for free-limit bodies that carry no structured
+ * `FreeUsageLimitError` code (some gateways rewrite the body to a generic
+ * "Rate limit exceeded. Please try again later." while upstream still
+ * counts the hit against the egress). Narrow on purpose: the whole
+ * message must be the generic rate-limit sentence (or name the free limit
+ * explicitly) — stray "usage/limit" words elsewhere in a body must not burn
+ * an address. Structured throttle codes always win over wording.
+ */
+function isFreeLimitWording(text: string): boolean {
+  const message = errorMessageText(text).trim().toLowerCase()
+  if (!message) return false
+  if (/free[\s_-]*(usage[\s_-]*)?limit|free-usage|free usage limit|freeusagelimiterror/.test(message)) {
+    return true
+  }
+  // The exact generic sentence Zen returns for the per-egress free cap.
+  if (/^rate limit exceeded\.?\s*please try again later\.?$/.test(message)) {
+    return true
+  }
+  if (/^rate limit exceeded\.?$/.test(message)) return true
+  return false
+}
+
 function isQuotaExhaustionResponse(status: number, text: string): boolean {
   if (status !== 429 && status !== 402 && status !== 403) return false
   if (isGoActiveRefusal(text)) return false
-  const lower = text.toLowerCase()
-  return (
-    lower.includes('free-limit') ||
-    lower.includes('freeusagelimiterror') ||
-    lower.includes('free usage limit') ||
-    (lower.includes('free') &&
-      (lower.includes('limit') ||
-        lower.includes('quota') ||
-        lower.includes('usage') ||
-        lower.includes('exhaust'))) ||
-    lower.includes('quotaexceeded') ||
-    lower.includes('quota exceeded') ||
-    lower.includes('usage limit reached')
+  const codes = structuredErrorCodes(text)
+  if (codes.includes('freeusagelimiterror') || codes.includes('free-usage-limit') || codes.includes('free_usage_limit')) {
+    return true
+  }
+  // Some gateways rewrite the body and keep the original code as a
+  // `[code]` label at the start of the message (upstream provider-error.ts).
+  const label = /^\W{0,3}\[([A-Za-z0-9_.-]+)\]/.exec(text.trim())?.[1]?.toLowerCase()
+  if (label === 'freeusagelimiterror') return true
+  // A structured throttle code (rate_limit_error / too_many_requests /
+  // throttling) is upstream's retryable class: wording never upgrades it
+  // to a burn.
+  const isThrottleCode = codes.some(
+    code =>
+      code.includes('ratelimit') ||
+      code.includes('rate_limit') ||
+      code.includes('rate-limit') ||
+      code === 'too_many_requests' ||
+      code.includes('throttling'),
   )
+  if (isThrottleCode) return false
+  return isFreeLimitWording(text)
 }
 
 function isFreeLimitResponse(
@@ -2281,35 +2419,76 @@ function isFreeLimitResponse(
 ): boolean {
   if (isGoActiveRefusal(text)) return false
   if (isQuotaExhaustionResponse(status, text)) return true
-  // A plain 429 with no Retry-After is treated as the free-tier limit rather
-  // than a transient per-minute throttle (which carries Retry-After), but it
-  // does not permanently burn the current block because it lacks an explicit
-  // exhaustion signal. A quota-shaped body (checked above) still counts as a
-  // free limit even when Retry-After is present.
-  if (status === 429 && !headers?.get('retry-after')) return true
+  // A plain 429 with no Retry-After and no structured rate-limit code is
+  // treated as the free-tier limit rather than a transient per-minute
+  // throttle (which carries Retry-After), but it does not permanently burn
+  // the current block because it lacks an explicit exhaustion signal. A
+  // confirmed free-limit body (checked above) still counts even when
+  // Retry-After is present. A structured throttle code (rate_limit_error,
+  // too_many_requests, throttling) is upstream's retryable class and is
+  // passed through untouched on the same address.
+  if (status === 429) {
+    const codes = structuredErrorCodes(text)
+    const isThrottleCode = codes.some(
+      code =>
+        code.includes('ratelimit') ||
+        code.includes('rate_limit') ||
+        code.includes('rate-limit') ||
+        code === 'too_many_requests' ||
+        code.includes('throttling'),
+    )
+    if (isThrottleCode) return false
+    if (!headers?.get('retry-after')) return true
+  }
   return false
 }
 
 function maxFreeLimitRotations(): number {
+  // Turbo contract (hard): explicit MAX_ROTATIONS never caps a turbo fetch.
+  // An env override that silently re-imposed a finite cap while turbo is ON
+  // is exactly how free-limit 429s leaked back to callers. The override
+  // still applies in bounded (non-turbo) mode.
+  if (isOpenHopTurboModeEnabled()) return Number.POSITIVE_INFINITY
   const raw = Number(process.env.VAPECODE_OPENHOP_MAX_ROTATIONS)
   if (Number.isFinite(raw) && raw >= 0) return Math.floor(raw)
-  return isOpenHopTurboModeEnabled()
-    ? Number.POSITIVE_INFINITY
-    : DEFAULT_MAX_FREE_LIMIT_ROTATIONS
+  return DEFAULT_MAX_FREE_LIMIT_ROTATIONS
 }
 
 /**
- * Per-fetch wall-clock cap for turbo mode. Turbo rotation is unbounded, and a
- * hop that keeps landing on already-burnt blocks resets the failed-rotation
- * counter, so without a terminal budget openHopFetch would cycle until the
- * caller's abort signal fires. The cap applies only in turbo mode (non-turbo
- * keeps its existing bounded behavior); 0 disables it.
+ * Turbo checkpoint interval (env VAPECODE_OPENHOP_MAX_ELAPSED_MS overrides;
+ * 0 disables checkpoints). Turbo contract: a free-limit (or transient)
+ * error is NEVER returned to the caller while turbo is on — the only exit is
+ * the caller's own abort (Esc / Ctrl-C). Each elapsed multiple of this
+ * interval is logged so long rotations stay observable in /openhop-stats,
+ * and the backoff between attempts grows with each checkpoint. The old
+ * behavior of returning the last 429 at a wall-clock cap is gone: that cap
+ * is exactly what surfaced "Free usage limit reached" to users with turbo
+ * ON after 10 minutes of unlucky hops.
  */
 function turboMaxElapsedMs(): number | null {
   if (!isOpenHopTurboModeEnabled()) return null
   const raw = Number(process.env.VAPECODE_OPENHOP_MAX_ELAPSED_MS)
   if (Number.isFinite(raw) && raw >= 0) return Math.floor(raw) || null
   return DEFAULT_TURBO_MAX_ELAPSED_MS
+}
+
+/** Log (once per interval multiple) that a turbo fetch is still rotating. */
+function noteTurboCheckpoint(
+  fetchStartedAt: number,
+  intervalMs: number | null,
+  seen: { n: number },
+  context: string,
+): void {
+  if (intervalMs === null || intervalMs <= 0) return
+  const elapsed = Date.now() - fetchStartedAt
+  const due = Math.floor(elapsed / intervalMs)
+  if (due > seen.n) {
+    seen.n = due
+    recordEvent(
+      'error',
+      `OpenHop turbo: ${context} still rotating after ${Math.round(elapsed / 1000)}s — continuing (Esc to stop)`,
+    )
+  }
 }
 
 function abortReason(signal: AbortSignal): unknown {
@@ -2491,7 +2670,7 @@ function proactiveRotationMs(): number {
 
 /** Current egress /64 from the globals (rotation/probe maintained). */
 function getCurrentEgressBlock(): string | undefined {
-  return lastEgressBlock ?? normalizeEgressBlock(cachedIdentity?.address)
+  return lastEgressBlock
 }
 
 /** Cached egress identity — one trace probe per minute, not per request. */
@@ -2529,7 +2708,7 @@ async function rotateIfCurrentBlockBurned(signal?: AbortSignal): Promise<void> {
   if (rotationEpoch !== epochAtProbe) return
   const block = normalizeEgressBlock(identity?.address)
   if (!block || !isBurnedBlock(block)) return
-  if (await raceWithAbort(tryBufferedEgressSwitch(block), signal).catch(() => false)) {
+  if (await raceWithAbort(tryBufferedEgressSwitch(block, signal), signal).catch(() => false)) {
     recordEvent('rotation', `Current egress ${block} is used up today — switched to buffered egress`)
     return
   }
@@ -2628,11 +2807,14 @@ async function openHopFetchInner(
   const prepared = normalizeFetchInput(input, init)
   const maxRotations = maxFreeLimitRotations()
   const turbo = isOpenHopTurboModeEnabled()
-  // Turbo-only terminal budget (defect D): failedRotations resets on every
-  // successful hop, including hops into already-burnt blocks, so the loop
-  // needs a wall-clock cap that fails bounded instead of hanging to abort.
+  // Turbo never terminates on a budget: failedRotations resets on every
+  // successful hop (including hops into already-burnt blocks), and elapsed
+  // checkpoints only log + grow backoff. The loop exits only when a request
+  // finally succeeds, when the caller aborts (Esc), or — in non-turbo mode —
+  // when the bounded rotation budget is exhausted.
   const fetchStartedAt = Date.now()
   const maxElapsedMs = turboMaxElapsedMs()
+  const turboCheckpoint = { n: 0 }
   const epochBeforeProactive = getEgressRotationEpoch()
   const proactive = maybeProactiveRotate()
   if (proactive) {
@@ -2662,6 +2844,7 @@ async function openHopFetchInner(
     // a fresh block and spare the exhausted one. All outcome bookkeeping for
     // this attempt uses this snapshot.
     const attemptBlock = getCurrentEgressBlock()
+    const attemptEpoch = rotationEpoch
     let response: Response
     try {
       if (isBunRuntime()) {
@@ -2708,18 +2891,11 @@ async function openHopFetchInner(
       // stream-safe (unlike a mid-SSE reset, which must never be replayed).
       // Non-replayable bodies also cannot be resent: surface the raw error.
       if (!isReplayableInput(input, init)) throw error
-      if (
-        maxElapsedMs !== null &&
-        Date.now() - fetchStartedAt >= maxElapsedMs
-      ) {
-        lastGiveupReason = 'transient-exhausted'
-        recordEvent(
-          'error',
-          `OpenHop fetch exceeded ${maxElapsedMs}ms turbo budget after transient error (${label})`,
-        )
-        return exhaustedTransientResponse(error)
-      }
-      if (rotations >= maxRotations) {
+      // Turbo contract: never surface a transient failure either. Elapsed
+      // checkpoints only log; the loop continues until success or abort.
+      if (turbo) {
+        noteTurboCheckpoint(fetchStartedAt, maxElapsedMs, turboCheckpoint, `transient error (${label})`)
+      } else if (rotations >= maxRotations) {
         lastGiveupReason = 'transient-exhausted'
         recordEvent('error', `OpenHop gave up after transient error (${label}): max-rotations`)
         return exhaustedTransientResponse(error)
@@ -2728,7 +2904,7 @@ async function openHopFetchInner(
       // buffered switch is still tried first (it costs no hop), then a live
       // rotation shared with any concurrent limited fetches.
       let rotated = await raceWithAbort(
-        tryBufferedEgressSwitch(attemptBlock),
+        tryBufferedEgressSwitch(attemptBlock, signal),
         signal,
       ).catch(() => false)
       if (!rotated) {
@@ -2741,17 +2917,26 @@ async function openHopFetchInner(
         failedRotations = 0
       } else if (outcome === 'failed' || outcome === 'warp-off') {
         // Deferred rotations (cooldown/lease contention) did not hop and must
-        // not burn the failed-rotation budget; the wall-clock cap and the
-        // max-rotations bound still terminate the loop.
+        // not burn the failed-rotation budget; the max-rotations bound still
+        // terminates the loop in non-turbo mode.
         failedRotations += 1
+        if (turbo && failedRotations % TURBO_FAILED_ROTATION_MILESTONE === 0) {
+          recordEvent(
+            'error',
+            `OpenHop turbo: ${failedRotations} consecutive failed rotations after transient error (${label}) — continuing (Esc to stop)`,
+          )
+        }
+        if (turbo && outcome === 'warp-off') {
+          // A warp:'off' probe can be a stale read taken while the tunnel
+          // drains. In turbo mode that never terminates the fetch: keep
+          // rotating and re-probing until a hop reports warp on, or abort.
+          recordEvent('error', 'OpenHop turbo: WARP leak probe — continuing rotation instead of stopping')
+        }
       }
       if (
+        !turbo &&
         !rotated &&
-        outcome !== 'deferred' &&
-        (!turbo ||
-          failedRotations >= TURBO_MAX_FAILED_ROTATIONS ||
-          !turboCanRotate() ||
-          outcome === 'warp-off')
+        outcome !== 'deferred'
       ) {
         lastGiveupReason = 'transient-exhausted'
         recordEvent('error', `OpenHop gave up after transient error (${label})`)
@@ -2770,7 +2955,11 @@ async function openHopFetchInner(
       response.status !== 402 &&
       response.status !== 403
     ) {
-      if (attemptBlock) {
+      // Only genuine successes count as usage telemetry. Non-2xx outcomes
+      // (auth, validation, server errors) also reach this branch because
+      // they are not quota responses; counting them as `ok` would inflate
+      // the block's apparent consumption.
+      if (attemptBlock && response.ok) {
         recordSuccess(attemptBlock)
         recordBlockRequest(attemptBlock, 'ok')
       }
@@ -2804,27 +2993,14 @@ async function openHopFetchInner(
       recordBlockRequest(attemptBlock, 'limit')
     }
     recordEvent('limit', `Free usage limit hit (HTTP ${response.status})`)
-    if (
-      maxElapsedMs !== null &&
-      Date.now() - fetchStartedAt >= maxElapsedMs
-    ) {
-      headers.set('x-should-retry', 'false')
-      headers.set('x-openhop-exhausted', 'true')
-      headers.set('x-openhop-giveup', 'budget-exhausted')
-      lastGiveupReason = 'budget-exhausted'
-      recordEvent(
-        'error',
-        `OpenHop fetch exceeded ${maxElapsedMs}ms turbo budget — returning last ${response.status} as exhausted`,
-      )
-      return trackActiveResponse(
-        new Response(text, {
-          status: response.status,
-          statusText: response.statusText,
-          headers,
-        }),
-      )
+    // Turbo contract: elapsed time never terminates a fetch. Checkpoints
+    // only log progress (and the backoff below grows per rotation). The
+    // only exits are success, caller abort, or — when turbo is off — the
+    // bounded rotation budget.
+    if (turbo) {
+      noteTurboCheckpoint(fetchStartedAt, maxElapsedMs, turboCheckpoint, `free-limit hit (HTTP ${response.status})`)
     }
-    if (rotations >= maxRotations) {
+    if (!turbo && rotations >= maxRotations) {
       headers.set('x-should-retry', 'false')
       headers.set('x-openhop-giveup', 'max-rotations')
       lastGiveupReason = 'max-rotations'
@@ -2844,12 +3020,25 @@ async function openHopFetchInner(
     const confirmedBurn = isQuotaExhaustionResponse(response.status, text)
     // Burn/switch the block this attempt actually used — never the current
     // global, which a concurrent fetch may have already rotated away from.
-    const switchBlock = attemptBlock
+    // At startup no probe has run yet, so the snapshot can be empty; resolve
+    // it with one probe now (before any switch) so the burn lands on the
+    // right address instead of being silently dropped.
+    let switchBlock = attemptBlock
+    if (!switchBlock && !probeDisabled()) {
+      const identity = await raceWithAbort(probeEgressIdentity(), signal).catch(
+        () => undefined,
+      )
+      switchBlock = normalizeEgressBlock(identity?.address)
+    }
+    // Pass the attempt's epoch so the rotation originator can tell a stale
+    // snapshot (epoch moved: a concurrent rotation already left this block
+    // behind) from a merely unprobed one (epoch unchanged: the pre-hop probe
+    // still measures the address this attempt actually used).
+    const switchEpoch = rotationEpoch === attemptEpoch ? attemptEpoch : undefined
     if (confirmedBurn && switchBlock) {
       // Burn locally before the buffered switch: a standby/pool flip does not
       // go through rotateForFreeLimit, and the old block must still be blacklisted.
       markBurnedBlock(switchBlock)
-      setCooldown(switchBlock, nextDailyResetAt())
       if (poolEnabled()) void markPoolEntryBurned(switchBlock).catch(() => undefined)
       if (brokerEnabled()) {
         void getBrokerClient()
@@ -2860,11 +3049,11 @@ async function openHopFetchInner(
     // Instant switch first: a pre-warmed standby or a mined pool entry costs
     // no WARP hop. Only when both are exhausted do we pay a live rotation.
     let rotated = await raceWithAbort(
-      tryBufferedEgressSwitch(switchBlock),
+      tryBufferedEgressSwitch(switchBlock, signal),
       signal,
     ).catch(() => false)
     if (!rotated) {
-      rotated = await rotateForFreeLimit(confirmedBurn, rotations + 1, signal)
+      rotated = await rotateForFreeLimit(confirmedBurn, rotations + 1, signal, switchBlock, switchEpoch)
     }
     const outcome = rotated ? 'rotated' : getLastRotationOutcome() ?? 'failed'
     if (outcome === 'rotated') {
@@ -2872,33 +3061,37 @@ async function openHopFetchInner(
       failedRotations = 0
     } else if (outcome === 'failed' || outcome === 'warp-off') {
       // Deferred rotations (cooldown/lease contention) did not hop and must
-      // not burn the failed-rotation budget; the loop is still bounded by
-      // the max-elapsed cap checked above and the max-rotations bound below.
+      // not burn the failed-rotation budget; the max-rotations bound still
+      // terminates the loop in non-turbo mode.
       failedRotations += 1
+      if (turbo && failedRotations % TURBO_FAILED_ROTATION_MILESTONE === 0) {
+        recordEvent(
+          'error',
+          `OpenHop turbo: ${failedRotations} consecutive failed rotations — continuing (Esc to stop)`,
+        )
+      }
+      if (turbo && outcome === 'warp-off') {
+        // warp:'off' here means the post-hop probe raced the tunnel switch;
+        // the next rotation re-probes. Never terminal in turbo.
+        recordEvent('error', 'OpenHop turbo: WARP leak probe — continuing rotation instead of stopping')
+      }
+      if (turbo && !turboCanRotate()) {
+        // Rotation is temporarily unavailable (CLI missing / mode none).
+        // Turbo still must not surface the 429: keep the fetch alive on
+        // backoff so a recovered transport (or caller abort) decides.
+        recordEvent('error', 'OpenHop turbo: rotation unavailable — holding on backoff instead of surfacing free-limit (Esc to stop)')
+      }
     }
-    // Turbo never surfaces a free-limit 429 while rotation can still make
-    // progress; give up only when rotation is disabled or keeps failing.
-    // A warp:'off' leak is terminal too: no further hop changes it, so stop
-    // cycling rotations here instead of re-entering the loop (defect C).
-    if (
-      !rotated &&
-      outcome !== 'deferred' &&
-      (!turbo ||
-        failedRotations >= TURBO_MAX_FAILED_ROTATIONS ||
-        !turboCanRotate() ||
-        outcome === 'warp-off')
-    ) {
+    // Turbo contract (hard): a free-limit response is NEVER returned to the
+    // caller. Only non-turbo mode gives up here; turbo falls through to the
+    // backoff + retry below until success or caller abort. (Rotation being
+    // unavailable / repeatedly failing / warp-off are all retryable states
+    // in turbo, not terminal ones.)
+    if (!turbo && !rotated && outcome !== 'deferred') {
       headers.set('x-should-retry', 'false')
-      const giveupReason = !turbo
-        ? 'turbo-off'
-        : failedRotations >= TURBO_MAX_FAILED_ROTATIONS
-          ? 'failed-rotations'
-          : !turboCanRotate()
-            ? 'cannot-rotate'
-            : 'warp-off'
-      headers.set('x-openhop-giveup', giveupReason)
-      lastGiveupReason = giveupReason
-      recordEvent('limit', `OpenHop gave up: ${giveupReason}`)
+      headers.set('x-openhop-giveup', 'turbo-off')
+      lastGiveupReason = 'turbo-off'
+      recordEvent('limit', 'OpenHop gave up: turbo-off')
       return trackActiveResponse(
         new Response(text, {
           status: response.status,

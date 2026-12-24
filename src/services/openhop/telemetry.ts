@@ -173,22 +173,11 @@ function entryCoolingDown(entry: BlockTelemetry | undefined, now: number): boole
   return entry?.cooldownUntil !== undefined && now < entry.cooldownUntil
 }
 
-export function isBlockCoolingDown(block: string, now: number = Date.now()): boolean {
-  const key = normalizeEgressBlock(block)
-  if (!key) return false
-  return entryCoolingDown(loadStore()[key], now)
-}
-
-export function setCooldown(block: string, untilMs: number): void {
-  if (!isFiniteNumber(untilMs)) return
-  updateEntry(block, Date.now(), entry => {
-    entry.cooldownUntil = untilMs
-  })
-}
-
 /**
  * Pick the healthiest candidate block: never one that is cooling down, then
  * the lowest Laplace-smoothed hits/successes ratio, then the oldest last hit.
+ * Retained for diagnostics; egress selection itself is ledger-driven (an
+ * address is only ever excluded because it actually hit the free limit).
  */
 export function bestNextBlock(
   candidates: string[],
@@ -282,10 +271,11 @@ export function pacingConfig(): PacingConfig {
 }
 
 export function pacingEnabled(): boolean {
+  // Pacing is opt-in (VAPECODE_OPENHOP_PACING=1). A local token bucket must
+  // not throttle an address that upstream has not limited: volume alone is
+  // not exhaustion, and delaying a healthy address only wastes time.
   const raw = process.env.VAPECODE_OPENHOP_PACING?.trim().toLowerCase()
-  if (!raw) return true
-  if (raw === '0' || raw === 'false' || raw === 'off' || raw === 'no') return false
-  return true
+  return raw === '1' || raw === 'true' || raw === 'on' || raw === 'yes'
 }
 
 function pruneBuckets(now: number): void {

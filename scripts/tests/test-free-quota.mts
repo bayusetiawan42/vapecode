@@ -289,7 +289,9 @@ try {
   process.env.VAPECODE_OPENHOP_ROTATION = 'warp'
   const before1 = '2a09:bac5:2101:0001::1'
   const after1 = '2a09:bac5:2101:0002::1'
-  traceQueue.push({ ip: before1 }, { ip: after1 })
+  // Switch-block resolution probe first (snapshot empty at session start),
+  // then the rotation's before-probe and the fresh block.
+  traceQueue.push({ ip: before1 }, { ip: before1 }, { ip: after1 })
   const hopsBefore1 = warpHopCount()
   const epochBefore1 = egress.getEgressRotationEpoch()
   let response = await post('free limit please')
@@ -360,11 +362,14 @@ try {
   console.log('PASS transient 429 with retry-after passes through unchanged')
 
   // 5. Exhaustion when rotation is unavailable returns the 429 with
-  //    x-should-retry:false instead of looping.
+  //    x-should-retry:false instead of looping. Bounded (non-turbo) mode
+  //    only: with turbo ON this fetch would hold on backoff forever instead
+  //    of surfacing — pin turbo off for this scenario.
   identity.clearBurnedBlocks()
   freeLimitHits = 0
   resetTrace()
   process.env.VAPECODE_OPENHOP_ROTATION = 'none'
+  process.env.VAPECODE_OPENHOP_TURBO = '0'
   const before5 = '2a09:bac5:2105:0001::1'
   traceQueue.push({ ip: before5 })
   const epochBefore5 = egress.getEgressRotationEpoch()
@@ -376,6 +381,7 @@ try {
   assert.equal(identity.isBurnedBlock(before5), false)
   console.log('PASS exhausted free limit without rotation returns non-retryable 429')
   process.env.VAPECODE_OPENHOP_ROTATION = 'warp'
+  delete process.env.VAPECODE_OPENHOP_TURBO
 
   // 6. Turbo mode resolution: explicit env wins; otherwise the global config
   //    default (openhopTurboMode: true) applies.
@@ -447,22 +453,34 @@ try {
   assert.equal(egress.getEgressRotationEpoch(), epochBefore8 + 3)
   console.log('PASS turbo off caps rotations at 3 and returns non-retryable 429')
 
-  // 9. Explicit VAPECODE_OPENHOP_MAX_ROTATIONS still wins over turbo ON.
+  // 9. Turbo contract (hard): an explicit VAPECODE_OPENHOP_MAX_ROTATIONS
+  //    never caps a turbo fetch — the fetch keeps rotating past the env cap
+  //    until the caller aborts. (The override still applies in bounded
+  //    non-turbo mode, covered by scenario 8's default cap.)
   identity.clearBurnedBlocks()
   turboAlwaysHits = 0
   resetTrace()
   process.env.VAPECODE_OPENHOP_TURBO = '1'
   process.env.VAPECODE_OPENHOP_MAX_ROTATIONS = '1'
   const epochBefore9 = egress.getEgressRotationEpoch()
-  response = await post(alwaysMarker)
-  assert.equal(response.status, 429)
-  assert.equal(response.headers.get('x-should-retry'), 'false')
-  await response.text()
-  assert.equal(turboAlwaysHits, 2)
-  assert.equal(egress.getEgressRotationEpoch(), epochBefore9 + 1)
+  const controller9 = new AbortController()
+  const pending9 = egress.openHopFetch(directUrl, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ message: alwaysMarker }),
+    signal: controller9.signal,
+  })
+  await new Promise(resolve => setTimeout(resolve, 1200))
+  assert(turboAlwaysHits >= 2, `expected rotation past the env cap, got ${turboAlwaysHits} hits`)
+  assert(egress.getEgressRotationEpoch() >= epochBefore9 + 1, 'expected at least one rotation past the env cap')
+  let settled9 = false
+  void pending9.then(() => { settled9 = true }).catch(() => { settled9 = true })
+  assert.equal(settled9, false, 'turbo fetch settled at the env rotation cap instead of continuing')
+  controller9.abort()
+  await assert.rejects(pending9, /aborted/i)
   process.env.VAPECODE_OPENHOP_MAX_ROTATIONS = '2'
   delete process.env.VAPECODE_OPENHOP_TURBO
-  console.log('PASS explicit VAPECODE_OPENHOP_MAX_ROTATIONS overrides turbo mode')
+  console.log('PASS turbo ignores env rotation cap: keeps rotating until abort')
 
   // 10. FreeLimitGoActiveError still returns non-retryable without rotation
   //     when turbo mode is ON.

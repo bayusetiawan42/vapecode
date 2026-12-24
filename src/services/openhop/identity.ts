@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 
@@ -6,8 +6,8 @@ import { join } from 'node:path'
  * Egress identity helpers for the OpenHop gateway.
  *
  * The free tier counts messages per egress address, and an address that has
- * spent its daily quota stays spent until OpenCode's daily reset (a bit after
- * 01:00 UTC). Rotating WARP can hand back the very same /64 — the reference
+ * spent its daily quota stays spent until OpenCode's daily reset (~00:00 UTC).
+ * Rotating WARP can hand back the very same /64 — the reference
  * implementation (references/openhop-e796fe9/src/zen_guard.py) proves the block
  * actually changed and blacklists burnt ones for the day before retrying. This
  * module holds the pure parts of that: block normalisation, trace parsing and
@@ -15,7 +15,10 @@ import { join } from 'node:path'
  */
 
 const STATE_DIR_ENV = 'VAPECODE_OPENHOP_STATE_DIR'
-const RESET_OFFSET_SECONDS = 3900 // OpenCode's daily reset: a bit after 01:00 UTC
+// Upstream evidence points to a 00:00 UTC daily boundary; keep a small
+// safety margin past midnight so a block is not retried a few seconds early
+// while the server-side window rolls over.
+const RESET_OFFSET_SECONDS = 300
 const BURN_KEEP_SECONDS = 3 * 86400
 
 export interface EgressIdentity {
@@ -90,7 +93,16 @@ export function normalizeEgressBlock(address: string | undefined): string {
   if (!clean) return ''
   if (!clean.includes(':')) return clean
   const groups = expandIpv6(clean)
-  if (!groups) return clean
+  if (!groups) {
+    // Last-resort canonicalisation for forms expandIpv6 rejects: pad every
+    // group so the same address written differently still lands on one
+    // ledger key instead of leaking as a raw string.
+    const parts = clean.split(':').filter(Boolean)
+    if (parts.length > 0 && parts.every(part => /^[0-9a-f]{1,4}$/.test(part))) {
+      return parts.map(part => part.padStart(4, '0')).join(':')
+    }
+    return clean
+  }
   if (groups.slice(0, 5).every(group => group === '0') && groups[5] === 'ffff') {
     const mapped = groupsToIpv4(groups[6], groups[7])
     if (mapped) return mapped
@@ -131,38 +143,70 @@ interface BurnedLedger {
 }
 
 let ledger: BurnedLedger | undefined
+let ledgerMtimeMs = 0
 
-function loadLedger(): BurnedLedger {
-  if (ledger) return ledger
-  ledger = {}
+function readLedgerFromDisk(target: BurnedLedger): void {
   try {
     const path = burnedFile()
-    if (existsSync(path)) {
-      const parsed = JSON.parse(readFileSync(path, 'utf8'))
-      if (parsed && typeof parsed === 'object') {
-        for (const [rawBlock, at] of Object.entries(parsed)) {
-          if (typeof at !== 'number' || !Number.isFinite(at)) continue
-          const block = normalizeEgressBlock(rawBlock)
-          if (!block) continue
-          if (ledger[block] === undefined || at > ledger[block]) ledger[block] = at
-        }
+    if (!existsSync(path)) return
+    const parsed = JSON.parse(readFileSync(path, 'utf8'))
+    if (parsed && typeof parsed === 'object') {
+      for (const [rawBlock, at] of Object.entries(parsed)) {
+        if (typeof at !== 'number' || !Number.isFinite(at)) continue
+        const block = normalizeEgressBlock(rawBlock)
+        if (!block) continue
+        if (target[block] === undefined || at > target[block]) target[block] = at
       }
     }
   } catch {
     // A corrupt ledger only costs one extra rotation, never a crash.
   }
+}
+
+function ledgerFileMtimeMs(): number {
+  try {
+    return statSync(burnedFile()).mtimeMs
+  } catch {
+    return 0
+  }
+}
+
+function loadLedger(): BurnedLedger {
+  if (ledger) return ledger
+  ledger = {}
+  readLedgerFromDisk(ledger)
+  ledgerMtimeMs = ledgerFileMtimeMs()
   return ledger
 }
 
-function saveLedger(): void {
+/**
+ * Merge entries another process (or the broker) wrote since our last read,
+ * before we overwrite the file. Without this, concurrent sessions silently
+ * drop each other's burns (whole-file last-writer-wins).
+ */
+function refreshLedgerFromDisk(): BurnedLedger {
+  const current = loadLedger()
+  if (ledgerFileMtimeMs() !== ledgerMtimeMs) {
+    readLedgerFromDisk(current)
+    ledgerMtimeMs = ledgerFileMtimeMs()
+  }
+  return current
+}
+
+function saveLedger(refreshFromDisk = true): void {
   try {
     const dir = openHopStateDir()
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
+    // Merge first so a concurrent writer's burns survive our overwrite.
+    // clearBurnedBlocks passes false: an explicit clear must stay cleared
+    // instead of resurrecting whatever the file held a moment ago.
+    const merged = refreshFromDisk ? refreshLedgerFromDisk() : loadLedger()
     const now = Date.now()
-    const entries = Object.entries(loadLedger()).filter(
+    const entries = Object.entries(merged).filter(
       ([, at]) => now - at < BURN_KEEP_SECONDS * 1000,
     )
     writeFileSync(burnedFile(), JSON.stringify(Object.fromEntries(entries)))
+    ledgerMtimeMs = ledgerFileMtimeMs()
   } catch {
     // Best effort: the in-memory ledger still guards this process.
   }
@@ -192,5 +236,27 @@ export function burnedBlockCount(now: number = Date.now()): number {
 
 export function clearBurnedBlocks(): void {
   ledger = {}
-  saveLedger()
+  ledgerMtimeMs = 0
+  saveLedger(false)
+}
+
+/**
+ * Merge entries (e.g. from the broker) into the in-memory ledger. Each entry
+ * still goes through normalisation and keeps the freshest timestamp, and the
+ * merged result is persisted through saveLedger's merge-on-write path.
+ */
+export function mergeBurnedBlocks(entries: Record<string, unknown>): void {
+  if (!entries || typeof entries !== 'object') return
+  const current = loadLedger()
+  let changed = false
+  for (const [rawBlock, at] of Object.entries(entries)) {
+    if (typeof at !== 'number' || !Number.isFinite(at) || at <= 0) continue
+    const block = normalizeEgressBlock(rawBlock)
+    if (!block) continue
+    if (current[block] === undefined || at > current[block]) {
+      current[block] = at
+      changed = true
+    }
+  }
+  if (changed) saveLedger()
 }

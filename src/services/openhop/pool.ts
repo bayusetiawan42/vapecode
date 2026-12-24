@@ -589,6 +589,24 @@ export async function mineEgress(endpoint?: string): Promise<PooledEgress | unde
 }
 
 /**
+ * Re-probe one pooled endpoint and report the block it currently leaves
+ * with. Used before adopting a pooled egress so a stale stored block (the
+ * endpoint may have rotated externally since mining) is never trusted
+ * blindly. Returns undefined when the endpoint cannot be verified.
+ */
+export async function verifyPoolEndpointBlock(
+  endpoint: string,
+): Promise<string | undefined> {
+  try {
+    const identity = await probeIdentityThrough(endpoint)
+    if (!identity) return undefined
+    return normalizeEgressBlock(identity.address) || undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
  * Pick the best healthy, non-burned entry. Lower failCount wins, then the
  * least-recently-used entry, then the oldest verification. The returned entry
  * is marked used.

@@ -430,6 +430,15 @@ function loadBrokerState(): void {
 function persistBrokerLedger(): void {
   try {
     ensureStateDir()
+    // Merge disk first so burns written directly by a client (identity.ts
+    // saveLedger path) survive the broker's overwrite, and vice versa.
+    const disk = readLocalLedger()
+    for (const [block, at] of Object.entries(disk)) {
+      if (brokerLedger[block] === undefined || at > brokerLedger[block]) {
+        brokerLedger[block] = at
+      }
+    }
+    pruneLedger(brokerLedger)
     writeFileSync(burnedPath(), JSON.stringify(brokerLedger))
   } catch {
     // In-memory ledger still guards the broker until exit.
@@ -505,6 +514,14 @@ async function handleBrokerRequest(request: IncomingMessage, response: ServerRes
   }
 
   if (method === 'GET' && path === '/ledger') {
+    // Refresh from disk so direct-file burns (identity.ts) are visible even
+    // if this broker has not been told about them yet.
+    const disk = readLocalLedger()
+    for (const [block, at] of Object.entries(disk)) {
+      if (brokerLedger[block] === undefined || at > brokerLedger[block]) {
+        brokerLedger[block] = at
+      }
+    }
     pruneLedger(brokerLedger)
     respondJson(response, 200, brokerLedger)
     return

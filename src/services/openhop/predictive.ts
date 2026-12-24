@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   isBurnedBlock,
+  nextDailyResetAt,
   normalizeEgressBlock,
   openHopStateDir,
   type EgressIdentity,
@@ -11,23 +12,16 @@ import { recordFreeLimitHit, recordSuccess } from './telemetry.js'
 /**
  * Predictive pre-rotation for the OpenHop egress gateway.
  *
- * The free tier counts messages per egress /64 (block). Waiting for the 429
- * costs a full round trip plus a rotation; instead we keep a cheap per-block
- * request counter, estimate how much of the block's budget has been spent, and
- * pre-warm a standby identity just before the limit lands. When the real 429
- * arrives, swapping to the standby is instant.
- *
- * HEURISTIC ASSUMPTIONS
- * - The upstream limit is a fixed per-block request/message count for the day.
- *   The real number is not published, so we assume `limitEstimate` requests
- *   (env VAPECODE_OPENHOP_BLOCK_LIMIT_ESTIMATE, default 50).
- * - `ok` responses each consume roughly one unit of that budget; a single
- *   `limit` response proves the block is exhausted (fraction = 1) and the
- *   burned ledger takes precedence from then on.
- * - Counts are per process (persisted to disk so restarts do not reset the
- *   guess) and bounded to the 100 most recently seen blocks.
- * - This is only an early-warning signal: a wrong guess pre-warms an identity
- *   slightly early (cost: one rotation) and never blocks a request.
+ * Upstream truth: an egress /64 is "used up" only once it has actually
+ * answered with the free-limit error (`FreeUsageLimitError`). A block that
+ * has served hundreds of successful requests but never hit that error still
+ * has allowance left — the daily limit is unpublished and must not be
+ * guessed locally. So this module never treats request volume as
+ * exhaustion: `shouldPreRotate` is true only for blocks already in the
+ * burned ledger. The per-block counters below are retained purely as
+ * telemetry/diagnostics (they reset at the daily boundary) and no longer
+ * drive rotation decisions. Standby preparation still happens, but only in
+ * reaction to a real burn, so the next 429 can switch instantly.
  *
  * All exports fail open and never throw to callers. The module is decoupled
  * from egress via small injectable hooks so it can be wired later.
@@ -126,6 +120,27 @@ function pruneBlocks(blocks: Record<string, BlockUsage>): Record<string, BlockUs
   return Object.fromEntries(entries.slice(0, MAX_TRACKED_BLOCKS))
 }
 
+/**
+ * Counters describe *today's* upstream window only. Anything last seen
+ * before the start of the current daily window is stale: drop it so
+ * yesterday's limits/successes never make a block look exhausted today.
+ * The current window started at the most recent daily reset <= now.
+ */
+function currentWindowStart(now: number = Date.now()): number {
+  const next = nextDailyResetAt(now)
+  return next > now ? next - 86400_000 : next
+}
+
+function dropStaleDayBlocks(blocks: Record<string, BlockUsage>): Record<string, BlockUsage> {
+  const windowStart = currentWindowStart()
+  for (const [key, usage] of Object.entries(blocks)) {
+    if (usage.lastSeenAt > 0 && usage.lastSeenAt < windowStart) {
+      delete blocks[key]
+    }
+  }
+  return blocks
+}
+
 function emptyState(): PredictiveFile {
   return { blocks: {} }
 }
@@ -159,7 +174,7 @@ function loadState(): PredictiveFile {
             }
           }
         }
-        state.blocks = pruneBlocks(blocks)
+        state.blocks = pruneBlocks(dropStaleDayBlocks(blocks))
         const standby = sanitizeStandby(raw.standby)
         if (standby && standby.expiresAt > Date.now()) state.standby = standby
       }
@@ -175,7 +190,7 @@ function saveState(): void {
   try {
     const current = loadState()
     const now = Date.now()
-    const payload: PredictiveFile = { blocks: pruneBlocks(current.blocks) }
+    const payload: PredictiveFile = { blocks: pruneBlocks(dropStaleDayBlocks(current.blocks)) }
     if (current.standby && current.standby.expiresAt > now) payload.standby = current.standby
     current.blocks = payload.blocks
     if (!payload.standby) delete current.standby
@@ -242,16 +257,17 @@ export function recordBlockRequest(block: string, outcome: BlockOutcome): void {
 }
 
 /**
- * True when the block looks close to its limit, or is already known burned
- * for today. Used both by the standby prep and the background loop.
+ * True only when the block is already known burned for today (it actually
+ * answered with the free-limit error). Request volume alone never qualifies:
+ * a block with hundreds of successful requests still has allowance until
+ * upstream says otherwise, and rotating away from it would waste a healthy
+ * address. Used by the standby prep and the background loop.
  */
 export function shouldPreRotate(block: string): boolean {
   try {
     const key = normalizeEgressBlock(block)
     if (!key) return false
-    if (isBurnedBlock(key)) return true
-    const { fraction } = estimateBlockBudget(key)
-    return fraction >= preRotateThreshold()
+    return isBurnedBlock(key)
   } catch {
     return false
   }
