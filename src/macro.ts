@@ -14,7 +14,7 @@ declare global {
 }
 
 const defaultMacro: Macro = {
-  VERSION: "0.5.9-opencode",
+  VERSION: "0.5.10-opencode",
   BUILD_TIME: "",
   PACKAGE_URL: "vapecode",
   NATIVE_PACKAGE_URL: "vapecode",
