@@ -1,32 +1,37 @@
-# Vapecode CHANGELOG
-#
-# Plain-text changelog. Lines starting with '#' are comments and are ignored.
-# Versions are listed newest first.
-#
-# Format:
-#   version <semver> <YYYY-MM-DD>
-#   - <change description>
-#
-# One '-' entry per change. Everything between a `version` line and the next
-# `version` line belongs to that release, so the file is both easy to read and
-# trivial to parse.
+# Changelog
 
-version 0.5.13 2026-12-24
+<!--
+Vapecode changelog. Newest version first. Each release is a `## <x.y.z>`
+section followed by `- ` change entries (one line per change). This file
+is fetched at runtime by src/services/release/releaseNotes.ts and parsed
+by scripts/release/extract-release-notes.mjs for GitHub release notes.
+-->
+
+## 0.5.13
+
 - CCNVFA welcome header (upstream 2.1.x): the header now names the model of the subagent/teammate being viewed instead of always the session model (both fullscreen and condensed paths); agent names and working folders are sanitized before display so ANSI/control characters or newlines cannot inject terminal sequences or split header lines (width-aware CJK truncation preserved); the under-logo notice slot renders at most one announcement per launch with an "N more notices hidden" overflow line, and hidden overflow no longer consumes a seen-impression
-version 0.5.12 2026-12-24
+
+## 0.5.12
+
 - fix(openhop): Turbo Mode hard contract — a free-limit (or transient) error is never returned to the caller while turbo is ON; the old terminal budgets (600s wall-clock cap, 60 failed rotations, warp-off stop, and an explicit `VAPECODE_OPENHOP_MAX_ROTATIONS` cap) no longer surface `Free usage limit reached` after long unlucky rotation streaks — rotation now continues with backoff until a fresh egress succeeds or the caller aborts (Esc). Elapsed checkpoints and failed-rotation milestones only log progress. Non-turbo mode keeps its bounded behavior (3 rotations / 90s), and `FreeLimitGoActiveError` still passes through non-retryable
 - fix(openhop): "already used up" now means an address that actually answered with the per-egress free limit — an address with hundreds of successful requests but no free-limit hit stays in use. Confirmed burns are classified from the structured upstream error code (`FreeUsageLimitError`, mirroring OpenCode's own `provider-error.ts`) with a narrow wording fallback for rewritten generic bodies; generic throttles (`rate_limit_error`, `too_many_requests`, 402 billing refusals) no longer burn healthy addresses. Burns are attributed to the block each attempt actually used (snapshot + epoch, never the current global), pooled/standby switches re-probe before adopting, the burned ledger merges on write across processes and via the broker instead of last-writer-wins, predictive pre-rotation no longer treats request volume as exhaustion, quota pacing is opt-in, and the daily reset assumption moves to ~00:00 UTC
-version 0.5.11 2026-12-24
+
+## 0.5.11
+
 - CCNVFA security hardening (upstream 2.1.x permission/security cluster): PreToolUse hook `ask` no longer bypasses `permissions.deny` rules; sandboxed bash auto-allow (`sandbox.autoAllowBashIfSandboxed`) is now opt-in instead of defaulting on; secret redaction in feedback transcripts and bridge debug logs no longer leaks token tails (wider value charset, URL-password pattern, full redaction in place of prefix/suffix peeking); fixed a crash in the shared fs wrapper (`options.encoding` dereferenced when callers read raw bytes without options — this broke the Edit tool on some paths)
 - CCNVFA data-loss/crash guards: `CLAUDE_CODE_RESUME_INTERRUPTED_TURN=0/false/no/off` now actually disables auto-resume of interrupted turns (plain truthiness treated them as enabled); Stop hooks that block every turn are capped at 8 consecutive blocks instead of looping forever; `git status` probes fail closed on timeout/error instead of reporting a clean tree; progress bar and markdown table widths are clamped non-negative
 - CCNVFA gateway/bridge robustness: the non-streaming fallback shares the streaming primary's retry budget instead of getting a fresh one (the ≤21-retry multiplication bug); SSE `ping` frames reset the stream-idle watchdog; a post-compact prompt-too-long now gets a bounded second re-compact (max 2, reset on clean turns) instead of surfacing immediately; gateway 400/422 field rejections strip-and-resend with a bounded budget and a kill-switch
 - CCNVFA MCP reliability: tools/resources/prompts listing follows `nextCursor` pagination with a repeat-cursor guard and a page cap; one malformed entry no longer discards the whole page (loose page schemas + per-entry filtering, so valid tools on a page with a broken sibling still load); transient list failures retry once
-version 0.5.10 2026-12-24
+
+## 0.5.10
+
 - fix(openhop): transient socket errors during a fetch (ECONNRESET and friends, incl. codes nested in the error `cause` chain) are now classified, rotated and retried within the existing rotation budgets instead of escaping as a raw `502 OpenCode request failed: ECONNRESET`; when retries are exhausted a 502 Response with `x-should-retry: false` is returned instead of throwing
 - fix(openhop): a successful rotation no longer destroys upstream sockets that are carrying in-flight requests (claimed sockets drain naturally, only idle/probe sockets are dropped), background predictive/pool-refill rotations are deferred while any fetch is in flight, and a clean upstream close in the gateway CONNECT tunnel now ends the client socket gracefully instead of RST-ing buffered bytes
 - fix(openhop): shared rotation is waiter-refcounted — a lone fetch timing out no longer leaves a zombie rotation that applies fresh egress under unrelated fetches, joiners merge their confirmed-burn/deadline requirements instead of inheriting the creator's remaining budget, and the broker rotation lease is heartbeat-refreshed so turbo rotations outlasting one TTL grant cannot expire into parallel hops
 - fix(openhop): cooldown/lease-deferred rotations are reported as outcome `deferred` and no longer burn the turbo failed-rotation budget (no more phantom exhaustion where no hop ever happened); limit/success attribution uses the egress block captured when each attempt was sent, so a late 429 cannot burn a fresh block a concurrent fetch rotated into; gateway tunnels no longer idle-destroy silent SSE streams after 120s (activity-aware timeout + TCP keepalive), and closing the gateway clears the predictive/pool-refill timers
-version 0.5.9 2026-12-23
+
+## 0.5.9
+
 - Commands UI parity with current Claude Code (upstream 2.1.89–2.1.357): the `/` menu now highlights a suggestion only when the typed text matches a name/alias from its start or a word boundary (ignoring `:`, `_`, `-`), shows matched-character bolding and a `❯` row pointer, scales with terminal height, and shows `No commands match "/name"` instead of disappearing on zero results; Enter after a typo submits the text as typed (`Unknown command.`) instead of running the closest fuzzy match (Tab/arrows still pick); mid-prompt `/partial` opens the list in fullscreen; `/help` gains type-to-filter search; `/skills` gains type-to-filter, token-count sort (`t`), and Enter visibility cycling persisted as `disabledSkills` in `.claude/settings.local.json`; dialog commands (`/help`, `/theme`, `/config`, …) open mid-turn in fullscreen; broader command-token matching (accented/CJK/Cyrillic), tab/newline-terminated commands, `/--` treated as plain text, 1536-char listing-description cap, and a `yolo` alias for `dangerously-bypass-permission` (mouse hover/click intentionally not ported)
 - fix(agents): subagent Anthropic family aliases (sonnet/opus/haiku) now inherit the parent model on non-Anthropic providers instead of resolving to an Anthropic default; Agent tool model field also accepts full provider model IDs (e.g. opencode/deepseek-v4.1-flash-free)
 - fix(agents): subagent panel polish — the collapsed idle-summary row is now selectable (Enter expands it, x is consumed instead of dismissing), the misleading "↓ to resume subagent" hint is gone, agent rows fit facts/type/name without shrinking token counts, and the footer running count matches the background pill
@@ -34,18 +39,22 @@ version 0.5.9 2026-12-23
 - fix(automode): plain auto-mode classifier passes again stamp "Allowed by auto mode classifier" on tool results (reverts the 0.5.6 removal; "Allowed by user" still shows only on classifier-deny overrides)
 - Welcome announcements under the logo now hide as soon as the conversation contains your first message instead of staying above the transcript all session (resumed sessions start hidden)
 
-version 0.5.8 2026-12-23
+## 0.5.8
+
 - Subagents panel/footer parity with current Claude Code: panel rows now lead with the agent type (`general-purpose`, `Explore`, …) followed by a live headline (the agent's latest activity, e.g. "Writing …" / "Running …", instead of the static spawn description) with elapsed + tokens right-aligned; after the main turn ends, a `Waiting for N background agents to finish` line counts up while background agents still run (upstream 2.1.152); the footer pill is one unified background count including panel agents (`N background tasks`), the agents hint reads `← N agents`, the manage hint shows `↓ to manage` (ctrl+n still works as input), and the `(shift+tab to cycle)` hint hides while panel agents are listed; LLM progress summaries stay opt-in (never ungated on free models)
 
-version 0.5.7 2026-12-23
+## 0.5.7
+
 - OpenHop upgrade: added cross-session broker IPC (loopback HTTP broker + discovery file, shared burned-block ledger, rotation lease so only one session hops WARP at a time), an egress IP pool mined from WARP (max 5 entries, persisted, refilled in the background, burned entries dropped), shared per-block telemetry with daily cooldown, predictive pre-rotation with a pre-warmed standby identity, coalesced single-flight rotation with failure cooldown, quota-aware token-bucket pacing, and a lighter-weight fast WARP hop (`VAPECODE_OPENHOP_FAST_HOP=keys|reconnect|both|0`); all new mechanisms fail open and can be disabled with `VAPECODE_OPENHOP_BROKER`, `VAPECODE_OPENHOP_POOL`, `VAPECODE_OPENHOP_PREDICTIVE`, `VAPECODE_OPENHOP_PACING` (set to 0)
 - OpenHop free-limit handling: confirmed quota burns now propagate locally, to the broker ledger and to the pool cooldown, and a prepared standby or mined pool entry is switched in before paying a WARP hop; give-up reasons are now exposed via `x-openhop-giveup` (`budget-exhausted`, `max-rotations`, `turbo-off`, `failed-rotations`, `cannot-rotate`, `warp-off`) and shown as "Last give-up" in `/openhop-stats`
 - Tests: pinned the new OpenHop mechanisms off in the legacy SOCKS hop-count harnesses and added regression coverage for the classifier/subagent Turbo paths
 
-version 0.5.6 2026-12-23
+## 0.5.6
+
 - Tool results no longer stamp "Allowed by auto mode classifier" on every auto-mode pass; that line now appears only as "Allowed by user" when you override a classifier denial (or classifier-unavailable fail-closed) in the permission dialog
 
-version 0.5.5 2026-12-23
+## 0.5.5
+
 - Subagents panel ported (post-2.1.88): background subagents now list under the prompt (`● main` + one row per agent with activity, elapsed, tokens) instead of only a footer count; ↓ enters the panel, Enter views an agent, x stops/clears it; list caps at 5 rows with `N more` scroll hints and surplus idle agents collapse into an expandable summary; completed agents hide immediately (still in /tasks); terminal rows read done/failed/stopped; footer shows one unified background count plus `← N agents · ↓ to manage`; viewing a subagent shows `Message @name…` and an `esc to stop` hint
 - Reorganized src/ into taxonomy subdirectories with no behavior or logic changes: 228 files moved with git mv plus an import-specifier codemod (batch 1, 52 files into model, permissions, git, and new session; batch 2, 60 files into shell, task, swarm, and new ui; batch 3, 107 files into ui/images, mcp, messages, settings, filePersistence, task, teleport, editor, services/release, telemetry, memory, and shell; batch 4, 9 root files into query, tools, tasks, bootstrap, and state), with build anchors macro.ts, bun-bundle.ts, and ink.ts staying at the root
 - Reorganized scripts/ into build, release, dev, and tests subdirectories: 27 files moved with git mv (build-standalone and build-native to build; compress-release, check-release-assets, extract-release-notes, update.sh, and update.ps1 to release with asset names unchanged; bun-preload, scan-imports, check-missing, check-packages, gen-stubs, and check-catalog-parity to dev; all 14 test scripts to tests, with scripts/fixtures staying in place), plus atomic path updates in package.json, bunfig.toml, and the release workflow; bun run test:* commands unchanged
@@ -54,7 +63,8 @@ version 0.5.5 2026-12-23
 - Auto-mode classifier denials now explain themselves and ask: when the classifier blocks an action (or is unavailable and fails closed) in an interactive session, the permission dialog shows the classifier/model reason (auto-mode classifier: ...) and you choose whether to allow it anyway, instead of a silent deny; headless/dontAsk/denyInsteadOfPrompting sessions keep the fail-closed deny, opt out with VAPECODE_AUTO_MODE_DENY_PROMPT=0; added scripts/tests/test-automode-deny.mts (bun run test:automode-deny)
 - Fixed interrupted prompts not rewinding: pressing Esc before any reply now restores the prompt (auto-restore) instead of leaving an "API Error: 499 OpenCode request was aborted" + "Interrupted" behind; provider-bridge aborts now propagate as AbortError (APIUserAbortError) instead of HTTP 499 responses, synthetic API-error messages no longer block the rewind guard, and getAssistantMessageFromError/withRetry never convert user aborts into visible errors or retries; added scripts/tests/test-interrupt-rewind.mts (bun run test:interrupt-rewind)
 
-version 0.5.4 2026-12-22
+## 0.5.4
+
 - Fixed Ctrl+V image paste on Windows: pasting a screenshot/clipboard image with Ctrl+V now attaches the image like drag-and-drop (empty bracketed paste reads the clipboard via PowerShell; ctrl+v is also bound to chat:imagePaste alongside alt+v, with a text fallback so Ctrl+V never eats a text paste); the Image in clipboard hint now appears on Windows/Linux too; added scripts/test-image-paste.mts (bun run test:image-paste)
 - Zen mode now defaults to OFF (tool calls shown individually; flip mid-run with /zen-mode or ctrl+shift+z); grouping recomputes live and already-rendered rows regroup on toggle
 - Subagent updates ported from upstream Claude Code (post-2.1.88): Explore and Plan built-in agents are now enabled (Explore runs on the parent/spawning model; opt out with CLAUDE_CODE_DISABLE_EXPLORE_PLAN_AGENTS=1); fork mode is on by default — omitting subagent_type forks the conversation into a background worker inheriting your context, all spawns run in the background, and new /subtask <directive> starts a fork yourself (turn fork mode off with CLAUDE_CODE_FORK_SUBAGENT=0 so Claude can wait for foreground results; claude mcp serve never offers forks); background subagent permission prompts now surface in the main session naming the asking agent instead of auto-denying (non-interactive sessions still auto-deny after hooks/classifier); subagent reports are scanned for instruction-shaped imitations (<system-reminder> tags, Human:/Assistant: lines, permission-setting mentions) and arrive under a subagent-output header so report text cannot pass as your instructions; model resolution now follows tool > definition > CLAUDE_CODE_SUBAGENT_MODEL (default-only) > parent, with CLAUDE_CODE_SUBAGENT_MODEL_FORCE=1 forcing one model onto every subagent; nested subagents inherit the spawning agent's model; Agent tool gains an effort parameter and CLAUDE_CODE_SUBAGENT_EFFORT sets the default subagent effort (different-model subagents no longer inherit the session effort); concurrent subagents are capped (default 64, or 32 on machines with 4 GB RAM or less; CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS) with excess spawns starting as others finish, and nesting is capped at 3 layers (CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH); agent frontmatter/--agents now parse omitClaudeMd, autoCompactWindow (lowers only, >=100000), and experimental.cacheTtl plus promptCacheTtl/subagentPromptCacheTtl settings (Anthropic cache only); skill preloads are capped at 32; /tasks rows name the model and effort each subagent ran on and keep finished subagents under "Earlier in this session" (Enter resumes one in the background); permission rules match tool parameters (Agent(model:opus) blocks Opus subagents, Agent(fork) stops forks only) and new permissions.denyInsteadOfPrompting denies would-prompt calls and continues the turn; --append-subagent-system-prompt-file appends file text to subagent system prompts; --forward-subagent-text/CLAUDE_CODE_FORWARD_SUBAGENT_TEXT includes subagent text/thinking in stream-json output; CLAUDE_CODE_DISABLE_AGENT_PROGRESS_SUMMARIES=1 turns off progress summaries (new scripts/test-subagents.mts, run via bun run test:subagents)
@@ -71,21 +81,24 @@ version 0.5.4 2026-12-22
 - CCNVFA skills added for analyzing and porting new official Claude Code features into Vapecode (clean-room behavior template, gap mapping, risk assessment, PORT/ADAPT/SKIP/DEFER gate), pinned to the 2.1.88 fork baseline with post-baseline changelog delta analysis (.claude/skills/ccnvfa-*)
 - Vodka badge stays visible beside a renamed session-name banner (previously hidden in the swarm banner branch)
 
-version 0.5.3 2026-12-21
+## 0.5.3
+
 - OpenCode free models (opencode/*-free) now work without /connect: requests use the anonymous public key through the OpenHop gateway (override with VAPECODE_OPENCODE_FREE_AUTH=oauth, explicit env/config keys are still honored); /connect is only needed for paid/$0 non-free models
 - Interactive startup and onboarding no longer block on OpenCode sign-in; the connect step is optional and the model picker shows free models without sign-in
 - FreeLimitGoActiveError (workspace has OpenCode Go) is now returned as a non-retryable 429 without rotating egress or burning the block; anonymous FreeUsageLimitError still rotates
 - Added scripts/test-free-quota.mts (bun run test:quota) covering the quota source and rotation behavior
 - Updated the README preview image to 0.5.2
 
-version 0.5.2 2026-12-20
+## 0.5.2
+
 - Dropped legacy Claude Code install warnings from the statusline and Status pane
 - Renamed /yolo to /dangerously-bypass-permission (YOLO permission mode is now "accept-everything")
 - Renamed /vodka-mode to /vodka: session-only toggle (OFF by default, never persisted) with a red badge on the prompt border; statusline placement dropped
 - Fixed a React 19 incompatibility that left the UI stuck on stale content (e.g. blank /config until resize): the view-transition host methods (startSuspendingCommit/suspendOnActiveViewTransition) are now defined
 - Harden OpenHop WARP rotation (changes in the 0.5.2 bump commit itself, previously mis-filed under 0.5.1): WARP hops wait 1.5s after connect before trusting status so a stale Connected cannot cut the rotation short; same-block probes are rechecked after 300ms and retries use bounded exponential backoff (VAPECODE_OPENHOP_ROTATION_BACKOFF_MS); when the local WARP proxy port is refused or its SOCKS5 greeting fails, OpenHop now reconnects WARP on demand (settings repair -> disconnect/connect -> key reset as last resort, registration untouched) before failing closed, with single-flight cooldown and SOCKS-aware proxy readiness polling; rotation budget raised to 90s (VAPECODE_OPENHOP_ROTATION_BUDGET_MS) to cover the settle and backoff; added post-connect settle and dead-proxy recovery coverage to scripts/test-openhop.mts (bun run test:openhop)
 
-version 0.5.1 2026-12-20
+## 0.5.1
+
 - OpenHop now probes the real egress address through Cloudflare trace on the same SOCKS/TLS path as requests and rejects unchanged or already-burned blocks before retrying
 - Added a persisted burnt-block ledger (<stateDir>/openhop-burned.json) so blocks that hit the daily free limit are skipped until OpenCode's 01:00 UTC reset
 - Plain 429 throttles now rotate without blacklisting the egress block; rotation stops immediately when WARP reports connected but traffic leaks
@@ -95,7 +108,8 @@ version 0.5.1 2026-12-20
 - Collapsed tool groups now use terse labels while running ("3 bash, 1 websearch"; completed groups keep past-tense labels)
 - Added identity/ledger unit tests and probe-backed rotation coverage to scripts/test-openhop.mts
 
-version 0.5.0 2026-12-19
+## 0.5.0
+
 - Migrated Vapecode from Node.js to Bun 1.5+: dev/tests/builds run under Bun and the native executable is compiled with bun build --compile (replaces Node SEA); portable vapecode.mjs fallback now runs with bun
 - Replaced Node --import hooks (scripts/text-hooks.mjs, tsx) with bunfig.toml + scripts/bun-preload.mjs (Bun.plugin aliases and .md/.txt text loader); centralized product macro/version in src/macro.ts
 - Replaced node:sqlite credential storage with bun:sqlite wrapper
@@ -103,60 +117,72 @@ version 0.5.0 2026-12-19
 - Release workflow builds with Bun and bun.lock replaces package-lock.json; tsx removed
 - Migration note: 0.4.x portable-bundle-only installs must install Bun 1.5+ and re-run the one-liner installer to upgrade; native-binary installs update normally via vapecode update
 
-version 0.4.9 2026-12-19
+## 0.4.9
+
 - Fenced markdown code blocks now render inside a full-width, theme-aware background box (`codeBlockBackground`) so they are visually distinct from plain text, with or without syntax highlighting
 - Added `/zen-mode` (and a `Zen mode` toggle in `/config`, default ON) where tool calls are grouped into summaries (`Ran N bash commands`, `Searched the web N times`, etc.); turning it OFF shows tool calls normally (non-verbose), and `verbose` remains a separate setting — subagent tool calls are never grouped
 - Redesigned `/openhop-stats` as a headerless, `/cost`-style aligned label/value overlay that scrolls with arrow keys (plus PgUp/PgDn/Home/End), refreshes with `r`, and closes with `Esc`
 
-version 0.4.8 2026-12-19
+## 0.4.8
+
 - Fixed subagent progress showing `0 tokens`: streaming usage is now mutated in place so normalized progress messages and task trackers see the final token counts
 
-version 0.4.7 2026-12-19
+## 0.4.7
+
 - Added `scripts/check-release-assets.mjs` and run it in the release workflow before publishing to enforce the asset contract (required `.gz` assets, install/update scripts, complete matching `SHA256SUMS`, no legacy raw assets)
 - Fixed shell download progress printing errors before the destination file exists (`install.sh`, `scripts/update.sh`)
 - Hardened native binary swap in `install.sh` / `install.ps1` with retries, unique `.old` aside names, and stale `vapecode.exe.old-*` cleanup
 - Documented that legacy 0.1.x–0.3.x (and 0.4.0) installs must re-run the one-liner installer to upgrade
 
-version 0.4.6 2026-12-19
+## 0.4.6
+
 - Releases now publish only gzip-compressed `.gz` assets plus `SHA256SUMS` and the install/update scripts; legacy uncompressed `.exe`/binary assets are no longer uploaded
 - Installers and updaters (`install.sh`, `install.ps1`, `update.sh`, `update.ps1`, built-in `vapecode install`/`update`) now require `.gz` release assets and no longer fall back to legacy raw asset names
 - Installs older than 0.4.1 (such as 0.4.0) must re-run the one-liner installer to upgrade
 
-version 0.4.5 2026-12-19
+## 0.4.5
+
 - Hardened `update.ps1` / `update.sh` native self-update when a stale or locked `vapecode.exe.old` exists during swap, retrying briefly and using a unique aside name instead of falling back to the Node.js bundle
 
-version 0.4.4 2026-12-19
+## 0.4.4
+
 - Fixed fetched `update.ps1` failing when Vapecode is already up to date
 
-version 0.4.3 2026-12-19
+## 0.4.3
+
 - Release workflow now publishes legacy raw asset names alongside gzip assets on every release, so 0.4.0 installs can always update via `vapecode update`
 
-version 0.4.2 2026-12-19
+## 0.4.2
+
 - `vapecode update` now fetches `update.sh` / `update.ps1` from the latest release and runs them, falling back to the built-in updater
 - Added `scripts/update.sh` / `scripts/update.ps1`, published with every release, backward compatible with gzip+SHA256SUMS and legacy raw asset names
 - Published legacy raw asset names in v0.4.1 so existing 0.4.0 installs update seamlessly with `vapecode update`
 
-version 0.4.1 2026-12-19
+## 0.4.1
+
 - Minified the standalone bundle and stripped legal comments (32 MB → 15 MB)
 - Shipped gzip-compressed release assets with a SHA256SUMS manifest, verified by all installers
 - Added optional macOS Developer ID and Windows PFX signing to the release workflow
 - Tuned SEA build options and added ad-hoc codesign on macOS
 - Narrowed the native executable (132 MB → 115 MB)
 
-version 0.4.0 2026-12-19
+## 0.4.0
+
 - Required OpenCode sign-in via /connect at first interactive launch using the existing device OAuth UI (first-launch prompt, never during installation)
 - Verified the signed-in account's paid plan before showing or using OpenCode $0 non-free and paid models; hide them otherwise
 - Added clearer 401/403/429 guidance pointing to /connect for signed-out or unpaid requests
 - Updated /disconnect to instruct running /connect again before continuing
 - Updated docs and stats copy to reflect required sign-in and unlimited free models after signing in
 
-version 0.3.2 2026-12-18
+## 0.3.2
+
 - Hardened protocol streaming, continuation, and credential routing
 - Preserved image blocks in tool_result across all wire protocols
 - Resolved model context window from the synced provider catalog
 - Gated OpenCode models strictly on /connect credentials in the model picker
 
-version 0.3.1 2026-12-18
+## 0.3.1
+
 - Added catalog-driven reasoning effort levels and per-protocol translation
 - Synced model catalog from OpenCode bundled provider catalogs with effort metadata
 - Split provider definitions, route layer, and per-protocol bridge modules
@@ -169,29 +195,35 @@ version 0.3.1 2026-12-18
 - Added 10-subagent spawn preview screenshot to README
 - Documented release bump and tag-push workflow
 
-version 0.3.0 2026-12-17
+## 0.3.0
+
 - Registry-driven multi-provider backend (OpenCode, Anthropic, OpenAI, Google, OpenRouter, DeepSeek, compatible providers)
 
-version 0.2.1 2026-12-17
+## 0.2.1
+
 - Faster OpenHop rotation, limit detection, session refresh, and fewer 429s
 - Removed "Powered by" welcome text
 
-version 0.2.0 2026-12-17
+## 0.2.0
+
 - Full provider API parity and dynamic models catalog sync
 - Unified Windows install paths and rejected truncated downloads
 
-version 0.1.2 2026-12-17
+## 0.1.2
+
 - Added download progress bar and automatic Cloudflare WARP setup
 - Hardened installer self-update, launchers, and path handling
 - Added MIT license; refreshed README layout, mascot hero, and preview image
 
-version 0.1.1 2026-12-17
+## 0.1.1
+
 - Added cross-OS release workflow
 - Added /openhop-stats command
 - Rewrote install and update for Vapecode releases
 - Added CLAUDE.md repository guidance; simplified README with preview image
 
-version 0.1.0 2026-12-17
+## 0.1.0
+
 - Added standalone bundle, native SEA binaries, and cross-OS installers
 - Rebranded CLI and welcome screen for Vapecode
 - Enabled local WebSearch fallback

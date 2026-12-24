@@ -1,4 +1,4 @@
-// Extract release notes for a version from the root CHANGELOG.
+// Extract release notes for a version from the root CHANGELOG.md.
 // Usage: VERSION=0.5.0 bun scripts/extract-release-notes.mjs
 import { readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -9,12 +9,15 @@ const scriptDir = dirname(fileURLToPath(import.meta.url));
 // This script lives in scripts/release/, so two levels up is the repo root.
 const repoRoot = resolve(scriptDir, "../..");
 
-const lines = readFileSync(resolve(repoRoot, "CHANGELOG"), "utf8").split(/\r?\n/);
+const lines = readFileSync(resolve(repoRoot, "CHANGELOG.md"), "utf8").split(/\r?\n/);
 const notes = [];
 let inSection = false;
 for (const line of lines) {
   const trimmed = line.trim();
-  const match = trimmed.match(/^version\s+v?(\S+)/i);
+  // Anthropic-style `## <semver>` headings; legacy plain-text
+  // `version <semver> [date]` headers accepted for safety.
+  const match =
+    trimmed.match(/^##\s+v?(\S+)/) ?? trimmed.match(/^version\s+v?(\S+)/i);
   if (match) {
     inSection = match[1] === versionArg;
     continue;

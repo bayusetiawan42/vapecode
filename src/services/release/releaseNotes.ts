@@ -26,9 +26,9 @@ const MAX_RELEASE_NOTES_SHOWN = 5
  * 3. Next time the user starts Claude, the cached changelog is available immediately
  */
 export const CHANGELOG_URL =
-  'https://github.com/bayusetiawan42/vapecode/blob/main/CHANGELOG'
+  'https://github.com/bayusetiawan42/vapecode/blob/main/CHANGELOG.md'
 const RAW_CHANGELOG_URL =
-  'https://raw.githubusercontent.com/bayusetiawan42/vapecode/main/CHANGELOG'
+  'https://raw.githubusercontent.com/bayusetiawan42/vapecode/main/CHANGELOG.md'
 
 /**
  * Get the path for the cached changelog file.
@@ -149,11 +149,13 @@ export function getStoredChangelogFromMemory(): string {
 }
 
 /**
- * Parses the plain-text Vapecode CHANGELOG format into a structured map.
+ * Parses the Vapecode CHANGELOG.md format into a structured map.
  *
- * Lines starting with `#` are comments. Each release is introduced by a
- * `version <semver> [date]` line, followed by `- ` change entries.
- * Previously used markdown-style `## <semver>` headings are also accepted.
+ * Each release is a `## <semver>` heading followed by `- ` change
+ * entries (Anthropic-style; the top `# Changelog` title is skipped as a
+ * comment line). The legacy plain-text `version <semver> [date]` header
+ * is still accepted so stale on-disk caches keep parsing after the
+ * migration to markdown.
  *
  * @param content - The changelog content string
  * @returns Record mapping version numbers to arrays of release notes
