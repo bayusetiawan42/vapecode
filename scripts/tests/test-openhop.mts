@@ -1193,6 +1193,80 @@ try {
   }
   console.log('PASS OpenCode hosts fail closed without a usable egress proxy')
 
+  // 16h. A thrown transient fetch error (ECONNRESET in the cause chain, exactly
+  // what a rotation-killed tunnel produces) must be rotated + retried instead
+  // of escaping openHopFetch as a raw throw; on exhaustion it returns a 502
+  // Response with x-should-retry:false rather than throwing.
+  {
+    const savedTransientEnv = {
+      rotations: process.env.VAPECODE_OPENHOP_MAX_ROTATIONS,
+      turbo: process.env.VAPECODE_OPENHOP_TURBO,
+      rotation: process.env.VAPECODE_OPENHOP_ROTATION,
+    }
+    const realFetch = globalThis.fetch
+    const transientStatsBefore = egress.getOpenHopStats().transientErrors ?? 0
+    const makeResetError = () =>
+      new TypeError(
+        "fetch failed: The socket connection was closed unexpectedly. For more information, pass 'verbose: true' in the second argument to fetch()",
+        { cause: Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }) },
+      )
+    try {
+      // Throw once, then delegate to the real fetch (which reaches the mock
+      // upstream through the gateway like the other directUrl cases).
+      let resetsLeft = 1
+      globalThis.fetch = (async (...args: any[]) => {
+        if (resetsLeft > 0) {
+          resetsLeft -= 1
+          throw makeResetError()
+        }
+        return (realFetch as any)(...args)
+      }) as typeof fetch
+      process.env.VAPECODE_OPENHOP_ROTATION = 'warp'
+      process.env.VAPECODE_OPENHOP_MAX_ROTATIONS = '2'
+      const warpLogBeforeReset = readFileSync(fakeWarpLog, 'utf8').split('\n').filter(Boolean).length
+      response = await egress.openHopFetch(directUrl, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ message: 'transient reset then ok' }),
+      })
+      assert.equal(response.status, 200)
+      const warpLogAfterReset = readFileSync(fakeWarpLog, 'utf8').split('\n').filter(Boolean).length
+      assert(warpLogAfterReset > warpLogBeforeReset, 'expected a rotation after the transient throw')
+      assert(
+        (egress.getOpenHopStats().transientErrors ?? 0) > transientStatsBefore,
+        'expected the transient error counter to advance',
+      )
+      console.log('PASS transient fetch throw rotates and retries to success')
+
+      // Persistent resets with rotation disabled must not throw: the loop
+      // exhausts into a synthesized 502 Response marked non-retryable.
+      globalThis.fetch = (async () => {
+        throw makeResetError()
+      }) as typeof fetch
+      process.env.VAPECODE_OPENHOP_ROTATION = 'none'
+      process.env.VAPECODE_OPENHOP_TURBO = '0'
+      response = await egress.openHopFetch(directUrl, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ message: 'always reset' }),
+      })
+      assert.equal(response.status, 502)
+      assert.equal(response.headers.get('x-should-retry'), 'false')
+      assert.equal(response.headers.get('x-openhop-giveup'), 'transient-exhausted')
+      console.log('PASS exhausted transient errors return 502 with x-should-retry:false')
+    } finally {
+      globalThis.fetch = realFetch
+      for (const [key, value] of [
+        ['VAPECODE_OPENHOP_MAX_ROTATIONS', savedTransientEnv.rotations],
+        ['VAPECODE_OPENHOP_TURBO', savedTransientEnv.turbo],
+        ['VAPECODE_OPENHOP_ROTATION', savedTransientEnv.rotation],
+      ] as const) {
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      }
+    }
+  }
+
   // 17. WARP command timeout kills the whole process tree and resolves with bounded wait.
   const warpModule = await import('../../src/services/openhop/warp.ts')
   const runCommand = (warpModule as any).runCommand as

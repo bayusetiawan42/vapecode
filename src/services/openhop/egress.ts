@@ -105,6 +105,8 @@ export interface OpenHopStats {
   directConnections: number
   proxyFailures: number
   freeLimitHits: number
+  transientErrors: number
+  pendingFetches: number
   retries: number
   coalescedWaits: number
   rotationsSucceeded: number
@@ -138,6 +140,7 @@ const hopStats = {
   directConnections: 0,
   proxyFailures: 0,
   freeLimitHits: 0,
+  transientErrors: 0,
   retries: 0,
   coalescedWaits: 0,
   rotationsSucceeded: 0,
@@ -168,6 +171,11 @@ let dispatcherPromise: Promise<Dispatcher> | undefined
 const proxyAvailability = new Map<string, { available: boolean; checkedAt: number }>()
 const gatewaySockets = new Set<net.Socket>()
 const upstreamSockets = new Set<net.Socket>()
+/** Upstream sockets currently carrying a real client request/tunnel. A
+ * rotation must never destroy these mid-request: that is what turned a
+ * bystander fetch's socket into the user's `ECONNRESET ... 502`. Probes and
+ * idle pooled sockets stay unclaimed and are dropped on rotation as before. */
+const claimedUpstreamSockets = new Set<net.Socket>()
 let proxyRoundRobin = 0
 let rotationEpoch = 0
 let poolEndpointOverride: string | undefined
@@ -176,6 +184,14 @@ let poolRefillInFlight = false
 let predictiveWired = false
 let brokerLedgerMergedAt = 0
 let activeFetches = 0
+/** Every openHopFetch call with no terminal outcome yet (awaiting headers or
+ * streaming). Background rotations (predictive, pool refill) must not hop
+ * WARP while this is non-zero or they sever bystander tunnels. */
+let pendingFetches = 0
+
+function hasInFlightFetches(): boolean {
+  return pendingFetches > 0 || activeFetches > 0
+}
 let rotationPromise: Promise<boolean> | undefined
 let warpRecoveryPromise: Promise<boolean> | undefined
 let warpRecoveryCooldownUntil = 0
@@ -189,20 +205,38 @@ const IDENTITY_TTL_MS = 60_000
 
 function trackUpstream(socket: net.Socket): net.Socket {
   upstreamSockets.add(socket)
-  socket.once('close', () => upstreamSockets.delete(socket))
+  socket.once('close', () => {
+    upstreamSockets.delete(socket)
+    claimedUpstreamSockets.delete(socket)
+  })
   return socket
 }
 
-/** Drop every established upstream connection so the next request dials on the new egress. */
+/** Mark a socket as carrying a real request until it closes (or `release` runs). */
+function claimUpstream(socket: net.Socket): void {
+  claimedUpstreamSockets.add(socket)
+}
+
+function releaseUpstream(socket: net.Socket): void {
+  claimedUpstreamSockets.delete(socket)
+}
+
+/**
+ * Drop idle/probe upstream connections so the next request dials on the new
+ * egress. Sockets claimed by in-flight requests are left alone to drain:
+ * destroying them mid-request RSTs an unrelated fetch, which then surfaces
+ * as a raw `ECONNRESET` 502 (rotation used to kill every tracked socket).
+ */
 function closeUpstreamSockets(): void {
   for (const socket of upstreamSockets) {
+    if (claimedUpstreamSockets.has(socket)) continue
     try {
       socket.destroy()
     } catch {
       // already closed
     }
+    upstreamSockets.delete(socket)
   }
-  upstreamSockets.clear()
 }
 
 function explicitProxyAddress(): string | undefined {
@@ -1249,6 +1283,11 @@ async function startGatewayServer(): Promise<number> {
       throwIfAborted(controller.signal)
       const socket = await connectEgress(host, port, controller.signal)
       upstreamSocketRef = socket
+      claimUpstream(socket)
+      const releaseClaim = () => releaseUpstream(socket)
+      response.once('finish', releaseClaim)
+      response.once('close', releaseClaim)
+      socket.once('close', releaseClaim)
       if (controller.signal.aborted || response.destroyed) {
         socket.destroy()
         return
@@ -1278,6 +1317,7 @@ async function startGatewayServer(): Promise<number> {
           })
           upstreamResponse.on('error', () => abortDownstream())
           upstreamResponse.on('aborted', () => abortDownstream())
+          upstreamResponse.on('end', releaseClaim)
           upstreamResponse.pipe(response)
         },
       )
@@ -1289,6 +1329,9 @@ async function startGatewayServer(): Promise<number> {
       req.on('error', error => {
         abortDownstream()
         failResponse(502, error.message)
+      })
+      req.on('response', upstreamResponseEarly => {
+        upstreamResponseEarly.on('end', releaseClaim)
       })
       request.on('data', chunk => {
         hopStats.bytesUp += chunk.length
@@ -1393,6 +1436,7 @@ async function startGatewayServer(): Promise<number> {
         }
         cleanupPreTunnelListeners()
         tunnelEstablished = true
+        claimUpstream(upstream)
         const destroyBoth = () => {
           upstream.destroy()
           if (!clientSocket.destroyed) clientSocket.destroy()
@@ -1408,11 +1452,15 @@ async function startGatewayServer(): Promise<number> {
         upstream.setTimeout(GATEWAY_IDLE_TIMEOUT_MS, destroyBoth)
         clientSocket.setTimeout(GATEWAY_IDLE_TIMEOUT_MS, destroyBoth)
         upstream.on('close', () => {
+          releaseUpstream(upstream)
+          // A clean upstream FIN must flush buffered bytes to the client;
+          // destroy() would RST the socket and discard them mid-stream.
           if (!clientSocket.destroyed && !clientSocket.writableEnded) {
-            clientSocket.destroy()
+            clientSocket.end()
           }
         })
         clientSocket.on('close', () => {
+          releaseUpstream(upstream)
           if (!upstream.destroyed) upstream.destroy()
         })
         clientSocket.write('HTTP/1.1 200 Connection Established\r\n\r\n')
@@ -1687,22 +1735,40 @@ async function mergeBrokerLedger(): Promise<void> {
   }
 }
 
-/** Background refill of the mined-egress pool; bounded, single-flight, unref'd. */
+/** How long the pool refill waits for an idle window before giving up. */
+const POOL_REFILL_IDLE_WAIT_MS = 30_000
+
+/**
+ * Background refill of the mined-egress pool; bounded, single-flight, unref'd.
+ * Refill hops WARP directly (bypassing the single-flight rotation), so it must
+ * only run when no fetch is in flight — a hop under a live request severs its
+ * tunnel. The timer re-checks until an idle window appears (the fetch that
+ * just rotated retries immediately after a successful rotation), then gives
+ * up; the next rotation re-arms it.
+ */
 function schedulePoolRefill(delayMs = 250): void {
   if (!poolEnabled()) return
   if (poolRefillTimer || poolRefillInFlight) return
-  poolRefillTimer = setTimeout(() => {
-    poolRefillTimer = undefined
-    if (poolRefillInFlight) return
-    poolRefillInFlight = true
-    void refillPool()
-      .catch(() => undefined)
-      .finally(() => {
-        poolRefillInFlight = false
-      })
-  }, Math.max(0, delayMs))
-  const timer = poolRefillTimer as unknown as { unref?: () => void }
-  timer?.unref?.()
+  const deadline = Date.now() + Math.max(0, delayMs) + POOL_REFILL_IDLE_WAIT_MS
+  const arm = (waitMs: number) => {
+    poolRefillTimer = setTimeout(() => {
+      poolRefillTimer = undefined
+      if (poolRefillInFlight) return
+      if (hasInFlightFetches()) {
+        if (Date.now() < deadline) arm(500)
+        return
+      }
+      poolRefillInFlight = true
+      void refillPool()
+        .catch(() => undefined)
+        .finally(() => {
+          poolRefillInFlight = false
+        })
+    }, Math.max(0, waitMs))
+    const timer = poolRefillTimer as unknown as { unref?: () => void }
+    timer?.unref?.()
+  }
+  arm(Math.max(0, delayMs))
 }
 
 /**
@@ -1752,7 +1818,13 @@ function ensurePredictiveWired(): void {
   if (predictiveWired || !predictiveEnabled()) return
   predictiveWired = true
   try {
-    setRotationHook(() => rotateForFreeLimit(false, 1))
+    setRotationHook(() => {
+      // A background standby prep must never hop WARP under an in-flight
+      // request: the hop disconnects the tunnel at OS level and resets the
+      // bystander fetch. The 429 path rotates on demand without this gate.
+      if (hasInFlightFetches()) return Promise.resolve(false)
+      return rotateForFreeLimit(false, 1)
+    })
     setIdentityProbe(() => probeEgressIdentity().catch(() => undefined))
     setCurrentBlockProvider(
       () => lastEgressBlock ?? normalizeEgressBlock(cachedIdentity?.address),
@@ -2066,6 +2138,92 @@ function abortReason(signal: AbortSignal): unknown {
   return signal.reason ?? new DOMException('Aborted', 'AbortError')
 }
 
+/** Network error codes that mean "this egress path hiccuped" — retrying on a
+ * fresh egress is safe and usually succeeds. */
+const TRANSIENT_NETWORK_CODES = new Set([
+  'ECONNRESET',
+  'ECONNREFUSED',
+  'ECONNABORTED',
+  'ETIMEDOUT',
+  'EPIPE',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'ENETRESET',
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'UND_ERR_SOCKET',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_BODY_TIMEOUT',
+  'UND_ERR_DESTROYED',
+])
+
+/** Walk an error's `cause` chain (≤5 deep) collecting string codes + messages. */
+function unwrapErrorDetails(error: unknown): { codes: string[]; messages: string[] } {
+  const codes: string[] = []
+  const messages: string[] = []
+  let current: unknown = error
+  let depth = 0
+  while (current && depth < 5) {
+    if (typeof current === 'object') {
+      const record = current as { code?: unknown; message?: unknown; cause?: unknown }
+      if (typeof record.code === 'string') codes.push(record.code)
+      if (typeof record.message === 'string') messages.push(record.message)
+      if (record.cause !== undefined && record.cause !== current) {
+        current = record.cause
+        depth++
+        continue
+      }
+    }
+    break
+  }
+  return { codes, messages }
+}
+
+/**
+ * True for thrown fetch/socket failures caused by a dead or resetting egress
+ * path (ECONNRESET etc. anywhere in the cause chain). These used to escape
+ * openHopFetch uncaught — the retry/rotate loop only handled HTTP 429s — and
+ * surface to the caller as a raw `502 OpenCode request failed: ECONNRESET`.
+ */
+function isTransientNetworkError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false
+  const { codes, messages } = unwrapErrorDetails(error)
+  if (codes.some(code => TRANSIENT_NETWORK_CODES.has(code))) return true
+  const text = messages.join(' ').toLowerCase()
+  return (
+    text.includes('socket hang up') ||
+    text.includes('connection reset') ||
+    text.includes('fetch failed') ||
+    text.includes('other side closed') ||
+    text.includes('client network socket disconnected') ||
+    text.includes('terminated')
+  )
+}
+
+function transientErrorLabel(error: unknown): string {
+  const { codes, messages } = unwrapErrorDetails(error)
+  const code = codes.find(c => TRANSIENT_NETWORK_CODES.has(c)) ?? codes[0]
+  return code ?? messages[0]?.slice(0, 120) ?? String(error).slice(0, 120)
+}
+
+/** Terminal response when transient retries are exhausted: a real Response
+ * carrying `x-should-retry: false` instead of a thrown socket error, so the
+ * provider layer stops here instead of surfacing a raw 502. */
+function exhaustedTransientResponse(error: unknown): Response {
+  const headers = new Headers({
+    'content-type': 'text/plain',
+    'x-should-retry': 'false',
+    'x-openhop-giveup': 'transient-exhausted',
+  })
+  return trackActiveResponse(
+    new Response(
+      `OpenHop: transient network error exhausted retries (${transientErrorLabel(error)})`,
+      { status: 502, headers },
+    ),
+  )
+}
+
 function throwIfAborted(signal: AbortSignal | null | undefined): void {
   if (signal?.aborted) throw abortReason(signal)
 }
@@ -2257,6 +2415,18 @@ export async function openHopFetch(
     const { refreshHeaders: _ignored, ...rest } = init ?? {}
     return fetch(input, rest)
   }
+  pendingFetches += 1
+  try {
+    return await openHopFetchInner(input, init)
+  } finally {
+    pendingFetches = Math.max(0, pendingFetches - 1)
+  }
+}
+
+async function openHopFetchInner(
+  input: string | URL | Request,
+  init?: OpenHopFetchInit,
+): Promise<Response> {
   ensurePredictiveWired()
   const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined)
   const refreshHeaders = init?.refreshHeaders
@@ -2293,26 +2463,105 @@ export async function openHopFetch(
     hopStats.fetchRequests += 1
     hopStats.lastRequestAt = Date.now()
     let response: Response
-    if (isBunRuntime()) {
-      // Under Bun, undici's ProxyAgent dispatcher is ignored and requests
-      // bypass the gateway. Use Bun's native fetch proxy support instead,
-      // passing the per-process gateway token as proxy headers.
-      const gatewayUrl = await raceWithAbort(getOpenHopGatewayUrl(), signal)
+    try {
+      if (isBunRuntime()) {
+        // Under Bun, undici's ProxyAgent dispatcher is ignored and requests
+        // bypass the gateway. Use Bun's native fetch proxy support instead,
+        // passing the per-process gateway token as proxy headers.
+        const gatewayUrl = await raceWithAbort(getOpenHopGatewayUrl(), signal)
+        throwIfAborted(signal)
+        response = await fetch(prepared.input as any, {
+          ...(prepared.init as any),
+          proxy: {
+            url: gatewayUrl,
+            headers: { [GATEWAY_TOKEN_HEADER]: GATEWAY_TOKEN },
+          },
+        } as any)
+      } else {
+        const dispatcher = await raceWithAbort(getOpenHopDispatcher(), signal)
+        throwIfAborted(signal)
+        response = (await undiciFetch(prepared.input as any, {
+          ...(prepared.init as any),
+          dispatcher,
+        })) as unknown as Response
+      }
+      // Reading a 429/402/403 body can itself die on a reset socket; fold it
+      // into the same transient catch below instead of escaping the loop.
+      if (response.status === 429 || response.status === 402 || response.status === 403) {
+        response = new Response(await raceWithAbort(response.text(), signal), {
+          status: response.status,
+          statusText: response.statusText,
+          headers: response.headers,
+        })
+      }
+    } catch (error) {
       throwIfAborted(signal)
-      response = await fetch(prepared.input as any, {
-        ...(prepared.init as any),
-        proxy: {
-          url: gatewayUrl,
-          headers: { [GATEWAY_TOKEN_HEADER]: GATEWAY_TOKEN },
-        },
-      } as any)
-    } else {
-      const dispatcher = await raceWithAbort(getOpenHopDispatcher(), signal)
+      if (!isTransientNetworkError(error)) throw error
+      hopStats.transientErrors += 1
+      hopStats.lastLimitAt = hopStats.lastLimitAt ?? Date.now()
+      const label = transientErrorLabel(error)
+      recordEvent(
+        'error',
+        `Transient network error during fetch (${label}) — rotating egress and retrying`,
+      )
+      // A thrown fetch has produced no response yet, so retrying here is
+      // stream-safe (unlike a mid-SSE reset, which must never be replayed).
+      // Non-replayable bodies also cannot be resent: surface the raw error.
+      if (!isReplayableInput(input, init)) throw error
+      if (
+        maxElapsedMs !== null &&
+        Date.now() - fetchStartedAt >= maxElapsedMs
+      ) {
+        lastGiveupReason = 'transient-exhausted'
+        recordEvent(
+          'error',
+          `OpenHop fetch exceeded ${maxElapsedMs}ms turbo budget after transient error (${label})`,
+        )
+        return exhaustedTransientResponse(error)
+      }
+      if (rotations >= maxRotations) {
+        lastGiveupReason = 'transient-exhausted'
+        recordEvent('error', `OpenHop gave up after transient error (${label}): max-rotations`)
+        return exhaustedTransientResponse(error)
+      }
+      // No burn: a reset socket does not prove this block is used up. The
+      // buffered switch is still tried first (it costs no hop), then a live
+      // rotation shared with any concurrent limited fetches.
+      let rotated = await raceWithAbort(
+        tryBufferedEgressSwitch(lastEgressBlock ?? normalizeEgressBlock(cachedIdentity?.address)),
+        signal,
+      ).catch(() => false)
+      if (!rotated) {
+        throwIfAborted(signal)
+        rotated = await raceWithAbort(
+          rotateForFreeLimit(false, rotations + 1),
+          signal,
+        )
+      }
+      if (rotated) {
+        hopStats.retries += 1
+        failedRotations = 0
+      } else {
+        failedRotations += 1
+      }
+      if (
+        !rotated &&
+        (!turbo ||
+          failedRotations >= TURBO_MAX_FAILED_ROTATIONS ||
+          !turboCanRotate() ||
+          rotationWarpOff)
+      ) {
+        lastGiveupReason = 'transient-exhausted'
+        recordEvent('error', `OpenHop gave up after transient error (${label})`)
+        return exhaustedTransientResponse(error)
+      }
+      const backoff = rotationBackoffMs(rotations)
+      if (backoff > 0) {
+        await raceWithAbort(sleepMs(backoff), signal)
+      }
+      prepared.init = applyRefreshedHeaders(prepared.init, refreshHeaders)
       throwIfAborted(signal)
-      response = (await undiciFetch(prepared.input as any, {
-        ...(prepared.init as any),
-        dispatcher,
-      })) as unknown as Response
+      continue
     }
     if (
       response.status !== 429 &&
@@ -2326,7 +2575,7 @@ export async function openHopFetch(
       }
       return trackActiveResponse(response)
     }
-    const text = await raceWithAbort(response.text(), signal)
+    const text = await response.text()
     const headers = new Headers(response.headers)
     if (isGoActiveRefusal(text)) {
       headers.set('x-should-retry', 'false')
@@ -2510,6 +2759,8 @@ export function getOpenHopStats(): OpenHopStats {
     directConnections: hopStats.directConnections,
     proxyFailures: hopStats.proxyFailures,
     freeLimitHits: hopStats.freeLimitHits,
+    transientErrors: hopStats.transientErrors,
+    pendingFetches,
     retries: hopStats.retries,
     coalescedWaits: hopStats.coalescedWaits,
     rotationsSucceeded: hopStats.rotationsSucceeded,
