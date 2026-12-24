@@ -77,9 +77,12 @@ jobs:
                 const m = buf.readUInt16LE(18);
                 if (m !== machine) throw new Error(`${name} ELF machine ${m} != ${machine}`);
               } else if (kind === "mach") {
-                const magic = buf.readUInt32BE(0);
-                const isMach = magic === 0xfeedfacf || magic === 0xcefaedfe || magic === 0xcafebabe;
-                if (!isMach) throw new Error(`${name} is not Mach-O`);
+                // Bun emits little-endian Mach-O (MH_MAGIC_64 = 0xfeedfacf read
+                // LE; the bytes cf fa ed fe). Read LE so the check matches
+                // what bun actually writes on every host.
+                const magic = buf.readUInt32LE(0);
+                const isMach = magic === 0xfeedfacf || magic === 0xcafebabe;
+                if (!isMach) throw new Error(`${name} is not Mach-O (magic 0x${magic.toString(16)})`);
                 const cpu = buf.readUInt32LE(4);
                 if (cpu !== machine) throw new Error(`${name} Mach-O cputype ${cpu} != ${machine}`);
               } else {
