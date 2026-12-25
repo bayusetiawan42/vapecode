@@ -169,6 +169,12 @@ export const DEFAULT_BINDINGS: KeybindingBlock[] = [
     context: 'Transcript',
     bindings: {
       'ctrl+e': 'transcript:toggleShowAll',
+      // Live-stream toggle inside the transcript (default OFF — the
+      // transcript freezes at entry so long tool output can't yank the
+      // reading view around; ctrl+b resumes live updates). Distinct from
+      // the Task-context 'task:background' ctrl+b, which only applies in
+      // prompt mode where this Transcript context is inactive.
+      'ctrl+b': 'transcript:toggleLiveStream',
       'ctrl+c': 'transcript:exit',
       escape: 'transcript:exit',
       // q — pager convention (less, tmux copy-mode). Transcript is a modal

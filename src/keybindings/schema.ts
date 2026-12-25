@@ -112,6 +112,7 @@ export const KEYBINDING_ACTIONS = [
   'tabs:previous',
   // Transcript viewer actions
   'transcript:toggleShowAll',
+  'transcript:toggleLiveStream',
   'transcript:exit',
   // History search actions
   'historySearch:next',

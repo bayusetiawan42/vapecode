@@ -324,12 +324,16 @@ function TranscriptModeFooter(t0) {
     virtualScroll,
     searchBadge,
     suppressShowAll: t1,
-    status
+    status,
+    liveStream: tLive
   } = t0;
   const suppressShowAll = t1 === undefined ? false : t1;
+  const liveStream = tLive === undefined ? false : tLive;
   const toggleShortcut = useShortcutDisplay("app:toggleTranscript", "Global", "ctrl+o");
   const showAllShortcut = useShortcutDisplay("transcript:toggleShowAll", "Transcript", "ctrl+e");
-  const t2 = searchBadge ? " \xB7 n/N to navigate" : virtualScroll ? ` · ${figures.arrowUp}${figures.arrowDown} scroll · home/end top/bottom` : suppressShowAll ? "" : ` · ${showAllShortcut} to ${showAllInTranscript ? "collapse" : "show all"}`;
+  const liveStreamShortcut = useShortcutDisplay("transcript:toggleLiveStream", "Transcript", "ctrl+b");
+  const liveHint = ` · ${liveStreamShortcut} ${liveStream ? "live stream on — " + liveStreamShortcut + " to freeze" : "to stream live"}`;
+  const t2 = searchBadge ? " \xB7 n/N to navigate" : virtualScroll ? ` · ${figures.arrowUp}${figures.arrowDown} scroll · home/end top/bottom${liveHint}` : suppressShowAll ? liveHint : ` · ${showAllShortcut} to ${showAllInTranscript ? "collapse" : "show all"}${liveHint}`;
   let t3;
   if ($[0] !== t2 || $[1] !== toggleShortcut) {
     t3 = <Text dimColor={true}>Showing detailed transcript · {toggleShortcut} to toggle{t2}</Text>;
@@ -705,6 +709,12 @@ export function REPL({
   }, [setDynamicMcpConfig]);
   const [screen, setScreen] = useState<Screen>('prompt');
   const [showAllInTranscript, setShowAllInTranscript] = useState(false);
+  // Ctrl+B live-stream inside the transcript. Default OFF: Ctrl+O freezes
+  // at the entry-time lengths (handleEnterTranscript) so long tool output
+  // streaming in can't yank the reading view around. Ctrl+B toggles to
+  // the live arrays; toggling back re-freezes at the then-current lengths.
+  // Reset to OFF on every transcript exit (handleExitTranscript).
+  const [transcriptLiveStream, setTranscriptLiveStream] = useState(false);
   // [ forces the dump-to-scrollback path inside transcript mode. Separate
   // from CLAUDE_CODE_NO_FLICKER=0 (which is process-lifetime) — this is
   // ephemeral, reset on transcript exit. Diagnostic escape hatch so
@@ -4193,17 +4203,37 @@ export function REPL({
     return total === 1 ? `running ${hookType} hook` : `running stop hooks… ${completedCount}/${total}`;
   }, [messages, isLoading]);
 
-  // Transcript mode renders the LIVE messages/streaming arrays (no freeze):
-  // entering ctrl+o mid-turn must keep streaming tool calls, results, and
-  // text flowing in. Previously entry captured the array lengths here and
-  // the transcript sliced to them, so everything arriving afterward was
-  // invisible until the user exited and re-entered. The render callbacks
-  // remain as enter/exit hooks only (search reset lives in the
-  // useEffect below keyed on inTranscript).
-  const handleEnterTranscript = useCallback(() => {}, []);
+  // Transcript freeze (default): entry captures the current array lengths
+  // and the transcript renders slices up to them, so output streaming in
+  // while you read history doesn't move the view. Ctrl+B (transcript:
+  // toggleLiveStream) switches to the live arrays; toggling it back off
+  // re-freezes at the then-current lengths. Exit always resets to the
+  // frozen default for the next entry.
+  const handleEnterTranscript = useCallback(() => {
+    setTranscriptLiveStream(false);
+    setFrozenTranscriptState({
+      messagesLength: messages.length,
+      streamingToolUsesLength: streamingToolUses.length
+    });
+  }, [messages.length, streamingToolUses.length]);
   const handleExitTranscript = useCallback(() => {
+    setTranscriptLiveStream(false);
     setFrozenTranscriptState(null);
   }, []);
+  // Ctrl+B inside the transcript: freeze <-> live. ON drops the slice;
+  // OFF re-captures the current lengths so the view stops moving again.
+  const handleToggleTranscriptLiveStream = useCallback(() => {
+    if (transcriptLiveStream) {
+      setFrozenTranscriptState({
+        messagesLength: messages.length,
+        streamingToolUsesLength: streamingToolUses.length
+      });
+      setTranscriptLiveStream(false);
+    } else {
+      setFrozenTranscriptState(null);
+      setTranscriptLiveStream(true);
+    }
+  }, [transcriptLiveStream, messages.length, streamingToolUses.length]);
 
   // Props for GlobalKeybindingHandlers component (rendered inside KeybindingSetup)
   const virtualScrollActive = isFullscreenEnvEnabled() && !disableVirtualScroll;
@@ -4379,6 +4409,8 @@ export function REPL({
     messageCount: messages.length,
     onEnterTranscript: handleEnterTranscript,
     onExitTranscript: handleExitTranscript,
+    onToggleTranscriptLiveStream: handleToggleTranscriptLiveStream,
+    transcriptLiveStream,
     virtualScrollActive,
     // Bar-open is a mode (owns keystrokes — j/k type, Esc cancels).
     // Navigating (query set, bar closed) is NOT — Esc exits transcript,
@@ -4389,11 +4421,10 @@ export function REPL({
     searchBarOpen: searchOpen
   };
 
-  // Live arrays — see handleEnterTranscript above. frozenTranscriptState is
-  // retained (always null now) only so the exit path stays a no-op reset;
-  // the slice is gone so ctrl+o streams like prompt mode.
-  const transcriptMessages = messages;
-  const transcriptStreamingToolUses = streamingToolUses;
+  // Frozen by default (slice to entry lengths); live when Ctrl+B is on
+  // (handleToggleTranscriptLiveStream cleared the freeze). See above.
+  const transcriptMessages = frozenTranscriptState ? messages.slice(0, frozenTranscriptState.messagesLength) : messages;
+  const transcriptStreamingToolUses = frozenTranscriptState ? streamingToolUses.slice(0, frozenTranscriptState.streamingToolUsesLength) : streamingToolUses;
 
   // Handle shift+down for teammate navigation and background task management.
   // Guard onOpenBackgroundTasks when a local-jsx dialog (e.g. /mcp) is open —
@@ -4477,14 +4508,14 @@ export function REPL({
         jumpRef.current?.setSearchQuery('');
         jumpRef.current?.setSearchQuery(searchQuery);
         setHighlight(searchQuery);
-      }} setHighlight={setHighlight} /> : <TranscriptModeFooter showAllInTranscript={showAllInTranscript} virtualScroll={true} status={editorStatus || undefined} searchBadge={searchQuery && searchCount > 0 ? {
+      }} setHighlight={setHighlight} /> : <TranscriptModeFooter showAllInTranscript={showAllInTranscript} liveStream={transcriptLiveStream} virtualScroll={true} status={editorStatus || undefined} searchBadge={searchQuery && searchCount > 0 ? {
         current: searchCurrent,
         count: searchCount
       } : undefined} />} /> : <>
             {transcriptMessagesElement}
             {transcriptToolJSX}
             <SandboxViolationExpandedView />
-            <TranscriptModeFooter showAllInTranscript={showAllInTranscript} virtualScroll={false} suppressShowAll={dumpMode} status={editorStatus || undefined} />
+            <TranscriptModeFooter showAllInTranscript={showAllInTranscript} liveStream={transcriptLiveStream} virtualScroll={false} suppressShowAll={dumpMode} status={editorStatus || undefined} />
           </>}
       </KeybindingSetup>;
     // The virtual-scroll branch (FullscreenLayout above) needs

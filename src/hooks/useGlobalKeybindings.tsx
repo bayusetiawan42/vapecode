@@ -23,6 +23,8 @@ type Props = {
   messageCount: number;
   onEnterTranscript?: () => void;
   onExitTranscript?: () => void;
+  onToggleTranscriptLiveStream?: () => void;
+  transcriptLiveStream?: boolean;
   virtualScrollActive?: boolean;
   searchBarOpen?: boolean;
 };
@@ -42,6 +44,8 @@ export function GlobalKeybindingHandlers({
   messageCount,
   onEnterTranscript,
   onExitTranscript,
+  onToggleTranscriptLiveStream,
+  transcriptLiveStream = false,
   virtualScrollActive,
   searchBarOpen = false
 }: Props): null {
@@ -133,6 +137,13 @@ export function GlobalKeybindingHandlers({
     }
   }, [screen, setScreen, isBriefOnly, showAllInTranscript, setShowAllInTranscript, messageCount, setAppState, onEnterTranscript, onExitTranscript]);
 
+  // NOTE (verified): ctrl+e (transcript:toggleShowAll) is gated OFF when
+  // virtualScrollActive (fullscreen) — correctly, because virtual scroll
+  // already renders every message and Messages.tsx forces
+  // shouldTruncate=false there. It only takes effect in the legacy
+  // non-virtualized path (CLAUDE_CODE_DISABLE_VIRTUAL_SCROLL / non-
+  // fullscreen env), where it lifts the 30-message cap. The footer hint
+  // mirrors this: virtual mode shows scroll keys instead of ctrl+e.
   // Toggle showing all messages in transcript mode (ctrl+e)
   const handleToggleShowAll = useCallback(() => {
     logEvent('tengu_transcript_toggle_show_all', {
@@ -141,6 +152,19 @@ export function GlobalKeybindingHandlers({
     });
     setShowAllInTranscript(prev_1 => !prev_1);
   }, [showAllInTranscript, setShowAllInTranscript, messageCount]);
+
+  // Toggle live streaming inside the transcript (ctrl+b). The transcript
+  // freezes at entry by default; this switches between the frozen slice
+  // and the live arrays (see REPL handleToggleTranscriptLiveStream).
+  const handleToggleLiveStream = useCallback(() => {
+    logEvent('tengu_transcript_toggle_live_stream', {
+      is_live: !transcriptLiveStream,
+      message_count: messageCount
+    });
+    if (onToggleTranscriptLiveStream) {
+      onToggleTranscriptLiveStream();
+    }
+  }, [onToggleTranscriptLiveStream, transcriptLiveStream, messageCount]);
 
   // Exit transcript mode (ctrl+c or escape)
   const handleExitTranscript = useCallback(() => {
@@ -262,6 +286,11 @@ export function GlobalKeybindingHandlers({
   useKeybinding('transcript:toggleShowAll', handleToggleShowAll, {
     context: 'Transcript',
     isActive: isInTranscript && !virtualScrollActive
+  });
+  useKeybinding('transcript:toggleLiveStream', handleToggleLiveStream, {
+    context: 'Transcript',
+    // Bar-open owns keystrokes (typing b in search must not toggle).
+    isActive: isInTranscript && !searchBarOpen
   });
   useKeybinding('transcript:exit', handleExitTranscript, {
     context: 'Transcript',

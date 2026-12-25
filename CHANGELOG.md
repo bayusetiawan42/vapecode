@@ -13,7 +13,7 @@ scripts/release/extract-release-notes.mjs for GitHub release notes.
 ## Unreleased
 
 - feat(turn): the end-of-turn line now shows the wall-clock finish time — `✻ Churned for 2m 41s · done 6:42 PM` — derived from the turn-duration message's own timestamp (locale-aware 12h/24h clock, no date), so resumed sessions keep the real done time
-- fix(transcript): Ctrl+O transcript mode now streams live instead of freezing at entry — previously the message list was sliced to its entry-time length, so tool calls, tool results, and model text arriving afterward stayed invisible until you exited and re-entered; the transcript now renders the live arrays (sticky-bottom follow keeps you pinned when at the bottom, and scrolling up still holds your place)
+- fix(transcript): Ctrl+O transcript no longer freezes silently — it now has an explicit live-stream toggle (Ctrl+B inside the transcript, default OFF): entering Ctrl+O freezes at the entry-time message list so long tool output streaming in can't yank your reading position around, Ctrl+B switches to the live stream (tool calls, results, and text flow in; sticky-bottom follow keeps you pinned only while at the bottom), and Ctrl+B again re-freezes at the current point; the footer shows the current mode and shortcut. (Ctrl+E show-all is unchanged: it lifts the 30-message cap in the legacy non-virtualized path and is inert under fullscreen virtual scroll, which already shows everything.)
 
 ## 0.5.17
 
