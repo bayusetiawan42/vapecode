@@ -12,6 +12,7 @@ scripts/release/extract-release-notes.mjs for GitHub release notes.
 
 ## Unreleased
 
+- fix(api-errors): generic 401/403s no longer say "Please run /login" (a command vapecode does not have) — the provider's own message is shown as-is, so bridge hints like "No credentials found … Configure it in OpenCode or set …" read correctly
 - fix(subagent-view): subagent panel bullets now use a width-matched pair — filled `●` (agent being viewed) / unfilled `○` (background agents) — replacing the previous `⏺`/`◯` mix whose unicode widths disagreed across states and platforms, shifting row alignment between viewed and unviewed rows
 
 ## 0.5.18
