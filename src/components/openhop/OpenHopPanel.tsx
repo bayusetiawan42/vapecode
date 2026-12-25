@@ -255,7 +255,6 @@ function OpenHopStatsTab(): React.ReactNode {
           Details: {stats.gatewayRequests} gateway hits · {formatFileSize(stats.bytesUp)} up ·{' '}
           {formatFileSize(stats.bytesDown)} down · gateway up {formatDuration(Math.max(0, now - stats.startedAt), { hideTrailingZeros: true })}
         </Text>
-        <Text dimColor>Recent activity moved to the Logs tab.</Text>
       </ScrollBox>
     </Box>
   )
@@ -481,11 +480,12 @@ function OpenHopLogsTab(): React.ReactNode {
             const at = match ? Date.parse(match[1] as string) : NaN
             const kind = match ? (match[2] as OpenHopEvent['kind']) : 'gateway'
             const message = match ? (match[3] as string) : line
+            const timeText = Number.isFinite(at) ? formatTime(at) : '--:--:--'
             return (
               <Box key={`${index}-${line.slice(0, 24)}`} flexDirection="row">
-                <Text dimColor>{Number.isFinite(at) ? formatTime(at) : ' '.repeat(8)}</Text>
+                <Text dimColor>{timeText.padEnd(9)}</Text>
                 <KindDot kind={kind} />
-                <Text wrap="truncate-end"> {message}</Text>
+                <Text wrap="truncate-end">{` ${message}`}</Text>
               </Box>
             )
           })
