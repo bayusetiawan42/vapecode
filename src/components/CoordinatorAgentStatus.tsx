@@ -9,7 +9,7 @@ import { c as _c } from "react/compiler-runtime";
 
 import figures from 'figures';
 import * as React from 'react';
-import { BLACK_CIRCLE, PAUSE_ICON, PLAY_ICON } from '../constants/figures.js';
+import { FILLED_CIRCLE, PAUSE_ICON, PLAY_ICON, WHITE_CIRCLE } from '../constants/figures.js';
 import { useTerminalSize } from '../hooks/useTerminalSize.js';
 import { stringWidth } from '../ink/stringWidth.js';
 import { Box, Text, wrapText } from '../ink.js';
@@ -222,7 +222,7 @@ export function CoordinatorTaskPanel(): React.ReactNode {
       {win.above > 0 && <Text dimColor={true}>{"  "}{figures.arrowUp} {win.above} more</Text>}
       {win.slice.map((task, i) => <AgentLine key={task.id} task={task} name={nameByAgentId.get(task.id)} isSelected={selectedIndex === win.start + i + 1} isViewed={viewingAgentTaskId === task.id} onClick={() => enterTeammateView(task.id, setAppState)} />)}
       {win.below > 0 && <Text dimColor={true}>{"  "}{figures.arrowDown} {win.below} more</Text>}
-      {idleFolded > 0 && <Box onClick={toggleIdleExpanded}><Text dimColor={true} bold={summarySelected}>{summarySelected ? figures.pointer + " " : "  "}{figures.circle} {idleFolded} idle · enter to expand</Text></Box>}
+      {idleFolded > 0 && <Box onClick={toggleIdleExpanded}><Text dimColor={true} bold={summarySelected}>{summarySelected ? figures.pointer + " " : "  "}{WHITE_CIRCLE} {idleFolded} idle · enter to expand</Text></Box>}
     </Box>;
 }
 
@@ -254,7 +254,7 @@ function MainLine(t0) {
   } = t0;
   const [hover, setHover] = React.useState(false);
   const prefix = isSelected || hover ? figures.pointer + " " : "  ";
-  const bullet = isViewed ? BLACK_CIRCLE : figures.circle;
+  const bullet = isViewed ? FILLED_CIRCLE : WHITE_CIRCLE;
   let t1;
   let t2;
   if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
@@ -354,7 +354,7 @@ function AgentLine(t0) {
   const displayDescription = sanitizePanelText(task.progress?.summary || lastActivity?.activityDescription || task.description) || task.agentType;
   const highlighted = isSelected || hover;
   const prefix = highlighted ? figures.pointer + " " : "  ";
-  const bullet = isViewed ? BLACK_CIRCLE : figures.circle;
+  const bullet = isViewed ? FILLED_CIRCLE : WHITE_CIRCLE;
   const dim = !highlighted && !isViewed;
   const sep = isRunning ? PLAY_ICON : PAUSE_ICON;
   const rawTypePart = task.agentType ? `${sanitizePanelText(task.agentType)} ` : "";

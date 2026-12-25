@@ -12,6 +12,8 @@ scripts/release/extract-release-notes.mjs for GitHub release notes.
 
 ## Unreleased
 
+- fix(subagent-view): subagent panel bullets now use a width-matched pair — filled `●` (agent being viewed) / unfilled `○` (background agents) — replacing the previous `⏺`/`◯` mix whose unicode widths disagreed across states and platforms, shifting row alignment between viewed and unviewed rows
+
 ## 0.5.18
 
 - feat(dev): local install scripts replace the online installer for development — `bun run install:native` installs the locally built native binary (`dist/vapecode[.exe]`) and `bun run install:sea` installs the standalone bundle, into the same global locations and launchers as `vapecode install` (plus `:Pbuild` variants that build first); accepts `--src`, respects `VAPECODE_INSTALL_DIR`/`VAPECODE_BIN_DIR`/`VAPECODE_BUN_BIN`, and probes `--version` before swapping in

@@ -1,7 +1,12 @@
 import { env } from '../utils/settings/env.js'
 
-// The former is better vertically aligned, but isn't usually supported on Windows/Linux
+// The former is better vertically aligned, but isn't usually supported on Windows/Linux.
+// Platforms differ (⏺ U+23FA on darwin) — never pair BLACK_CIRCLE with a
+// fixed-width counterpart in the same column; use FILLED_CIRCLE/WHITE_CIRCLE
+// there so both states measure identically everywhere.
 export const BLACK_CIRCLE = env.platform === 'darwin' ? '⏺' : '●'
+export const FILLED_CIRCLE = '●' // ● U+25CF - filled state (viewed/foregrounded row)
+export const WHITE_CIRCLE = '○' // ○ U+25CB - unfilled state; width-matched pair for FILLED_CIRCLE
 export const BULLET_OPERATOR = '∙'
 export const TEARDROP_ASTERISK = '✻'
 export const UP_ARROW = '\u2191' // ↑ - used for opus 1m merge notice
