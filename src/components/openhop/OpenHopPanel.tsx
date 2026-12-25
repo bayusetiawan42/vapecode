@@ -512,15 +512,22 @@ export function OpenHopPanel({ onDone, context }: Props): React.ReactNode {
     [onDone],
   )
 
+  const [selectedTab, setSelectedTab] = useState<string>('Stats')
+
   const exitState = useExitOnCtrlCDWithKeybindings(() => close('OpenHop panel closed'))
   useKeybinding('confirm:no', () => close('OpenHop panel closed'), { context: 'Confirmation' })
-  useInput((input, key) => {
+  useInput((input, key, event) => {
     if (input === 'q' && !key.ctrl && !key.meta) {
+      close('OpenHop panel closed')
+      return
+    }
+    // Enter also closes outside Config (where Enter toggles/confirms).
+    // Esc feels risky to some users; give them an obvious alternative.
+    if (key.return && selectedTab !== 'Config') {
+      event.stopImmediatePropagation()
       close('OpenHop panel closed')
     }
   })
-
-  const [selectedTab, setSelectedTab] = useState<string>('Stats')
 
   return (
     <Pane color="claude">
@@ -543,8 +550,8 @@ export function OpenHopPanel({ onDone, context }: Props): React.ReactNode {
         <Box paddingLeft={2} marginTop={1}>
           <Text dimColor>
             {selectedTab === 'Config'
-              ? '←/→ tabs · ↑/↓ choose · Space/Enter toggle · Esc close'
-              : '←/→ tabs · ↑/↓ scroll · r refresh · Esc close'}
+              ? '←/→ tabs · ↑/↓ choose · Space/Enter toggle · Enter/Esc to close'
+              : '←/→ tabs · ↑/↓ scroll · r refresh · Enter/Esc to close'}
           </Text>
         </Box>
       )}
