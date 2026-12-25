@@ -458,6 +458,12 @@ export function useTypeahead({
     setSuggestionType('none');
     setMaxColumnWidth(undefined);
     setInlineGhostText(undefined);
+    // Forget the last fetched token too: updateSuggestions early-returns
+    // when latestSearchTokenRef matches the current token, so without this
+    // a clear (dismiss, suppress from history nav, accept) permanently
+    // blocks re-fetching suggestions for the same input — the intermittently
+    // missing suggestion palette.
+    latestSearchTokenRef.current = null;
   }, [setSuggestionsState]);
 
   // Expensive async operation to fetch file/resource suggestions
@@ -475,6 +481,9 @@ export function useTypeahead({
         suggestions: [],
         selectedSuggestion: -1
       }));
+      // See clearSuggestions: forget the token so a later re-trigger for the
+      // same token refetches instead of early-returning forever.
+      latestSearchTokenRef.current = null;
       setSuggestionType('none');
       setMaxColumnWidth(undefined);
       return;
@@ -951,6 +960,20 @@ export function useTypeahead({
     // This fixes: type @readme.md, clear, retype @readme.md → no suggestions.
     if (prevInputRef.current !== input) {
       prevInputRef.current = input;
+      latestSearchTokenRef.current = null;
+    }
+    // Same reset when the effect re-runs for a non-input reason (e.g.
+    // suppressSuggestions flipping as history navigation ends): the last
+    // fetch may have been for this exact token while suggestions were
+    // suppressed/aborted, and latestSearchTokenRef would otherwise block
+    // the refetch that restores the palette.
+    if (!latestSearchTokenRef.current) {
+      // already reset above or never fetched
+    } else if (
+      !isCommandInput(input) &&
+      !suggestionsRef.current.length &&
+      latestSearchTokenRef.current
+    ) {
       latestSearchTokenRef.current = null;
     }
     // Clear the dismissed state when input changes

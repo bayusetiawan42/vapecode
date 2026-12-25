@@ -7,6 +7,10 @@ is fetched at runtime by src/services/release/releaseNotes.ts and parsed
 by scripts/release/extract-release-notes.mjs for GitHub release notes.
 -->
 
+## 0.5.14
+
+- fix(prompt): the slash-command palette / autocomplete intermittently never appears after browsing history — the history index state could stay positive after a mode-filter change reset only its ref, which permanently suppressed suggestions (fixed by keeping state and ref in sync); a cleared/accepted suggestion also no longer blocks re-fetching for the same input token, and suggestions recompute when history navigation ends
+
 ## 0.5.13
 
 - CCNVFA welcome header (upstream 2.1.x): the header now names the model of the subagent/teammate being viewed instead of always the session model (both fullscreen and condensed paths); agent names and working folders are sanitized before display so ANSI/control characters or newlines cannot inject terminal sequences or split header lines (width-aware CJK truncation preserved); the under-logo notice slot renders at most one announcement per launch with an "N more notices hidden" overflow line, and hidden overflow no longer consumes a seen-impression

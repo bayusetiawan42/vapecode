@@ -37,6 +37,7 @@ check('repo CHANGELOG.md parses: ## headings, no notes lost', () => {
   const parsed = parseChangelog(content)
   const versions = Object.keys(parsed)
   assert.ok(versions.length >= 30, `expected >=30 versions, got ${versions.length}`)
+  assert.ok(parsed['0.5.14']?.length >= 1, '0.5.14 section has notes')
   assert.ok(parsed['0.5.13']?.length >= 1, '0.5.13 section has notes')
   assert.ok(parsed['0.5.12']?.length >= 1, '0.5.12 section has notes')
   const all = Object.values(parsed).flat()
@@ -55,7 +56,7 @@ check('getAllReleaseNotes sorts oldest first, newest last', () => {
   const content = readFileSync(join(root, 'CHANGELOG.md'), 'utf8')
   const all = getAllReleaseNotes(content)
   assert.equal(all[0]![0], '0.1.0')
-  assert.equal(all[all.length - 1]![0], '0.5.13')
+  assert.equal(all[all.length - 1]![0], '0.5.14')
 })
 
 check('legacy plain-text version headers still parse', () => {

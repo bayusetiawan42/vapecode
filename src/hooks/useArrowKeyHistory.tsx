@@ -149,6 +149,11 @@ export function useArrowKeyHistory(onSetInput: (value: string, mode: HistoryMode
         historyCache.current = [];
         historyCacheModeFilter.current = modeFilter;
         historyIndexRef.current = 0;
+        // Keep the state in sync with the ref: PromptInput derives
+        // suppressSuggestions from historyIndex > 0, so a stale positive
+        // state here would permanently suppress the slash-command palette
+        // (and all other autocomplete) until the next submit/Ctrl+C.
+        setHistoryIndex(0);
       }
 
       // Load more entries if needed
