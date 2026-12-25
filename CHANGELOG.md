@@ -1,11 +1,16 @@
 # Changelog
 
 <!--
-Vapecode changelog. Newest version first. Each release is a `## <x.y.z>`
-section followed by `- ` change entries (one line per change). This file
-is fetched at runtime by src/services/release/releaseNotes.ts and parsed
-by scripts/release/extract-release-notes.mjs for GitHub release notes.
+Vapecode changelog. Newest version first. Feature/fix commits append their
+entry under `## Unreleased` (the top section); the bump commit renames
+`## Unreleased` to `## <x.y.z>` and opens a fresh empty `## Unreleased`
+above it. Never add or edit entries under an already-released `## <x.y.z>`
+section (one that has a matching `v<x.y.z>` tag). This file is fetched at
+runtime by src/services/release/releaseNotes.ts and parsed by
+scripts/release/extract-release-notes.mjs for GitHub release notes.
 -->
+
+## Unreleased
 
 ## 0.5.17
 

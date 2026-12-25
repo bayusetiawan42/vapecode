@@ -52,11 +52,24 @@ check('repo CHANGELOG.md parses: ## headings, no notes lost', () => {
   )
 })
 
-check('getAllReleaseNotes sorts oldest first, newest last', () => {
+check('getAllReleaseNotes sorts oldest first, newest last; ## Unreleased ignored', () => {
   const content = readFileSync(join(root, 'CHANGELOG.md'), 'utf8')
   const all = getAllReleaseNotes(content)
   assert.equal(all[0]![0], '0.1.0')
-  assert.equal(all[all.length - 1]![0], '0.5.14')
+  // Newest released version in the file (the ## Unreleased section on top
+  // is intentionally not a semver and must never surface here). Derive it
+  // from the first `## <semver>` heading instead of hardcoding a version
+  // that goes stale at every bump.
+  const firstHeading = content
+    .split(/\r?\n/)
+    .map(l => l.trim().match(/^##\s+v?(\d+\.\d+\.\d+)/)?.[1])
+    .find(Boolean)
+  assert.ok(firstHeading, 'CHANGELOG.md has a ## <semver> heading')
+  assert.equal(all[all.length - 1]![0], firstHeading)
+  assert.ok(
+    !all.some(([v]) => v.toLowerCase() === 'unreleased'),
+    'Unreleased section not treated as a version',
+  )
 })
 
 check('legacy plain-text version headers still parse', () => {
