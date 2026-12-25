@@ -17,9 +17,9 @@ import { Box, Text } from '../../ink.js'
  */
 
 const ROWS: string[] = [
-  ' ▐▛███▜▌',
-  '▝▜█████▛▘',
-  '  ▘▘ ▝▝  ',
+  ' ▐▛███▛█',
+  '▝▜██████▀',
+  ' ▝▝   ▝▝ ',
 ]
 
 function clamp01(value: number): number {
