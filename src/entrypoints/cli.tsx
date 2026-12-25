@@ -285,7 +285,30 @@ async function main(): Promise<void> {
     process.env.CLAUDE_CODE_SIMPLE = '1';
   }
 
-  // No special flags detected, load and run the full CLI
+  // No special flags detected, load and run the full CLI. The interactive
+  // REPL path used to leave the terminal blank until Ink mounted deep
+  // inside main.tsx (after init/setup/command loading), which read as a
+  // freeze. Paint a lightweight ANSI spinner first — but only for the
+  // REPL path: subcommands and -p never mount Ink, so their stdout must
+  // stay clean. feature() gates keep this in sync with what main.tsx
+  // actually registers in external builds.
+  const NON_REPL_SUBCOMMANDS = new Set<string>([
+    'mcp', 'plugin', 'plugins', 'agents', 'doctor', 'install', 'models',
+    'update', 'upgrade', 'completion', 'server', 'open',
+    ...(feature('BRIDGE_MODE') ? ['remote-control', 'rc', 'remote', 'sync', 'bridge'] : []),
+    ...(feature('TRANSCRIPT_CLASSIFIER') ? ['auto-mode'] : []),
+    'ssh',
+  ]);
+  const firstArg = args.find(a => !a.startsWith('-'));
+  const isReplPath = !args.includes('-p') && !args.includes('--print') &&
+    !args.includes('--init-only') && !process.env.CLAUDE_CODE_ENTRYPOINT &&
+    !(firstArg !== undefined && NON_REPL_SUBCOMMANDS.has(firstArg)) &&
+    !args.some(a => a.startsWith('--sdk-url')) &&
+    !args.some(a => a.startsWith('cc://') || a.startsWith('cc+unix://'));
+  if (isReplPath) {
+    const { startStartupSpinner } = await import('../utils/startupSpinner.js');
+    startStartupSpinner();
+  }
   const {
     startCapturingEarlyInput
   } = await import('../utils/earlyInput.js');

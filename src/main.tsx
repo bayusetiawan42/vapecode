@@ -2265,6 +2265,10 @@ async function run(): Promise<CommanderCommand> {
         createRoot
       } = await import('./ink.js');
       root = await createRoot(ctx.renderOptions);
+      // Ink owns stdout from here on — stop the pre-Ink startup spinner
+      // (started in cli.tsx) so it can't scribble over the first frame.
+      const { stopStartupSpinner } = await import('./utils/startupSpinner.js');
+      stopStartupSpinner();
 
       // Log startup time now, before any blocking dialog renders. Logging
       // from REPL's first render (the old location) included however long

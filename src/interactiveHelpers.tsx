@@ -95,6 +95,10 @@ export function showSetupDialog<T = void>(root: Root, renderer: (done: (result: 
  * Handles the common epilogue: start deferred prefetches, wait for exit, graceful shutdown.
  */
 export async function renderAndRun(root: Root, element: React.ReactNode): Promise<void> {
+  // Safety net: the pre-Ink startup spinner (cli.tsx) must be gone before
+  // the REPL paints. Normally stopped right after createRoot in main.tsx.
+  const { stopStartupSpinner } = await import('./utils/startupSpinner.js');
+  stopStartupSpinner();
   root.render(element);
   startDeferredPrefetches();
   await root.waitUntilExit();

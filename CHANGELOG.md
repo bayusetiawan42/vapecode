@@ -7,6 +7,10 @@ is fetched at runtime by src/services/release/releaseNotes.ts and parsed
 by scripts/release/extract-release-notes.mjs for GitHub release notes.
 -->
 
+## 0.5.16
+
+- feat(startup): pre-Ink startup spinner replaces the blank-terminal freeze before first render — a zero-import ANSI spinner (same glyph frames, 120ms cadence, and `claude` color as the REPL `Spinner`, labeled "Starting Vapecode…") starts in `cli.tsx` before `main.js` imports and stops at `createRoot()`; REPL-path only (subcommands and `-p` keep stdout clean), TTY-only, opt out with `VAPECODE_NO_STARTUP_SPINNER=1` or `NO_COLOR`, honors reduced-motion via `CLAUDE_CODE_PREFER_REDUCED_MOTION`
+
 ## 0.5.15
 
 - fix(openhop): concurrent Vapecode sessions no longer rotate each other's egress away — the broker rotation lease is now fencing-token based (mandatory on renew/unlock, heartbeat clamped to the broker-max TTL) and owned by one shared helper; a rotator whose attempt snapshot is provably stale (epoch moved or block burned by a peer) adopts the peer-rotated address from its pre-hop probe instead of hopping again; pool refill, tunnel repair, and the background miner all run under the same lease (the scheduled refill previously double-acquired and silently never ran); standby identities are re-probed before adoption, and the burned ledger refreshes from disk on a throttled mtime recheck with pid-lock-serialized merge-on-write shared with the broker writer
