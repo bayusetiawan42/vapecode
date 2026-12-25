@@ -4,9 +4,10 @@ import { Box, Text } from '../../ink.js'
 /**
  * Pressure metric for the /openhop panel: the Claude mascot (same glyphs as
  * the welcome logo's Clawd) starts dim/uncolored and fills with the real
- * `claude` color from the bottom up as the success rate grows. The fill
- * fraction is the success rate itself; at 0% the whole mascot is dim, at
- * 100% it is fully colored.
+ * `claude` color from the bottom up as the completion rate grows. The input
+ * is the share of finished requests that ultimately completed for the user
+ * (retries included), so the fill reflects what the user experienced.
+ * At 0% the whole mascot is dim, at 100% it is fully colored.
  *
  * Rendering model: the mascot is 3 rows. We render each row twice — once
  * dim (base) and once in `claude` color clipped to the filled rows — by
@@ -57,14 +58,14 @@ export function ClawdPressure({ successRate }: { successRate: number }) {
   )
 }
 
-/** User-friendly quote for a pressure band. */
+/** User-friendly quote for a completion band (retries already counted in). */
 export function pressureQuote(successRate: number, total: number): string {
-  if (total === 0) return 'No traffic yet — the gateway is quiet.'
+  if (total === 0) return 'No requests yet — send one to see how it goes.'
   const rate = clamp01(successRate)
-  if (rate >= 0.95) return 'Smooth sailing — egress is healthy.'
-  if (rate >= 0.8) return 'Mostly smooth, with an occasional bump.'
+  if (rate >= 0.95) return 'Smooth sailing — everything is getting through.'
+  if (rate >= 0.8) return 'Mostly smooth, with an occasional retry.'
   if (rate >= 0.6) return 'The traffic seems to be busy right now…'
-  if (rate >= 0.4) return 'Egress is struggling — expect some retries.'
-  if (rate >= 0.2) return 'Heavy free-limit pressure — rotations are working overtime.'
-  return 'Rough weather — most requests are hitting the free limit.'
+  if (rate >= 0.4) return 'Routes are struggling — many requests need retries.'
+  if (rate >= 0.2) return 'Heavy limits — most requests need a new route first.'
+  return 'Rough weather — most requests are not getting through yet.'
 }

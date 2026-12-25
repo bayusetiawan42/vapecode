@@ -181,6 +181,10 @@ const hopStats = {
   coalescedWaits: 0,
   rotationsSucceeded: 0,
   rotationsFailed: 0,
+  /** Terminal user-visible outcomes: fetches that ultimately succeeded
+   * (including after retries) vs fetches that surfaced an error. */
+  userSuccesses: 0,
+  userFailures: 0,
   lastRequestAt: undefined as number | undefined,
   lastLimitAt: undefined as number | undefined,
   lastRotationAt: undefined as number | undefined,
@@ -3282,6 +3286,7 @@ async function openHopFetchInner(
         noteTurboCheckpoint(fetchStartedAt, maxElapsedMs, turboCheckpoint, `transient error (${label})`)
       } else if (rotations >= maxRotations) {
         lastGiveupReason = 'transient-exhausted'
+        hopStats.userFailures += 1
         recordEvent('error', `OpenHop gave up after transient error (${label}): max-rotations`)
         return exhaustedTransientResponse(error)
       }
@@ -3324,6 +3329,7 @@ async function openHopFetchInner(
         outcome !== 'deferred'
       ) {
         lastGiveupReason = 'transient-exhausted'
+        hopStats.userFailures += 1
         recordEvent('error', `OpenHop gave up after transient error (${label})`)
         return exhaustedTransientResponse(error)
       }
@@ -3348,6 +3354,7 @@ async function openHopFetchInner(
         recordSuccess(attemptBlock)
         recordBlockRequest(attemptBlock, 'ok')
       }
+      if (response.ok) hopStats.userSuccesses += 1
       return trackActiveResponse(response)
     }
     const text = await response.text()
@@ -3389,6 +3396,7 @@ async function openHopFetchInner(
       headers.set('x-should-retry', 'false')
       headers.set('x-openhop-giveup', 'max-rotations')
       lastGiveupReason = 'max-rotations'
+      hopStats.userFailures += 1
       recordEvent('limit', 'OpenHop gave up: max-rotations')
       return trackActiveResponse(
         new Response(text, {
@@ -3476,6 +3484,7 @@ async function openHopFetchInner(
       headers.set('x-should-retry', 'false')
       headers.set('x-openhop-giveup', 'turbo-off')
       lastGiveupReason = 'turbo-off'
+      hopStats.userFailures += 1
       recordEvent('limit', 'OpenHop gave up: turbo-off')
       return trackActiveResponse(
         new Response(text, {
@@ -3532,9 +3541,9 @@ export async function resetOpenHopCache(): Promise<string[]> {
 }
 
 export interface OpenHopPressure {
-  /** 0..1 share of requests that succeeded without a free-limit retry. */
+  /** 0..1 share of finished requests that ultimately succeeded for the user. */
   successRate: number
-  /** 0..1 share of requests that hit the free limit. */
+  /** 0..1 share of finished requests that ultimately failed for the user. */
   failureRate: number
   successes: number
   failures: number
@@ -3542,14 +3551,15 @@ export interface OpenHopPressure {
 }
 
 /**
- * Pressure summary for the /openhop panel metric: successes are fetches that
- * completed without ever hitting the free limit; failures are fetches that
- * hit it at least once. Derived from hopStats counters.
+ * User-outcome summary for the /openhop panel metric: a request counts as a
+ * success when it ultimately completed (even after rotation retries), and
+ * as a failure when an error was surfaced to the user. This matches what
+ * the user experienced, unlike raw free-limit hit counts.
  */
 export function getOpenHopPressure(): OpenHopPressure {
-  const failures = hopStats.freeLimitHits
-  const total = Math.max(0, hopStats.fetchRequests)
-  const successes = Math.max(0, total - failures)
+  const successes = hopStats.userSuccesses
+  const failures = hopStats.userFailures
+  const total = successes + failures
   return {
     successRate: total > 0 ? successes / total : 1,
     failureRate: total > 0 ? failures / total : 0,
