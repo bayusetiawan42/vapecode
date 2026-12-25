@@ -9,7 +9,7 @@ by scripts/release/extract-release-notes.mjs for GitHub release notes.
 
 ## 0.5.16
 
-- feat(branding): new Vapecode logo — the welcome/condensed Clawd mascot, the onboarding WelcomeV2 scene, and the `/openhop` ClawdPressure meter now render the tighter V-block silhouette (`▛███▛█` / `▝▜█████▀` / separated `▝▝   ▝▝` feet) across all poses and the Apple Terminal bg-fill variant, replacing the wider rounded box; row widths are preserved so existing layouts do not shift
+- feat(branding): new Vapecode logo — the welcome/condensed Clawd mascot, the onboarding WelcomeV2 scene, and the `/openhop` ClawdPressure meter now render the tighter V-block silhouette (`▐▛███▛█` / `▝▜█████▀` / separated `▝▝   ▝▝` feet) across all poses and the Apple Terminal bg-fill variant, replacing the wider rounded box; composed row widths match the original mascot exactly so existing layouts do not shift, and the right arm renders in full (the first pass collapsed it to a single half-block cell)
 - feat(startup): pre-Ink startup spinner replaces the blank-terminal freeze before first render — a zero-import ANSI spinner (same glyph frames, 120ms cadence, and `claude` color as the REPL `Spinner`, labeled "Starting Vapecode…") starts in `cli.tsx` before `main.js` imports and stops at `createRoot()`; REPL-path only (subcommands and `-p` keep stdout clean), TTY-only, opt out with `VAPECODE_NO_STARTUP_SPINNER=1` or `NO_COLOR`, honors reduced-motion via `CLAUDE_CODE_PREFER_REDUCED_MOTION`
 
 ## 0.5.15
