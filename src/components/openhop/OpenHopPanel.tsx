@@ -177,8 +177,6 @@ function OpenHopStatsTab(): React.ReactNode {
       ? `${stats.proxyAddress} (${modeLabel(stats.rotationMode)})`
       : 'Direct connection (no proxy configured)'
 
-  const events = stats.recent.slice(-20).reverse()
-
   return (
     <Box flexDirection="column" width={contentWidth} maxHeight={maxContentHeight} flexShrink={0}>
       <Text color={status.color} bold>
@@ -253,28 +251,11 @@ function OpenHopStatsTab(): React.ReactNode {
 
         <Spacer />
 
-        {events.length === 0 ? (
-          <Stat label="Recent activity" value="no events yet" />
-        ) : (
-          <>
-            <Text dimColor>{'Recent activity:'.padEnd(LABEL_WIDTH)}</Text>
-            {events.map((event, index) => (
-              <Box key={`${event.at}-${index}`} flexDirection="row">
-                <Text dimColor>{' '.repeat(LABEL_WIDTH)}</Text>
-                <Text dimColor>{formatTime(event.at)}</Text>
-                <KindDot kind={event.kind} />
-                <Text wrap="truncate-end"> {event.message}</Text>
-              </Box>
-            ))}
-          </>
-        )}
-
-        <Spacer />
-
         <Text dimColor>
           Details: {stats.gatewayRequests} gateway hits · {formatFileSize(stats.bytesUp)} up ·{' '}
           {formatFileSize(stats.bytesDown)} down · gateway up {formatDuration(Math.max(0, now - stats.startedAt), { hideTrailingZeros: true })}
         </Text>
+        <Text dimColor>Recent activity moved to the Logs tab.</Text>
       </ScrollBox>
     </Box>
   )
@@ -480,23 +461,34 @@ function OpenHopLogsTab(): React.ReactNode {
 
   const contentWidth = Math.max(30, Math.min(columns - 6, 84))
   const maxContentHeight = Math.max(5, rows - CHROME_ROWS)
-  const lines = logText.length > 0 ? logText.split('\n').filter(Boolean) : []
+  const rawLines = logText.length > 0 ? logText.split('\n').filter(Boolean) : []
+  // Newest first, like Recent Activity used to render in Stats.
+  const lines = [...rawLines].reverse()
 
   return (
     <Box flexDirection="column" width={contentWidth} maxHeight={maxContentHeight} flexShrink={0}>
       <Text dimColor>
-        openhop.log (newest last) · {lines.length} lines · {UP_ARROW}/{DOWN_ARROW} to scroll · r to refresh
+        openhop.log (newest first) · {lines.length} lines · {UP_ARROW}/{DOWN_ARROW} to scroll · r to refresh
       </Text>
       <Spacer />
       <ScrollBox ref={scrollRef} flexDirection="column" flexGrow={1}>
         {lines.length === 0 ? (
           <Text dimColor>No log entries yet.</Text>
         ) : (
-          lines.map((line, index) => (
-            <Text key={`${index}-${line.slice(0, 24)}`} wrap="truncate-end" dimColor>
-              {line}
-            </Text>
-          ))
+          lines.map((line, index) => {
+            // File format: [<ISO timestamp>] <kind padded> <message>
+            const match = /^\[([^\]]+)\]\s+(\S+)\s+(.*)$/.exec(line)
+            const at = match ? Date.parse(match[1] as string) : NaN
+            const kind = match ? (match[2] as OpenHopEvent['kind']) : 'gateway'
+            const message = match ? (match[3] as string) : line
+            return (
+              <Box key={`${index}-${line.slice(0, 24)}`} flexDirection="row">
+                <Text dimColor>{Number.isFinite(at) ? formatTime(at) : ' '.repeat(8)}</Text>
+                <KindDot kind={kind} />
+                <Text wrap="truncate-end"> {message}</Text>
+              </Box>
+            )
+          })
         )}
       </ScrollBox>
     </Box>
