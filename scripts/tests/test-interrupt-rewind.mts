@@ -21,9 +21,13 @@ const { messagesAfterAreOnlySynthetic } = await import(
   '../../src/components/MessageSelector.tsx'
 )
 // @ts-expect-error -- runtime module under src/
-const { getAssistantMessageFromError } = await import(
-  '../../src/services/api/errors.ts'
-)
+const {
+  getAssistantMessageFromError,
+  isContextLengthErrorMessage,
+  isPromptTooLongMessage,
+  PROMPT_TOO_LONG_ERROR_MESSAGE,
+  parsePromptTooLongTokenCounts,
+} = await import('../../src/services/api/errors.ts')
 // @ts-expect-error -- runtime module under src/
 const { APIError, APIUserAbortError } = await import('@anthropic-ai/sdk')
 
@@ -119,6 +123,78 @@ check('errors: ordinary APIError still becomes an assistant message', () => {
   const msg = getAssistantMessageFromError(err, 'opencode/deepseek-v4.1-flash-free')
   assert.equal(msg.type, 'assistant')
   assert.equal((msg as any).isApiErrorMessage, true)
+})
+
+// --- Context-length (prompt-too-long) normalization ---------------------------
+// Regression: the OpenAI-compat gateway 400 ("Your request resulted in more
+// tokens than this model's maximum context length …") crossed to the SDK
+// verbatim, missed every 'prompt is too long' check, and /compact died with
+// "reduce the length of the messages or run compaction" — the user told to
+// compact a conversation the compact just proved too long.
+const GATEWAY_PTL =
+  'Your request resulted in more tokens than this model\'s maximum context length allows. Please reduce the length of the messages or run compaction.'
+const GATEWAY_PTL_WITH_COUNTS =
+  'Your request resulted in more tokens than this model\'s maximum context length allows. Please reduce the length of the messages or run compaction. (268437 tokens > 204800 maximum)'
+
+check('ptl: gateway 400 normalizes to the canonical message', () => {
+  const err = new APIError(400, GATEWAY_PTL_WITH_COUNTS, GATEWAY_PTL_WITH_COUNTS, undefined)
+  const msg = getAssistantMessageFromError(err, 'opencode/deepseek-v4.1-flash-free')
+  const text = (msg.message.content as any[]).map(b => b.text ?? '').join('')
+  assert.ok(text.startsWith(PROMPT_TOO_LONG_ERROR_MESSAGE), `content: ${text}`)
+  assert.ok((msg as any).errorDetails.includes(GATEWAY_PTL_WITH_COUNTS))
+  assert.ok(isPromptTooLongMessage(msg), 'compact retry loop must see it as PTL')
+})
+
+check('ptl: gateway 400 without counts still normalizes', () => {
+  const err = new APIError(400, GATEWAY_PTL, GATEWAY_PTL, undefined)
+  const msg = getAssistantMessageFromError(err, 'opencode/deepseek-v4.1-flash-free')
+  assert.ok(isPromptTooLongMessage(msg))
+})
+
+check('ptl: Anthropic wording still normalizes', () => {
+  const raw = 'prompt is too long: 137500 tokens > 135000 maximum'
+  const err = new APIError(400, raw, raw, undefined)
+  const msg = getAssistantMessageFromError(err, 'opencode/deepseek-v4.1-flash-free')
+  assert.ok(isPromptTooLongMessage(msg))
+})
+
+check('ptl: short gateway variants are recognized', () => {
+  assert.ok(isContextLengthErrorMessage('context length exceeded'))
+  assert.ok(isContextLengthErrorMessage('max context length is 204800 tokens'))
+  assert.ok(
+    isContextLengthErrorMessage(
+      'The input token count (268437 tokens) exceeds the maximum number of tokens (204800).',
+    ),
+  )
+})
+
+check('ptl: parsePromptTooLongTokenCounts covers gateway shapes', () => {
+  assert.deepEqual(parsePromptTooLongTokenCounts(GATEWAY_PTL_WITH_COUNTS), {
+    actualTokens: 268437,
+    limitTokens: 204800,
+  })
+  assert.deepEqual(
+    parsePromptTooLongTokenCounts('prompt is too long: 137500 tokens > 135000 maximum'),
+    { actualTokens: 137500, limitTokens: 135000 },
+  )
+  assert.deepEqual(
+    parsePromptTooLongTokenCounts(
+      'The input token count (268437 tokens) exceeds the maximum number of tokens (204800).',
+    ),
+    { actualTokens: 268437, limitTokens: 204800 },
+  )
+  assert.deepEqual(parsePromptTooLongTokenCounts(GATEWAY_PTL), {
+    actualTokens: undefined,
+    limitTokens: undefined,
+  })
+})
+
+check('ptl: raw errorDetails alone reads as PTL (unnormalized fork surface)', () => {
+  const msg = createAssistantAPIErrorMessage({
+    content: `API Error: 400 ${GATEWAY_PTL}`,
+    errorDetails: GATEWAY_PTL_WITH_COUNTS,
+  })
+  assert.ok(isPromptTooLongMessage(msg))
 })
 
 // --- Provider bridge abort propagation --------------------------------------

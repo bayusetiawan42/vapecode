@@ -530,6 +530,60 @@ try {
   assert.equal(res.headers.get('retry-after'), '12')
   console.log('PASS upstream retry headers preserved on translated error')
 
+  // 5c. Context-length 400 from an OpenAI-compat gateway is normalized to
+  // Anthropic's prompt-too-long wording (counts preserved) so compact's
+  // retry-truncate loop and the SDK classifier recognize it — previously the
+  // verbatim gateway text dead-ended /compact.
+  respondWith = (_req, res) => {
+    res.writeHead(400, { 'content-type': 'application/json' })
+    res.end(
+      JSON.stringify({
+        type: 'error',
+        error: {
+          type: 'invalid_request_error',
+          message:
+            "Your request resulted in more tokens than this model's maximum context length allows. Please reduce the length of the messages or run compaction. (268437 tokens > 204800 maximum)",
+        },
+      }),
+    )
+  }
+  res = await call({
+    model: 'opencode/deepseek-v4.1-flash-free',
+    max_tokens: 16,
+    messages: [{ role: 'user', content: 'hi' }],
+    stream: true,
+  })
+  assert.equal(res.status, 400)
+  const ptlError = await res.json()
+  assert.equal(ptlError.error.type, 'invalid_request_error')
+  assert.match(ptlError.error.message, /^Prompt is too long: 268437 tokens > 204800 maximum$/)
+  assert.doesNotMatch(ptlError.error.message, /maximum context length allows/)
+  console.log('PASS context-length error normalized to prompt-too-long')
+
+  // 5d. Count-less gateway wording keeps the raw detail after the canonical prefix.
+  respondWith = (_req, res) => {
+    res.writeHead(400, { 'content-type': 'application/json' })
+    res.end(
+      JSON.stringify({
+        error: {
+          message:
+            "Your request resulted in more tokens than this model's maximum context length allows. Please reduce the length of the messages or run compaction.",
+        },
+      }),
+    )
+  }
+  res = await call({
+    model: 'opencode/deepseek-v4.1-flash-free',
+    max_tokens: 16,
+    messages: [{ role: 'user', content: 'hi' }],
+    stream: true,
+  })
+  assert.equal(res.status, 400)
+  const ptlErrorNoCounts = await res.json()
+  assert.match(ptlErrorNoCounts.error.message, /^Prompt is too long: /)
+  assert.match(ptlErrorNoCounts.error.message, /maximum context length allows/)
+  console.log('PASS count-less context-length error normalized')
+
   // 6. Inference root env URLs strip API variant suffixes before appending.
   const originalBaseUrl = `http://127.0.0.1:${port}/inference`
   respondWith = (_req, res) => {

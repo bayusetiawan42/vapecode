@@ -12,6 +12,9 @@ scripts/release/extract-release-notes.mjs for GitHub release notes.
 
 ## Unreleased
 
+- fix(compact): /compact no longer dead-ends on an over-limit history — context-length rejections from OpenAI-compatible gateways ("more tokens than this model's maximum context length", previously forwarded verbatim and missed by every "prompt is too long" check) are now normalized to the canonical prompt-too-long form (with token counts preserved when present), and compact's prompt-too-long retry truncates the oldest groups to fit the model's effective window instead of a fixed 20%, so a single /compact recovers instead of reporting the upstream 400 and asking for compaction
+- feat(subagents): removed the PLAY_ICON play indicator from subagent rows
+
 ## 0.5.19
 
 - feat(spinner): thinking status is now just two labels (`thinking` → `still thinking` after 8s), replacing the escalating quote ladder; the THINKING_QUOTES table is gone

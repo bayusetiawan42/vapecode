@@ -39,7 +39,10 @@ import {
   getMcpInstructionsDeltaAttachment,
 } from '../../utils/attachments.js'
 import { getMemoryPath } from '../../utils/settings/config.js'
-import { COMPACT_MAX_OUTPUT_TOKENS } from '../../utils/model/context.js'
+import {
+  COMPACT_MAX_OUTPUT_TOKENS,
+  getContextWindowForModel,
+} from '../../utils/model/context.js'
 import {
   analyzeContext,
   tokenStatsToStatsigMetrics,
@@ -102,6 +105,7 @@ import {
 } from '../api/claude.js'
 import {
   getPromptTooLongTokenGap,
+  isPromptTooLongMessage,
   PROMPT_TOO_LONG_ERROR_MESSAGE,
   startsWithApiErrorPrefix,
 } from '../api/errors.js'
@@ -269,6 +273,7 @@ export function resetPostCompactPtlRetries(): void {
 export function truncateHeadForPTLRetry(
   messages: Message[],
   ptlResponse: AssistantMessage,
+  maxTokensBudget?: number,
 ): Message[] | null {
   // Strip our own synthetic marker from a previous retry before grouping.
   // Otherwise it becomes its own group 0 and the 20% fallback stalls
@@ -293,6 +298,28 @@ export function truncateHeadForPTLRetry(
       dropCount++
       if (acc >= tokenGap) break
     }
+  } else if (
+    maxTokensBudget !== undefined &&
+    Number.isFinite(maxTokensBudget) &&
+    maxTokensBudget > 0
+  ) {
+    // Parsed gap unavailable (upstream 400 wording carried no parseable
+    // counts, or the raw message never reached errorDetails). Shrink the
+    // summarize set to fit the model's effective window instead of dropping
+    // a fixed fraction — 20% can still exceed a window the history already
+    // overflows by more than 20%, and the retry would fail identically.
+    // Walk from the newest group backwards accumulating rough tokens until
+    // the budget is full, keeping the suffix.
+    const groupTokens = groups.map(roughTokenCountEstimationForMessages)
+    let suffixTokens = 0
+    let keepCount = 0
+    for (let i = groups.length - 1; i >= 0; i--) {
+      const tokens = groupTokens[i]!
+      if (keepCount > 0 && suffixTokens + tokens > maxTokensBudget) break
+      suffixTokens += tokens
+      keepCount++
+    }
+    dropCount = groups.length - keepCount
   } else {
     dropCount = Math.max(1, Math.floor(groups.length * 0.2))
   }
@@ -483,14 +510,27 @@ export async function compactConversation(
         cacheSafeParams: retryCacheSafeParams,
       })
       summary = getAssistantMessageText(summaryResponse)
-      if (!summary?.startsWith(PROMPT_TOO_LONG_ERROR_MESSAGE)) break
+      // isPromptTooLongMessage covers the canonical normalized text AND raw
+      // gateway context-length rejections in errorDetails — a startsWith on
+      // the summary alone misses the latter, which is exactly the case that
+      // used to dead-end /compact with an uncaught 400.
+      if (!isPromptTooLongMessage(summaryResponse)) break
 
       // CC-1180: compact request itself hit prompt-too-long. Truncate the
       // oldest API-round groups and retry rather than leaving the user stuck.
       ptlAttempts++
       const truncated =
         ptlAttempts <= MAX_PTL_RETRIES
-          ? truncateHeadForPTLRetry(messagesToSummarize, summaryResponse)
+          ? truncateHeadForPTLRetry(
+              messagesToSummarize,
+              summaryResponse,
+              Math.max(
+                1,
+                getContextWindowForModel(
+                  context.options.mainLoopModel,
+                ) - COMPACT_MAX_OUTPUT_TOKENS,
+              ),
+            )
           : null
       if (!truncated) {
         logEvent('tengu_compact_failed', {
@@ -895,12 +935,25 @@ export async function partialCompactConversation(
         cacheSafeParams: retryCacheSafeParams,
       })
       summary = getAssistantMessageText(summaryResponse)
-      if (!summary?.startsWith(PROMPT_TOO_LONG_ERROR_MESSAGE)) break
+      // isPromptTooLongMessage covers the canonical normalized text AND raw
+      // gateway context-length rejections in errorDetails — a startsWith on
+      // the summary alone misses the latter, which is exactly the case that
+      // used to dead-end /compact with an uncaught 400.
+      if (!isPromptTooLongMessage(summaryResponse)) break
 
       ptlAttempts++
       const truncated =
         ptlAttempts <= MAX_PTL_RETRIES
-          ? truncateHeadForPTLRetry(apiMessages, summaryResponse)
+          ? truncateHeadForPTLRetry(
+              apiMessages,
+              summaryResponse,
+              Math.max(
+                1,
+                getContextWindowForModel(
+                  context.options.mainLoopModel,
+                ) - COMPACT_MAX_OUTPUT_TOKENS,
+              ),
+            )
           : null
       if (!truncated) {
         logEvent('tengu_partial_compact_failed', {

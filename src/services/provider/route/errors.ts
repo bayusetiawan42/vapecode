@@ -1,3 +1,8 @@
+import {
+  isContextLengthErrorMessage,
+  PROMPT_TOO_LONG_ERROR_MESSAGE,
+} from '../../api/errors.js'
+
 type Json = Record<string, any>
 
 export function mapErrorType(status: number, upstreamType?: unknown): string {
@@ -247,6 +252,28 @@ export async function translateUpstreamError(response: Response): Promise<Respon
   if (isUpstreamModelNotFound(response.status, parsed, error, message)) {
     message += ' Run `vapecode models refresh` if this model was recently removed or renamed.'
   }
+  // Context-length rejections from OpenAI-compat gateways ("Your request
+  // resulted in more tokens than this model's maximum context length …")
+  // are normalized to Anthropic's prompt-too-long wording so the SDK-side
+  // classifier (getAssistantMessageFromError) and compact's retry-truncate
+  // loop recognize them identically — previously the verbatim gateway 400
+  // text missed every 'prompt is too long' substring check and /compact
+  // dead-ended telling the user to compact a conversation that had just
+  // proved too long. The count-bearing raw variants keep their numbers so
+  // getPromptTooLongTokenGap still parses the gap for the truncation drop.
+  // The canonical prefix goes first so the content text always starts with
+  // PROMPT_TOO_LONG_ERROR_MESSAGE regardless of the upstream sentence.
+  const contextLengthError =
+    response.status === 400 &&
+    isContextLengthErrorMessage(message)
+  if (contextLengthError) {
+    const counts = message.match(
+      /\((\d[\d,]*)\s*tokens?\s*>\s*(\d[\d,]*)\s*maximum\)/i,
+    ) ?? message.match(/(\d[\d,]*)\s*tokens?\s*>/)
+    message = counts
+      ? `${PROMPT_TOO_LONG_ERROR_MESSAGE}: ${counts[1]} tokens > ${counts[2]} maximum`
+      : `${PROMPT_TOO_LONG_ERROR_MESSAGE}: ${message}`
+  }
   const goActive = isGoActiveRefusalError(text, parsed, error)
   if (goActive) {
     if (!message.includes('OpenCode Go model')) {
@@ -260,7 +287,9 @@ export async function translateUpstreamError(response: Response): Promise<Respon
     message +=
       ' The free-model quota is per network egress and resets daily around 01:05 UTC; wait and retry, switch models, or run /connect with a paid OpenCode plan for higher limits.'
   }
-  const type = mapErrorType(response.status, error?.type)
+  const type = contextLengthError
+    ? 'invalid_request_error'
+    : mapErrorType(response.status, error?.type)
   const preserved = new Headers()
   for (const name of ['x-should-retry', 'retry-after']) {
     const value = response.headers.get(name)

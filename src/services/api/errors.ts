@@ -59,6 +59,31 @@ export function startsWithApiErrorPrefix(text: string): boolean {
 }
 export const PROMPT_TOO_LONG_ERROR_MESSAGE = 'Prompt is too long'
 
+/**
+ * True when a raw upstream error is a context-length rejection, whatever
+ * wire wording the provider used: Anthropic's "prompt is too long: N tokens
+ * > M maximum", OpenAI-compat gateways' "Your request resulted in more
+ * tokens than this model's maximum context length … (N > M)" (or the
+ * shorter "max context length"/"context length exceeded" variants), and
+ * Gemini's "input token count … exceeds the maximum number of tokens".
+ *
+ * Both the PTL branch in getAssistantMessageFromError (normalize to
+ * PROMPT_TOO_LONG_ERROR_MESSAGE) and the bridge's translateUpstreamError
+ * (400 + canonical text) key off this one predicate, so a gateway-shaped
+ * rejection is indistinguishable from Anthropic's downstream: compact's
+ * truncate-and-retry loop fires, query() withholds it as recoverable,
+ * and the UI renders the standard "Context limit reached" copy.
+ */
+export function isContextLengthErrorMessage(message: string): boolean {
+  const text = message.toLowerCase()
+  return (
+    text.includes('prompt is too long') ||
+    (text.includes('context length') && (text.includes('exceed') || text.includes('maximum') || text.includes('max '))) ||
+    (text.includes('more tokens') && text.includes('maximum context')) ||
+    (text.includes('input token count') && text.includes('exceeds'))
+  )
+}
+
 export function isPromptTooLongMessage(msg: AssistantMessage): boolean {
   if (!msg.isApiErrorMessage) {
     return false
@@ -67,11 +92,21 @@ export function isPromptTooLongMessage(msg: AssistantMessage): boolean {
   if (!Array.isArray(content)) {
     return false
   }
-  return content.some(
-    block =>
-      block.type === 'text' &&
-      block.text.startsWith(PROMPT_TOO_LONG_ERROR_MESSAGE),
-  )
+  if (
+    content.some(
+      block =>
+        block.type === 'text' &&
+        block.text.startsWith(PROMPT_TOO_LONG_ERROR_MESSAGE),
+    )
+  ) {
+    return true
+  }
+  // Raw (unnormalized) context-length rejections carried in errorDetails —
+  // the normalize-in-getAssistantMessageFromError step can be bypassed when
+  // the forked compact agent surfaces the upstream message directly, and a
+  // missed match leaves the user telling us to compact a conversation the
+  // compact itself just proved too long.
+  return !!msg.errorDetails && isContextLengthErrorMessage(msg.errorDetails)
 }
 
 /**
@@ -84,12 +119,25 @@ export function parsePromptTooLongTokenCounts(rawMessage: string): {
   actualTokens: number | undefined
   limitTokens: number | undefined
 } {
-  const match = rawMessage.match(
-    /prompt is too long[^0-9]*(\d+)\s*tokens?\s*>\s*(\d+)/i,
-  )
+  let match =
+    rawMessage.match(/(\d[\d,]*)\s*tokens?\s*>\s*(\d[\d,]*)/i) ??
+    rawMessage.match(/\((\d[\d,]*)\s*tokens?\s*>\s*(\d[\d,]*)\s*maximum\)/i)
+  if (!match) {
+    // Gemini shape: "input token count (268437 tokens) exceeds the maximum
+    // number of tokens (204800)". The literal "tokens"/"exceeds" anchors keep
+    // the two groups from backtracking into each other (a bare
+    // exceeds[^0-9]*(\d+)[^0-9]*(\d+) splits the SECOND number instead).
+    match = rawMessage.match(
+      /input token count[^0-9]*(\d[\d,]*)\s*tokens?[^0-9]*exceeds[^0-9]*(\d[\d,]*)/i,
+    )
+  }
   return {
-    actualTokens: match ? parseInt(match[1]!, 10) : undefined,
-    limitTokens: match ? parseInt(match[2]!, 10) : undefined,
+    actualTokens: match
+      ? parseInt(match[1]!.replace(/,/g, ''), 10)
+      : undefined,
+    limitTokens: match
+      ? parseInt(match[2]!.replace(/,/g, ''), 10)
+      : undefined,
   }
 }
 
@@ -568,11 +616,15 @@ export function getAssistantMessageFromError(
     })
   }
 
-  // Handle prompt too long errors (Vertex returns 413, direct API returns 400)
-  // Use case-insensitive check since Vertex returns "Prompt is too long" (capitalized)
+  // Handle prompt too long errors (Vertex returns 413, direct API returns 400).
+  // isContextLengthErrorMessage covers every wire wording a provider uses for
+  // the same condition (Anthropic/Vertex "prompt is too long", OpenAI-compat
+  // gateway "more tokens than this model's maximum context length", Gemini's
+  // "input token count … exceeds"), so the compact retry-truncate loop and
+  // query()'s withholding recognize all of them identically.
   if (
     error instanceof Error &&
-    error.message.toLowerCase().includes('prompt is too long')
+    isContextLengthErrorMessage(error.message)
   ) {
     // Content stays generic (UI matches on exact string). The raw error with
     // token counts goes into errorDetails — reactive compact's retry loop
@@ -1034,9 +1086,7 @@ export function classifyAPIError(error: unknown): string {
   // Prompt/content size errors
   if (
     error instanceof Error &&
-    error.message
-      .toLowerCase()
-      .includes(PROMPT_TOO_LONG_ERROR_MESSAGE.toLowerCase())
+    isContextLengthErrorMessage(error.message)
   ) {
     return 'prompt_too_long'
   }
