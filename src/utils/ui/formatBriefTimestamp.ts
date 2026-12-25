@@ -13,6 +13,23 @@
  *
  * `now` is injectable for tests.
  */
+/**
+ * Clock-only label for a completion timestamp, e.g. "6:42 PM" (locale
+ * honoring 12h/24h via POSIX env, same as formatBriefTimestamp's same-day
+ * branch but with no date component ever). Used by the turn-duration line:
+ * "✻ Churned for 2m 41s · done 6:42 PM". Returns '' for invalid input.
+ */
+export function formatDoneTime(isoString: string): string {
+  const d = new Date(isoString)
+  if (Number.isNaN(d.getTime())) {
+    return ''
+  }
+  return d.toLocaleTimeString(getLocale(), {
+    hour: 'numeric',
+    minute: '2-digit',
+  })
+}
+
 export function formatBriefTimestamp(
   isoString: string,
   now: Date = new Date(),

@@ -12,6 +12,7 @@ scripts/release/extract-release-notes.mjs for GitHub release notes.
 
 ## Unreleased
 
+- feat(turn): the end-of-turn line now shows the wall-clock finish time — `✻ Churned for 2m 41s · done 6:42 PM` — derived from the turn-duration message's own timestamp (locale-aware 12h/24h clock, no date), so resumed sessions keep the real done time
 - fix(transcript): Ctrl+O transcript mode now streams live instead of freezing at entry — previously the message list was sliced to its entry-time length, so tool calls, tool results, and model text arriving afterward stayed invisible until you exited and re-entered; the transcript now renders the live arrays (sticky-bottom follow keeps you pinned when at the bottom, and scrolling up still holds your place)
 
 ## 0.5.17

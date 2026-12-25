@@ -19,6 +19,7 @@ import { useTerminalSize } from '../../hooks/useTerminalSize.js';
 import type { SystemMessage, SystemStopHookSummaryMessage, SystemBridgeStatusMessage, SystemTurnDurationMessage, SystemThinkingMessage, SystemMemorySavedMessage } from '../../types/message.js';
 import { SystemAPIErrorMessage } from './SystemAPIErrorMessage.js';
 import { formatDuration, formatNumber, formatSecondsShort } from '../../utils/ui/format.js';
+import { formatDoneTime } from '../../utils/ui/formatBriefTimestamp.js';
 import { getGlobalConfig } from '../../utils/settings/config.js';
 import Link from '../../ink/components/Link.js';
 import ThemedText from '../design-system/ThemedText.js';
@@ -492,7 +493,7 @@ function SystemTextMessageInner(t0) {
   return t7;
 }
 function TurnDurationMessage(t0) {
-  const $ = _c(17);
+  const $ = _c(21);
   const {
     message,
     addMargin
@@ -556,6 +557,18 @@ function TurnDurationMessage(t0) {
   if (!showTurnDuration && !hasBudget) {
     return null;
   }
+  // Wall-clock finish time from the message's own timestamp (set at creation
+  // in createTurnDurationMessage), so resumed sessions show the real done
+  // time, not render time. Empty for invalid/missing timestamps.
+  let tDoneTime;
+  if ($[17] !== message.timestamp) {
+    tDoneTime = formatDoneTime(message.timestamp);
+    $[17] = message.timestamp;
+    $[18] = tDoneTime;
+  } else {
+    tDoneTime = $[18];
+  }
+  const doneSuffix = tDoneTime ? ` \u00B7 done ${tDoneTime}` : "";
   const t5 = addMargin ? 1 : 0;
   let t6;
   if ($[8] === Symbol.for("react.memo_cache_sentinel")) {
@@ -567,11 +580,12 @@ function TurnDurationMessage(t0) {
   const t7 = showTurnDuration && `${verb} for ${duration}`;
   const t8 = backgroundTaskSummary && ` \u00B7 ${backgroundTaskSummary} still running`;
   let t9;
-  if ($[9] !== budgetSuffix || $[10] !== t7 || $[11] !== t8) {
-    t9 = <Text dimColor={true}>{t7}{budgetSuffix}{t8}</Text>;
+  if ($[9] !== budgetSuffix || $[10] !== t7 || $[11] !== t8 || $[19] !== doneSuffix) {
+    t9 = <Text dimColor={true}>{t7}{budgetSuffix}{doneSuffix}{t8}</Text>;
     $[9] = budgetSuffix;
     $[10] = t7;
     $[11] = t8;
+    $[19] = doneSuffix;
     $[12] = t9;
   } else {
     t9 = $[12];
