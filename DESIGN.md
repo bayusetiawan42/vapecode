@@ -18,13 +18,11 @@ style so every slash command, screen, and dialog feels like part of the same app
 - **Responsive width.** Read `useTerminalSize()` and clamp content width; never hardcode a screen
   width that can overflow narrow terminals.
 - **Whimsical Microcopy.** Small status copy (spinners, wait/stall hints, empty states) keeps a
-  light, human, slightly silly voice instead of flat system text: escalate reassurance with wait
-  time (`thinking...` → `still thinking...` → `brewing something good...` → `kettle is on...` →
-  `taking the scenic route...` → `worth the wait...` → `this one is a long think...`) rather than
-  stacking timers, and keep verbs playful (`src/constants/spinnerVerbs.ts`). Widen the beat past
-  ~1 min so a long think does not sit on one line for minutes, and stay honest past ~3 min.
-  Never whimsical about errors, permissions, or destructive actions: those stay plain and exact.
-  See `THINKING_QUOTES` in `src/components/Spinner/SpinnerAnimationRow.tsx`.
+  light, human, slightly silly voice instead of flat system text: keep the thinking label
+  minimal (`thinking` → `still thinking` after 8s) rather than stacking timers or a quote
+  ladder, and keep verbs playful (`src/constants/spinnerVerbs.ts`). Never whimsical about
+  errors, permissions, or destructive actions: those stay plain and exact. See
+  `THINKING_STILL_AFTER_MS` in `src/components/Spinner/SpinnerAnimationRow.tsx`.
 
 ## Command types & rendering
 
