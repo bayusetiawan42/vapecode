@@ -1,6 +1,6 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { tryAcquirePidFileLock } from './fileLock.js'
 
 /**
@@ -34,6 +34,13 @@ export function openHopStateDir(): string {
   const override = process.env[STATE_DIR_ENV]?.trim()
   if (override) return override
   return join(homedir(), '.vapecode', 'cache')
+}
+
+/** ~/.vapecode root (parent of the cache dir); the persistent log lives here. */
+export function openHopRootDir(): string {
+  const override = process.env[STATE_DIR_ENV]?.trim()
+  if (override) return dirname(override)
+  return join(homedir(), '.vapecode')
 }
 
 function burnedFile(): string {

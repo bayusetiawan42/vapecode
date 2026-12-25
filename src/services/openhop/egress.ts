@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { fetch as undiciFetch, ProxyAgent, type Dispatcher } from 'undici'
 import { fastHopEnabled, findWarpCli, hopWarpFast, hopWarpOnce, repairWarpConnection } from './warp.js'
 import { hopTorOnce, parseHostPort, torControlAddress } from './tor.js'
-import { burnedBlockCount, clearBurnedBlocks, isBurnedBlock, markBurnedBlock, mergeBurnedBlocks, normalizeEgressBlock, openHopStateDir, parseCloudflareTrace, type EgressIdentity } from './identity.js'
+import { burnedBlockCount, clearBurnedBlocks, isBurnedBlock, markBurnedBlock, mergeBurnedBlocks, normalizeEgressBlock, openHopRootDir, openHopStateDir, parseCloudflareTrace, type EgressIdentity } from './identity.js'
 import { markPoolEntryBurned, mineEgress, pickFreshEgress, refillPool, verifyPoolEndpointBlock } from './pool.js'
 import {
   paceForBlock,
@@ -198,7 +198,7 @@ export const OPENHOP_LOG_MAX_BYTES = 1024 * 1024
 const OPENHOP_LOG_KEEP_BYTES = 512 * 1024
 
 function openHopLogPath(): string {
-  return join(openHopStateDir(), 'openhop.log')
+  return join(openHopRootDir(), 'openhop.log')
 }
 
 let logSizeCheckedAt = 0
@@ -207,7 +207,7 @@ let logDirReady = false
 function appendOpenHopLog(line: string): void {
   try {
     if (!logDirReady) {
-      mkdirSync(openHopStateDir(), { recursive: true })
+      mkdirSync(openHopRootDir(), { recursive: true })
       logDirReady = true
     }
     const path = openHopLogPath()
