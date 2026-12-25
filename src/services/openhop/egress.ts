@@ -1,12 +1,14 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { lookup as dnsLookup } from 'node:dns/promises'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, truncateSync } from 'node:fs'
 import { createServer, request as httpRequest, type Server } from 'node:http'
 import net from 'node:net'
 import { connect as tlsConnect } from 'node:tls'
+import { join } from 'node:path'
 import { fetch as undiciFetch, ProxyAgent, type Dispatcher } from 'undici'
 import { fastHopEnabled, findWarpCli, hopWarpFast, hopWarpOnce, repairWarpConnection } from './warp.js'
 import { hopTorOnce, parseHostPort, torControlAddress } from './tor.js'
-import { burnedBlockCount, isBurnedBlock, markBurnedBlock, mergeBurnedBlocks, normalizeEgressBlock, parseCloudflareTrace, type EgressIdentity } from './identity.js'
+import { burnedBlockCount, clearBurnedBlocks, isBurnedBlock, markBurnedBlock, mergeBurnedBlocks, normalizeEgressBlock, openHopStateDir, parseCloudflareTrace, type EgressIdentity } from './identity.js'
 import { markPoolEntryBurned, mineEgress, pickFreshEgress, refillPool, verifyPoolEndpointBlock } from './pool.js'
 import {
   paceForBlock,
@@ -187,11 +189,64 @@ const hopStats = {
   recent: [] as OpenHopEvent[],
 }
 
+/** Persistent OpenHop log: ~/.vapecode/openhop.log, capped at 1 MB. */
+export const OPENHOP_LOG_MAX_BYTES = 1024 * 1024
+const OPENHOP_LOG_KEEP_BYTES = 512 * 1024
+
+function openHopLogPath(): string {
+  return join(openHopStateDir(), 'openhop.log')
+}
+
+let logSizeCheckedAt = 0
+let logDirReady = false
+
+function appendOpenHopLog(line: string): void {
+  try {
+    if (!logDirReady) {
+      mkdirSync(openHopStateDir(), { recursive: true })
+      logDirReady = true
+    }
+    const path = openHopLogPath()
+    const now = Date.now()
+    // Size check is throttled: at most one stat per second on this hot path.
+    if (now - logSizeCheckedAt >= 1000) {
+      logSizeCheckedAt = now
+      try {
+        if (statSync(path).size >= OPENHOP_LOG_MAX_BYTES) {
+          // Keep the newest tail so the file self-heals under the cap.
+          const tail = readFileSync(path, 'utf8').slice(-OPENHOP_LOG_KEEP_BYTES)
+          truncateSync(path, 0)
+          appendFileSync(path, tail.endsWith('\n') ? tail : `${tail}\n`)
+        }
+      } catch {
+        // Missing file: append creates it below.
+      }
+    }
+    appendFileSync(path, `${line}\n`)
+  } catch {
+    // Logging must never break a request.
+  }
+}
+
+/** Read the tail of the persistent OpenHop log for the /openhop Logs tab. */
+export function readOpenHopLogTail(maxBytes = OPENHOP_LOG_KEEP_BYTES): string {
+  try {
+    const path = openHopLogPath()
+    if (!existsSync(path)) return ''
+    const text = readFileSync(path, 'utf8')
+    return text.length > maxBytes ? text.slice(-maxBytes) : text
+  } catch {
+    return ''
+  }
+}
+
 function recordEvent(kind: OpenHopEventKind, message: string): void {
-  hopStats.recent.push({ at: Date.now(), kind, message })
+  const at = Date.now()
+  hopStats.recent.push({ at, kind, message })
   if (hopStats.recent.length > RECENT_EVENT_LIMIT) {
     hopStats.recent.splice(0, hopStats.recent.length - RECENT_EVENT_LIMIT)
   }
+  appendOpenHopLog(`[${new Date(at).toISOString()}] ${kind.padEnd(8)} ${message}`)
   if (kind === 'rotation' || kind === 'limit' || kind === 'error') {
     reportBrokerEvent(kind, message, lastEgressBlock)
   }
@@ -2791,7 +2846,7 @@ function maxFreeLimitRotations(): number {
  * 0 disables checkpoints). Turbo contract: a free-limit (or transient)
  * error is NEVER returned to the caller while turbo is on — the only exit is
  * the caller's own abort (Esc / Ctrl-C). Each elapsed multiple of this
- * interval is logged so long rotations stay observable in /openhop-stats,
+ * interval is logged so long rotations stay observable in /openhop,
  * and the backoff between attempts grows with each checkpoint. The old
  * behavior of returning the last 429 at a wall-clock cap is gone: that cap
  * is exactly what surfaced "Free usage limit reached" to users with turbo
@@ -3436,6 +3491,71 @@ async function openHopFetchInner(
     }
     prepared.init = applyRefreshedHeaders(prepared.init, refreshHeaders)
     throwIfAborted(signal)
+  }
+}
+
+/**
+ * Coordinated OpenHop cache reset: broker shared state first (so peers stop
+ * re-persisting the old ledger), then local files — every `openhop_*.json`
+ * in the state dir except the broker registry (`openhop-broker.json`,
+ * discovery for the still-running broker) — plus the local burned ledger.
+ * Returns the relative file names removed.
+ */
+export async function resetOpenHopCache(): Promise<string[]> {
+  const removed: string[] = []
+  try {
+    const client = await getBrokerClient().catch(() => undefined)
+    if (client) await client.resetCache().catch(() => false)
+  } catch {
+    // Broker unreachable: local reset below still applies.
+  }
+  clearBurnedBlocks()
+  try {
+    const { readdirSync, unlinkSync } = await import('node:fs')
+    const dir = openHopStateDir()
+    const keep = new Set(['openhop-broker.json'])
+    for (const name of readdirSync(dir)) {
+      if (!name.startsWith('openhop_') && name !== 'openhop.log') continue
+      if (keep.has(name)) continue
+      try {
+        unlinkSync(join(dir, name))
+        removed.push(name)
+      } catch {
+        // Best effort per file.
+      }
+    }
+  } catch {
+    // State dir may not exist yet.
+  }
+  recordEvent('rotation', 'OpenHop cache reset (broker + local files)')
+  return removed
+}
+
+export interface OpenHopPressure {
+  /** 0..1 share of requests that succeeded without a free-limit retry. */
+  successRate: number
+  /** 0..1 share of requests that hit the free limit. */
+  failureRate: number
+  successes: number
+  failures: number
+  total: number
+}
+
+/**
+ * Pressure summary for the /openhop panel metric: successes are fetches that
+ * completed without ever hitting the free limit; failures are fetches that
+ * hit it at least once. Derived from hopStats counters.
+ */
+export function getOpenHopPressure(): OpenHopPressure {
+  const failures = hopStats.freeLimitHits
+  const total = Math.max(0, hopStats.fetchRequests)
+  const successes = Math.max(0, total - failures)
+  return {
+    successRate: total > 0 ? successes / total : 1,
+    failureRate: total > 0 ? failures / total : 0,
+    successes,
+    failures,
+    total,
   }
 }
 

@@ -91,6 +91,8 @@ export interface OpenHopBrokerClient {
   getIdentity(): Promise<OpenHopBrokerIdentity | undefined>
   reportEvent(event: OpenHopBrokerEventInput): Promise<void>
   getStats(): Promise<OpenHopBrokerStats>
+  /** Coordinated shared-cache reset (broker ledger/identity/stats). */
+  resetCache(): Promise<boolean>
 }
 
 interface BrokerInfoFile {
@@ -625,6 +627,24 @@ async function handleBrokerRequest(request: IncomingMessage, response: ServerRes
     return
   }
 
+  if (method === 'POST' && path === '/cache/reset') {
+    // Coordinated cache reset: the broker owns the shared ledger in memory,
+    // so deleting files alone would be undone by the next persist/merge.
+    // Clearing here (and persisting the empty ledger under the shared lock)
+    // is what makes the reset stick across sessions. Clients clear their
+    // local snapshot on the same call (see resetOpenHopCache in egress).
+    brokerLedger = {}
+    brokerIdentity = undefined
+    rotationLease = undefined
+    statsRing.length = 0
+    for (const key of Object.keys(statsCounters)) delete statsCounters[key]
+    brokerLedgerDiskMtimeMs = 0
+    persistBrokerLedger()
+    bumpCounter('cacheResets')
+    respondJson(response, 200, { ok: true })
+    return
+  }
+
   respondJson(response, 404, { error: 'not found' })
 }
 
@@ -969,6 +989,11 @@ async function createBrokerClient(): Promise<OpenHopBrokerClient> {
         }
       }
       return { recent: [], counters: {} }
+    },
+
+    async resetCache(): Promise<boolean> {
+      const json = await call('POST', '/cache/reset', {})
+      return Boolean(json && json.ok === true)
     },
   }
 }

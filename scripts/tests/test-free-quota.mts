@@ -511,42 +511,31 @@ try {
   delete process.env.VAPECODE_OPENHOP_TURBO
   console.log('PASS turbo mode leaves FreeLimitGoActiveError non-retryable with no rotation')
 
-  // 11. /openhop-turbo command toggles AppState and (under NODE_ENV=test)
-  //     only the in-memory TEST_GLOBAL_CONFIG_FOR_TESTING.
+  // 11. Turbo/tor-fallback config toggles (the /openhop Config tab writes
+  //     these same keys): saveGlobalConfig flips are observable through
+  //     isOpenHopTurboModeEnabled / isOpenHopTorFallbackEnabled. Under
+  //     NODE_ENV=test only the in-memory TEST_GLOBAL_CONFIG_FOR_TESTING
+  //     changes.
   const configModule = await import('../../src/utils/settings/config.ts')
-  const turboCommand = await import('../../src/commands/openhop-turbo/openhopTurbo.ts')
   const commandNodeEnv = process.env.NODE_ENV
   process.env.NODE_ENV = 'test'
   try {
-    const fakeState: { openhopTurboMode: boolean } = { openhopTurboMode: true }
-    const context: any = {
-      getAppState: () => fakeState,
-      setAppState: (updater: (prev: any) => any) => {
-        Object.assign(fakeState, updater(fakeState))
-      },
-    }
-    let result = await turboCommand.call('off', context)
-    assert.equal(result.type, 'text')
-    assert.equal(fakeState.openhopTurboMode, false)
-    assert.equal(configModule.getGlobalConfig().openhopTurboMode, false)
-    result = await turboCommand.call('on', context)
-    assert.equal(result.type, 'text')
-    assert.equal(fakeState.openhopTurboMode, true)
     assert.equal(configModule.getGlobalConfig().openhopTurboMode, true)
-    result = await turboCommand.call('toggle', context)
-    assert.equal(fakeState.openhopTurboMode, false)
-    result = await turboCommand.call('bogus', context)
-    assert.equal(result.type, 'text')
-    assert.match((result as any).value, /Usage: \/openhop-turbo/)
-    assert.equal(fakeState.openhopTurboMode, false)
-    // Restore the test global config default.
+    configModule.saveGlobalConfig(current => ({ ...current, openhopTurboMode: false }))
+    assert.equal(egress.isOpenHopTurboModeEnabled(), false)
     configModule.saveGlobalConfig(current => ({ ...current, openhopTurboMode: true }))
-    assert.equal(configModule.getGlobalConfig().openhopTurboMode, true)
+    assert.equal(egress.isOpenHopTurboModeEnabled(), true)
+    delete process.env.VAPECODE_OPENHOP_TOR_FALLBACK
+    assert.equal(egress.isOpenHopTorFallbackEnabled(), false)
+    configModule.saveGlobalConfig(current => ({ ...current, openhopTorFallback: true }))
+    assert.equal(egress.isOpenHopTorFallbackEnabled(), true)
+    configModule.saveGlobalConfig(current => ({ ...current, openhopTorFallback: false }))
+    assert.equal(egress.isOpenHopTorFallbackEnabled(), false)
   } finally {
     if (commandNodeEnv === undefined) delete process.env.NODE_ENV
     else process.env.NODE_ENV = commandNodeEnv
   }
-  console.log('PASS /openhop-turbo toggles AppState and global config')
+  console.log('PASS turbo/tor-fallback config toggles are observable via egress gates')
 
   console.log('Recorded decision: free model quota is per-egress on anonymous FreeUsageLimitError (rotatable); FreeLimitGoActiveError is a workspace/plan model-selection refusal and must not rotate.')
 
