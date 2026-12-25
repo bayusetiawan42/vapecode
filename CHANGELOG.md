@@ -12,6 +12,8 @@ scripts/release/extract-release-notes.mjs for GitHub release notes.
 
 ## Unreleased
 
+## 0.5.18
+
 - feat(dev): local install scripts replace the online installer for development — `bun run install:native` installs the locally built native binary (`dist/vapecode[.exe]`) and `bun run install:sea` installs the standalone bundle, into the same global locations and launchers as `vapecode install` (plus `:Pbuild` variants that build first); accepts `--src`, respects `VAPECODE_INSTALL_DIR`/`VAPECODE_BIN_DIR`/`VAPECODE_BUN_BIN`, and probes `--version` before swapping in
 - fix(resume): the end-of-turn line (`✻ Crunched for 2m 35s · done 7:03 PM`) no longer disappears after /exit + rejoin — turn_duration checkpoints are persisted to the session file but sometimes end up as dead-end leaves off the parentUuid chain when the next turn's first write chains past them, so resume dropped them; the chain builder now reattaches orphaned checkpoints by timestamp (display-only entries, never sent to the model)
 - feat(subagent-view): inspecting a subagent/teammate now renders like the main screen — verbose tool UIs (Update diffs and full tool results instead of condensed one-liners), live streaming text/tool-use spinners, and the full prompt chrome (sticky prompt + new-messages pill); TeammateViewHeader remains as the panel title bar
