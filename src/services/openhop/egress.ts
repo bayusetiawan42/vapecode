@@ -685,7 +685,18 @@ async function recoverWarpProxy(
       'proxy',
       `WARP proxy ${proxyAddress} unavailable — restoring WARP connection`,
     )
+    // Repair disconnects/reconnects the host-global tunnel, so outside an
+    // ongoing rotation it must hold the same broker lease as rotation and
+    // pool refill. During a rotation the rotator already holds that lease
+    // in this process ({fromRotation}), so no second acquisition happens.
+    let lease: BrokerLeaseHandle | undefined
     try {
+      if (!opts?.fromRotation) {
+        lease = await acquireBrokerLease('warp-repair', 120_000).catch(() => undefined)
+        if (brokerEnabled() && !lease) {
+          throw new Error('another session is rotating/repairing the egress right now')
+        }
+      }
       const result = await repairWarpConnection({
         forceReconnect,
         proxyPort: 40000,
@@ -708,6 +719,8 @@ async function recoverWarpProxy(
         `WARP proxy ${proxyAddress} repair failed: ${error?.message ?? String(error)}`,
       )
       return false
+    } finally {
+      await releaseBrokerLease(lease)
     }
   })()
   warpRecoveryPromise = attempt
@@ -1773,6 +1786,64 @@ function predictiveEnabled(): boolean {
   return !envDisabled('VAPECODE_OPENHOP_PREDICTIVE')
 }
 
+type BrokerClient = Awaited<ReturnType<typeof getBrokerClient>>
+
+interface BrokerLeaseHandle {
+  broker: BrokerClient
+  holder: string
+  fencingToken?: number
+  heartbeat?: ReturnType<typeof setInterval>
+}
+
+/**
+ * Acquire the broker's single host-global rotation lease (with heartbeat and
+ * fencing token). Every local path that disconnects/reconnects the shared
+ * WARP tunnel — live rotation, pool refill, tunnel repair — must go through
+ * this one lease; otherwise two processes hop the same daemon in parallel
+ * and one session's "fresh" address is rotated away by another.
+ */
+async function acquireBrokerLease(
+  purpose: string,
+  ttlMs: number,
+): Promise<BrokerLeaseHandle | undefined> {
+  if (!brokerEnabled()) return undefined
+  const broker = await getBrokerClient().catch(() => undefined)
+  if (!broker) return undefined
+  const holder = `${process.pid}-${purpose}-${Date.now()}-${Math.random().toString(36).slice(2)}`
+  const lease = await broker
+    .acquireRotationLock(holder, ttlMs)
+    .catch(() => ({ acquired: true }))
+  if (lease.acquired === false) return undefined
+  const handle: BrokerLeaseHandle = { broker, holder, fencingToken: lease.fencingToken }
+  const heartbeatMs = Math.max(1_000, Math.floor(ttlMs / 3))
+  handle.heartbeat = setInterval(() => {
+    void broker
+      .acquireRotationLock(holder, ttlMs, handle.fencingToken)
+      .then(renewed => {
+        if (renewed.acquired === false) {
+          // Fenced out: a newer holder generation owns the tunnel now.
+          if (handle.heartbeat) clearInterval(handle.heartbeat)
+          handle.heartbeat = undefined
+        } else if (typeof renewed.fencingToken === 'number') {
+          handle.fencingToken = renewed.fencingToken
+        }
+      })
+      .catch(() => undefined)
+  }, heartbeatMs)
+  const heartbeatTimer = handle.heartbeat as unknown as { unref?: () => void }
+  heartbeatTimer?.unref?.()
+  return handle
+}
+
+async function releaseBrokerLease(handle: BrokerLeaseHandle | undefined): Promise<void> {
+  if (!handle) return
+  if (handle.heartbeat) clearInterval(handle.heartbeat)
+  handle.heartbeat = undefined
+  await handle.broker
+    .releaseRotationLock(handle.holder, handle.fencingToken)
+    .catch(() => undefined)
+}
+
 /** Forward the meaningful events into the shared broker ring (best effort). */
 function reportBrokerEvent(kind: string, message: string, block?: string): void {
   if (!brokerEnabled()) return
@@ -1802,7 +1873,10 @@ const POOL_REFILL_IDLE_WAIT_MS = 30_000
  * Background refill of the mined-egress pool; bounded, single-flight, unref'd.
  * Refill hops WARP directly (bypassing the single-flight rotation), so it must
  * only run when no fetch is in flight — a hop under a live request severs its
- * tunnel. The timer re-checks until an idle window appears (the fetch that
+ * tunnel. It must also hold the shared broker lease: the local idle check
+ * cannot see another process's fetches, and an unleased refill hop is exactly
+ * how a finished session's background work rotates a peer's fresh address
+ * away. The timer re-checks until an idle window appears (the fetch that
  * just rotated retries immediately after a successful rotation), then gives
  * up; the next rotation re-arms it.
  */
@@ -1819,7 +1893,22 @@ function schedulePoolRefill(delayMs = 250): void {
         return
       }
       poolRefillInFlight = true
-      void refillPool()
+      void (async () => {
+        const lease = await acquireBrokerLease('pool-refill', 120_000).catch(
+          () => undefined,
+        )
+        if (brokerEnabled() && !lease) {
+          // Another process holds the tunnel right now; retry later instead
+          // of hopping WARP under it.
+          if (Date.now() < deadline) arm(500)
+          return
+        }
+        try {
+          await refillPool()
+        } finally {
+          await releaseBrokerLease(lease)
+        }
+      })()
         .catch(() => undefined)
         .finally(() => {
           poolRefillInFlight = false
@@ -1848,6 +1937,23 @@ async function tryBufferedEgressSwitch(
     standby.block !== currentBlock &&
     !isBurnedBlock(standby.block)
   ) {
+    // Re-probe before adopting: the standby was prepared earlier (possibly
+    // by another process/process lifetime) and the shared tunnel may have
+    // moved since. Only adopt when the live egress really is the standby
+    // block; anything else means the standby is stale and the live rotation
+    // path must handle this attempt.
+    if (!probeDisabled()) {
+      const probedBlock = await probeEgressIdentity(signal)
+        .then(identity => normalizeEgressBlock(identity?.address))
+        .catch(() => '')
+      if (probedBlock !== standby.block) {
+        recordEvent(
+          'rotation',
+          `Pre-warmed standby ${standby.block} is stale (live egress ${probedBlock || 'unknown'}) — skipping switch`,
+        )
+        return false
+      }
+    }
     // Adopt the standby identity as the known current block. The actual
     // egress may still lag behind (WARP switch cadence), so the retry that
     // follows may briefly leave on the old address — upstream will answer
@@ -1855,6 +1961,8 @@ async function tryBufferedEgressSwitch(
     // Attributing that address now also means the next snapshot is correct.
     applyFreshEgress()
     lastEgressBlock = standby.block
+    cachedIdentity = { address: standby.address, warp: standby.warp, colo: standby.colo }
+    cachedIdentityAt = Date.now()
     lastRotationError = undefined
     hopStats.rotationsSucceeded += 1
     hopStats.lastRotationAt = Date.now()
@@ -2054,32 +2162,19 @@ async function rotateForFreeLimit(
       // hop WARP at a time. If another session holds it, this caller reports no
       // rotation (its own loop retries/backs off) instead of stampeding the
       // same WARP connection with parallel hops.
-      const holder = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`
-      let broker: Awaited<ReturnType<typeof getBrokerClient>> | undefined
+      let leaseHandle: BrokerLeaseHandle | undefined
+      let broker: BrokerClient | undefined
       if (brokerEnabled()) {
-        broker = await getBrokerClient().catch(() => undefined)
-      }
-      let leaseHeartbeat: ReturnType<typeof setInterval> | undefined
-      if (broker) {
-        const ttlMs = rotationBudgetMs(budgetScale) + 5_000
-        const lease = await broker
-          .acquireRotationLock(holder, ttlMs)
-          .catch(() => ({ acquired: true }))
-        if (lease.acquired === false) {
+        leaseHandle = await acquireBrokerLease(
+          'rotate',
+          rotationBudgetMs(budgetScale) + 5_000,
+        )
+        broker = leaseHandle?.broker
+        if (brokerEnabled() && !leaseHandle) {
           lastRotationError = 'another session is rotating the egress right now'
           lastRotationOutcome = 'deferred'
           return false
         }
-        // The broker clamps lease TTLs, but a turbo rotation can run far
-        // longer than any single grant. Re-acquire periodically (same holder
-        // refreshes expiresAt) so the lease never silently expires mid-hop
-        // and a second session hops in parallel.
-        const heartbeatMs = Math.max(1_000, Math.floor(ttlMs / 3))
-        leaseHeartbeat = setInterval(() => {
-          void broker!.acquireRotationLock(holder, ttlMs).catch(() => undefined)
-        }, heartbeatMs)
-        const heartbeatTimer = leaseHeartbeat as unknown as { unref?: () => void }
-        heartbeatTimer?.unref?.()
       }
       try {
         await mergeBrokerLedger().catch(() => undefined)
@@ -2121,6 +2216,58 @@ async function rotateForFreeLimit(
           if (broker) void broker.markBurned(burnTarget).catch(() => undefined)
           recordBlockRequest(burnTarget, 'limit')
           if (poolEnabled()) void markPoolEntryBurned(burnTarget).catch(() => undefined)
+        }
+        // Adopt-before-hop: while this session waited for the lease (or was
+        // deferred by an earlier attempt), a peer may already have rotated
+        // the shared egress onto a fresh, usable block. The pre-hop probe
+        // above measured that peer's result. Adopting is only evidence-based
+        // when the caller's snapshot is provably stale — its epoch has
+        // moved (a local rotation already left that block behind) or the
+        // snapshot block is now burned by a peer. A merely differing probe
+        // with an unchanged epoch just means the global snapshot was stale
+        // (e.g. the tunnel moved externally); this rotation was still asked
+        // to hop and must not silently skip it.
+        const attemptBlock = normalizeEgressBlock(burnBlock)
+        const snapshotStale =
+          (attemptBlock !== '' && burnEpoch !== undefined && burnEpoch !== rotationEpoch) ||
+          (attemptBlock !== '' && isBurnedBlock(attemptBlock))
+        if (
+          canProbe &&
+          beforeBlock &&
+          attemptBlock &&
+          snapshotStale &&
+          before?.warp !== 'off' &&
+          beforeBlock !== attemptBlock &&
+          beforeBlock !== burnTarget &&
+          !isBurnedBlock(beforeBlock)
+        ) {
+          applyFreshEgress()
+          lastRotationOutcome = 'rotated'
+          lastRotationError = undefined
+          lastFailedRotationAt = 0
+          lastEgressBlock = beforeBlock
+          cachedIdentity = before
+          cachedIdentityAt = Date.now()
+          hopStats.rotationsSucceeded += 1
+          hopStats.lastRotationAt = Date.now()
+          recordRotation(attemptBlock || beforeBlock)
+          recordBlockRequest(beforeBlock, 'ok')
+          if (broker) {
+            void broker
+              .reportIdentity({
+                address: before.address,
+                block: beforeBlock,
+                warp: before.warp,
+                colo: before.colo,
+              })
+              .catch(() => undefined)
+          }
+          recordEvent(
+            'rotation',
+            `Adopted egress ${beforeBlock} rotated by another session — skipping hop`,
+          )
+          if (poolEnabled()) schedulePoolRefill()
+          return true
         }
         const tries = hopTries()
         // At most one WARP-proxy repair per rotation invocation (defect B):
@@ -2290,10 +2437,7 @@ async function rotateForFreeLimit(
         recordEvent('error', `Rotation failed: ${lastRotationError.slice(0, 120)}`)
         return false
       } finally {
-        if (leaseHeartbeat) clearInterval(leaseHeartbeat)
-        if (broker) {
-          await broker.releaseRotationLock(holder).catch(() => undefined)
-        }
+        await releaseBrokerLease(leaseHandle)
       }
     })().finally(() => {
       rotationPromise = undefined

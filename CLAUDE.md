@@ -16,6 +16,7 @@ bun run test:bridge              # protocol translation + streaming + tools
 bun run test:catalog             # models/providers dynamic catalog sync, cache
 bun run test:connect             # device OAuth, refresh, revoke
 bun run test:openhop             # gateway routing + SOCKS5
+bun run test:openhop-sandbox     # stateful sandbox harness (scripts/tests/harness/openHopSandbox.mts): cross-session sync scenarios
 bun run test:providers           # multi-provider registry, catalog selection, bridge routing
 bun run test:e2e                 # full CLI loop against a local mock upstream (scripts/tests/test-cli-mock.mjs)
 bun run catalog:parity           # compare normalized fixture catalog against the upstream OpenCode catalogs (anomalyco/opencode)

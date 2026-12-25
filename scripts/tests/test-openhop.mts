@@ -1604,8 +1604,14 @@ try {
       signal: leakedTurboController.signal,
     })
     // Give the leaked hop time to be probed; turbo must keep rotating
-    // (second hop) instead of settling with the current 429.
-    await new Promise(resolve => setTimeout(resolve, 1500))
+    // (second hop) instead of settling with the current 429. Poll for the
+    // second hop's warp-cli record instead of fixing a wall-clock window:
+    // one full hopWarpOnce (sleep + several CLI spawns) already costs
+    // ~1.3s on this host, so a fixed 1500ms window races the second hop.
+    const hopDeadline = Date.now() + 4000
+    while (warpHopCount() < hopsBefore18eTurbo + 2 && Date.now() < hopDeadline) {
+      await new Promise(resolve => setTimeout(resolve, 25))
+    }
     assert(
       warpHopCount() >= hopsBefore18eTurbo + 2,
       `expected turbo text warp-off to keep rotating (hops ${warpHopCount() - hopsBefore18eTurbo})`,
@@ -2166,6 +2172,147 @@ try {
     }
   }
   console.log('PASS WARP proxy repair is attempted once during rotation when proxy is down')
+
+  // 21. Cross-session synchronization (#38): broker lease fencing, identity
+  //     anti-stale fencing, adopt-before-hop after a peer rotation, and pool
+  //     refill honoring the shared lease. Opt-in block: the harness pins
+  //     broker/pool/predictive OFF globally above.
+  {
+    const savedSyncEnv = {
+      broker: process.env.VAPECODE_OPENHOP_BROKER,
+      pool: process.env.VAPECODE_OPENHOP_POOL,
+      predictive: process.env.VAPECODE_OPENHOP_PREDICTIVE,
+      probe: process.env.VAPECODE_OPENHOP_PROBE,
+      traceUrl: process.env.VAPECODE_OPENHOP_TRACE_URL,
+      rotation: process.env.VAPECODE_OPENHOP_ROTATION,
+      socks: process.env.VAPECODE_OPENHOP_SOCKS,
+      turbo: process.env.VAPECODE_OPENHOP_TURBO,
+      maxRotations: process.env.VAPECODE_OPENHOP_MAX_ROTATIONS,
+      backoff: process.env.VAPECODE_OPENHOP_ROTATION_BACKOFF_MS,
+      hopTries: process.env.VAPECODE_OPENHOP_HOP_TRIES,
+      budget: process.env.VAPECODE_OPENHOP_ROTATION_BUDGET_MS,
+      cooldown: process.env.VAPECODE_OPENHOP_ROTATION_FAILURE_COOLDOWN_MS,
+    }
+    const brokerModule = await import('../../src/services/openhop/broker.ts')
+    const poolModule = await import('../../src/services/openhop/pool.ts')
+    try {
+      delete process.env.VAPECODE_OPENHOP_BROKER
+      delete process.env.VAPECODE_OPENHOP_POOL
+      delete process.env.VAPECODE_OPENHOP_PREDICTIVE
+      process.env.VAPECODE_OPENHOP_TURBO = '0'
+      process.env.VAPECODE_OPENHOP_MAX_ROTATIONS = '2'
+      process.env.VAPECODE_OPENHOP_ROTATION_BACKOFF_MS = '0'
+      delete process.env.VAPECODE_OPENHOP_HOP_TRIES
+      delete process.env.VAPECODE_OPENHOP_ROTATION_BUDGET_MS
+      process.env.VAPECODE_OPENHOP_ROTATION_FAILURE_COOLDOWN_MS = '0'
+      process.env.VAPECODE_OPENHOP_ROTATION = 'warp'
+      process.env.VAPECODE_OPENHOP_SOCKS = `127.0.0.1:${socksPort}`
+      delete process.env.VAPECODE_OPENHOP_PROBE
+      process.env.VAPECODE_OPENHOP_TRACE_URL = `http://127.0.0.1:${tracePort}/cdn-cgi/trace`
+
+      const clientA = await brokerModule.getBrokerClient()
+      const clientB = await brokerModule.getBrokerClient()
+
+      // 21a. Lease fencing: one holder at a time; heartbeat requires the
+      //      current generation; stale unlock cannot release a newer lease.
+      const first = await clientA.acquireRotationLock('holder-a', 60_000)
+      assert.equal(first.acquired, true)
+      assert.equal(typeof first.fencingToken, 'number')
+      const contended = await clientB.acquireRotationLock('holder-b', 60_000)
+      assert.equal(contended.acquired, false)
+      const staleHeartbeat = await clientA.acquireRotationLock(
+        'holder-a',
+        60_000,
+        (first.fencingToken ?? 0) + 999,
+      )
+      assert.equal(staleHeartbeat.acquired, false, 'stale fencing token must not renew')
+      const heartbeat = await clientA.acquireRotationLock('holder-a', 60_000, first.fencingToken)
+      assert.equal(heartbeat.acquired, true)
+      assert.equal(heartbeat.fencingToken, first.fencingToken)
+      await clientA.releaseRotationLock('holder-a', (first.fencingToken ?? 0) + 999)
+      const stillHeld = await clientB.acquireRotationLock('holder-b', 60_000)
+      assert.equal(stillHeld.acquired, false, 'stale unlock must not release the lease')
+      await clientA.releaseRotationLock('holder-a', first.fencingToken)
+      const second = await clientB.acquireRotationLock('holder-b', 60_000)
+      assert.equal(second.acquired, true)
+      assert(
+        (second.fencingToken ?? 0) > (first.fencingToken ?? 0),
+        'new generation must carry a larger fencing token',
+      )
+      await clientB.releaseRotationLock('holder-b', second.fencingToken)
+      console.log('PASS broker rotation lease fencing rejects stale holders')
+
+      // 21b. Identity fencing: an older observation must not overwrite a
+      //      fresher one published by a newer holder.
+      const freshIdentity = {
+        address: '2a09:bac5:2101:0002::1',
+        block: '2a09:bac5:2101:0002::',
+        at: Date.now(),
+      }
+      await clientB.reportIdentity(freshIdentity)
+      await clientA.reportIdentity({
+        address: '2a09:bac5:2101:0001::1',
+        block: '2a09:bac5:2101:0001::',
+        at: freshIdentity.at - 60_000,
+      })
+      const identityAfterStale = await clientA.getIdentity()
+      assert.equal(identityAfterStale?.block, '2a09:bac5:2101:0002::')
+      assert.equal(identityAfterStale?.address, '2a09:bac5:2101:0002::1')
+      console.log('PASS broker identity fencing keeps the freshest observation')
+
+      // 21c. Adopt-before-hop is covered deterministically by the sandbox
+      //      suite (scripts/tests/test-openhop-sandbox.mts scenario S2),
+      //      whose stateful trace endpoint flips identity exactly when the
+      //      peer hop lands. The queue-fed trace here cannot express that
+      //      without coupling to probe counts.
+
+      // 21d. Pool refill respects the shared lease: while another session
+      //      holds it, refill performs no WARP hop.
+      const poolFile = join(tempRoot, 'openhop-state', 'openhop-pool.json')
+      try {
+        writeFileSync(poolFile, '[]')
+      } catch {
+        // State dir exists from earlier scenarios in this process.
+      }
+      const held = await clientA.acquireRotationLock('pool-holder', 60_000)
+      assert.equal(held.acquired, true)
+      const hopsBefore21d = warpHopCount()
+      const refillWhileHeld = poolModule.refillPool()
+      await new Promise(resolve => setTimeout(resolve, 1600))
+      assert.equal(
+        warpHopCount(),
+        hopsBefore21d,
+        'pool refill must not hop WARP while a peer holds the rotation lease',
+      )
+      void refillWhileHeld.catch(() => undefined)
+      await clientA.releaseRotationLock('pool-holder', held.fencingToken)
+      console.log('PASS pool refill honors the shared rotation lease')
+    } finally {
+      resetTrace()
+      identity.clearBurnedBlocks()
+      writeFileSync(join(tempRoot, 'openhop-state', 'openhop-pool.json'), '[]')
+      await brokerModule.closeBroker().catch(() => undefined)
+      for (const [key, value] of [
+        ['VAPECODE_OPENHOP_BROKER', savedSyncEnv.broker],
+        ['VAPECODE_OPENHOP_POOL', savedSyncEnv.pool],
+        ['VAPECODE_OPENHOP_PREDICTIVE', savedSyncEnv.predictive],
+        ['VAPECODE_OPENHOP_PROBE', savedSyncEnv.probe],
+        ['VAPECODE_OPENHOP_TRACE_URL', savedSyncEnv.traceUrl],
+        ['VAPECODE_OPENHOP_ROTATION', savedSyncEnv.rotation],
+        ['VAPECODE_OPENHOP_SOCKS', savedSyncEnv.socks],
+        ['VAPECODE_OPENHOP_TURBO', savedSyncEnv.turbo],
+        ['VAPECODE_OPENHOP_MAX_ROTATIONS', savedSyncEnv.maxRotations],
+        ['VAPECODE_OPENHOP_ROTATION_BACKOFF_MS', savedSyncEnv.backoff],
+        ['VAPECODE_OPENHOP_HOP_TRIES', savedSyncEnv.hopTries],
+        ['VAPECODE_OPENHOP_ROTATION_BUDGET_MS', savedSyncEnv.budget],
+        ['VAPECODE_OPENHOP_ROTATION_FAILURE_COOLDOWN_MS', savedSyncEnv.cooldown],
+      ] as const) {
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      }
+    }
+  }
+  console.log('PASS cross-session OpenHop synchronization (#38)')
 } catch (error) {
   exitCode = 1
   console.error(error)

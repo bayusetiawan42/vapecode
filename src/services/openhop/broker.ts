@@ -56,6 +56,8 @@ export interface OpenHopBrokerHealth {
 export interface OpenHopRotationLock {
   acquired: boolean
   retryAfterMs?: number
+  /** Fencing token: only the latest lease generation may act as holder. */
+  fencingToken?: number
 }
 
 export interface OpenHopBrokerStats {
@@ -80,8 +82,8 @@ export interface OpenHopBrokerEventInput {
 
 export interface OpenHopBrokerClient {
   health(): Promise<OpenHopBrokerHealth>
-  acquireRotationLock(holder: string, ttlMs?: number): Promise<OpenHopRotationLock>
-  releaseRotationLock(holder: string): Promise<void>
+  acquireRotationLock(holder: string, ttlMs?: number, fencingToken?: number): Promise<OpenHopRotationLock>
+  releaseRotationLock(holder: string, fencingToken?: number): Promise<void>
   getLedger(): Promise<Record<string, number>>
   markBurned(block: string, at?: number): Promise<void>
   reportIdentity(identity: OpenHopBrokerReportIdentity): Promise<void>
@@ -105,6 +107,7 @@ interface BrokerTarget {
 interface RotationLease {
   holder: string
   expiresAt: number
+  fencingToken: number
 }
 
 // ---------------------------------------------------------------------------
@@ -413,6 +416,7 @@ let exitCleanupRegistered = false
 const brokerSockets = new Set<Socket>()
 
 let rotationLease: RotationLease | undefined
+let rotationFencingCounter = 0
 let brokerLedger: Record<string, number> = {}
 let brokerIdentity: OpenHopBrokerIdentity | undefined
 const statsRing: OpenHopBrokerEvent[] = []
@@ -489,23 +493,59 @@ async function handleBrokerRequest(request: IncomingMessage, response: ServerRes
     }
     const requested = typeof body.ttlMs === 'number' && Number.isFinite(body.ttlMs) ? body.ttlMs : DEFAULT_ROTATION_TTL_MS
     const ttlMs = Math.min(MAX_ROTATION_TTL_MS, Math.max(1_000, Math.floor(requested)))
+    const requestedToken =
+      typeof body.fencingToken === 'number' && Number.isFinite(body.fencingToken)
+        ? Math.floor(body.fencingToken)
+        : undefined
     const now = Date.now()
     if (rotationLease && rotationLease.expiresAt > now && rotationLease.holder !== holder) {
       bumpCounter('locksRejected')
       respondJson(response, 200, { acquired: false, retryAfterMs: rotationLease.expiresAt - now })
       return
     }
-    rotationLease = { holder, expiresAt: now + ttlMs }
+    // Same-holder heartbeat: only the current fencing generation may renew.
+    // A stale holder whose lease was taken over must not resurrect its token.
+    if (
+      rotationLease &&
+      rotationLease.expiresAt > now &&
+      rotationLease.holder === holder &&
+      requestedToken !== undefined &&
+      requestedToken !== rotationLease.fencingToken
+    ) {
+      bumpCounter('locksRejected')
+      respondJson(response, 200, {
+        acquired: false,
+        retryAfterMs: Math.max(0, rotationLease.expiresAt - now),
+      })
+      return
+    }
+    const fencingToken =
+      rotationLease &&
+      rotationLease.expiresAt > now &&
+      rotationLease.holder === holder &&
+      requestedToken === rotationLease.fencingToken
+        ? rotationLease.fencingToken
+        : ++rotationFencingCounter
+    rotationLease = { holder, expiresAt: now + ttlMs, fencingToken }
     bumpCounter('locksAcquired')
-    respondJson(response, 200, { acquired: true })
+    respondJson(response, 200, { acquired: true, fencingToken })
     return
   }
 
   if (method === 'POST' && path === '/rotation/unlock') {
     const body = (await readJsonBody(request)) ?? {}
     const holder = typeof body.holder === 'string' ? body.holder.trim() : ''
+    const requestedToken =
+      typeof body.fencingToken === 'number' && Number.isFinite(body.fencingToken)
+        ? Math.floor(body.fencingToken)
+        : undefined
     let released = false
-    if (holder && rotationLease && rotationLease.holder === holder) {
+    if (
+      holder &&
+      rotationLease &&
+      rotationLease.holder === holder &&
+      (requestedToken === undefined || requestedToken === rotationLease.fencingToken)
+    ) {
       rotationLease = undefined
       released = true
     }
@@ -555,6 +595,13 @@ async function handleBrokerRequest(request: IncomingMessage, response: ServerRes
       typeof body.block === 'string' && body.block.trim() ? body.block : address,
     )
     const at = typeof body.at === 'number' && Number.isFinite(body.at) ? body.at : Date.now()
+    // Fencing by observation time: a slow holder finishing an old hop must
+    // not overwrite the fresher identity a newer holder already published.
+    if (brokerIdentity && at < brokerIdentity.at) {
+      bumpCounter('identityStaleRejected')
+      respondJson(response, 200, brokerIdentity)
+      return
+    }
     const next: OpenHopBrokerIdentity = { block, address, at }
     if (typeof body.warp === 'string') next.warp = body.warp
     if (typeof body.colo === 'string') next.colo = body.colo
@@ -815,23 +862,39 @@ export async function getBrokerClient(): Promise<OpenHopBrokerClient> {
       return { ok: false }
     },
 
-    async acquireRotationLock(holder: string, ttlMs?: number): Promise<OpenHopRotationLock> {
+    async acquireRotationLock(
+      holder: string,
+      ttlMs?: number,
+      fencingToken?: number,
+    ): Promise<OpenHopRotationLock> {
       const json = await call('POST', '/rotation/lock', {
         holder,
         ttlMs: typeof ttlMs === 'number' && Number.isFinite(ttlMs) ? ttlMs : DEFAULT_ROTATION_TTL_MS,
+        ...(typeof fencingToken === 'number' && Number.isFinite(fencingToken)
+          ? { fencingToken }
+          : {}),
       })
       if (json && typeof json.acquired === 'boolean') {
         return {
           acquired: json.acquired,
           retryAfterMs: typeof json.retryAfterMs === 'number' ? json.retryAfterMs : undefined,
+          fencingToken:
+            typeof json.fencingToken === 'number' && Number.isFinite(json.fencingToken)
+              ? json.fencingToken
+              : undefined,
         }
       }
       // No broker: never deadlock this session on a missing coordinator.
       return { acquired: true }
     },
 
-    async releaseRotationLock(holder: string): Promise<void> {
-      await call('POST', '/rotation/unlock', { holder })
+    async releaseRotationLock(holder: string, fencingToken?: number): Promise<void> {
+      await call('POST', '/rotation/unlock', {
+        holder,
+        ...(typeof fencingToken === 'number' && Number.isFinite(fencingToken)
+          ? { fencingToken }
+          : {}),
+      })
     },
 
     async getLedger(): Promise<Record<string, number>> {
