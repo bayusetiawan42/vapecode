@@ -7,6 +7,12 @@ is fetched at runtime by src/services/release/releaseNotes.ts and parsed
 by scripts/release/extract-release-notes.mjs for GitHub release notes.
 -->
 
+## 0.5.15
+
+- fix(openhop): concurrent Vapecode sessions no longer rotate each other's egress away — the broker rotation lease is now fencing-token based (mandatory on renew/unlock, heartbeat clamped to the broker-max TTL) and owned by one shared helper; a rotator whose attempt snapshot is provably stale (epoch moved or block burned by a peer) adopts the peer-rotated address from its pre-hop probe instead of hopping again; pool refill, tunnel repair, and the background miner all run under the same lease (the scheduled refill previously double-acquired and silently never ran); standby identities are re-probed before adoption, and the burned ledger refreshes from disk on a throttled mtime recheck with pid-lock-serialized merge-on-write shared with the broker writer
+- feat(openhop): Tor safety net (`openhopTorFallback`, default off; env `VAPECODE_OPENHOP_TOR_FALLBACK`) — when WARP rotation gives up completely, traffic flips to Tor (NEWNYM) instead of surfacing the free limit, while a leased background miner keeps hunting for a usable WARP block (trace-verified: block changed, not burnt today, warp on, stable across a re-probe) and flips traffic back automatically; an explicit rotation mode still wins over the state machine
+- feat(openhop): new `/openhop` panel replaces `/openhop-stats` and `/openhop-turbo` — Pane+Tabs UI with a human status line first (Connected via WARP/Tor, all routes at limit, gateway starting), a ClawdPressure mascot that fills with the real claude color bottom-up by user-visible completion rate (retries included) with friendly quote bands, pruned actionable stats, Config toggles for Turbo Mode and Tor Fallback (Tor shows unavailable with reason when not configured), a coordinated two-step Reset Cache through the broker, and a scrollable Logs tab in recent-activity style (Enter/Esc both close); OpenHop events are also appended to `~/.vapecode/openhop.log` (1 MB cap)
+
 ## 0.5.14
 
 - fix(prompt): the slash-command palette / autocomplete intermittently never appears after browsing history — the history index state could stay positive after a mode-filter change reset only its ref, which permanently suppressed suggestions (fixed by keeping state and ref in sync); a cleared/accepted suggestion also no longer blocks re-fetching for the same input token, and suggestions recompute when history navigation ends
