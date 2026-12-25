@@ -400,7 +400,8 @@ function TranscriptSearchBar({
   // reports ~0ms while the user felt the actual lag.
   // First / in a transcript session pays the extractSearchText cost.
   // Subsequent / return 0 immediately (indexWarmed ref in VML).
-  // Transcript is frozen at ctrl+o so the cache stays valid.
+  // Transcript streams live at ctrl+o; the WeakMap cache is keyed on
+  // message identity, so appends don't invalidate it.
   // Initial 'building' so warmDone is false on mount — the [query] effect
   // waits for the warm effect's first resolve instead of racing it. With
   // null initial, warmDone would be true on mount → [query] fires →
@@ -1312,7 +1313,9 @@ export function REPL({
   // must be called before the first API call so the model sees hook context.
   const awaitPendingHooks = useDeferredHookMessages(pendingHookMessages, setMessages);
 
-  // Frozen state for transcript mode - stores lengths instead of cloning arrays for memory efficiency
+  // Legacy transcript freeze state, retained as an always-null no-op so the
+  // enter/exit callbacks in useGlobalKeybindings keep their shape. The
+  // transcript now renders the live arrays (see handleEnterTranscript).
   const [frozenTranscriptState, setFrozenTranscriptState] = useState<{
     messagesLength: number;
     streamingToolUsesLength: number;
@@ -4190,15 +4193,14 @@ export function REPL({
     return total === 1 ? `running ${hookType} hook` : `running stop hooks… ${completedCount}/${total}`;
   }, [messages, isLoading]);
 
-  // Callback to capture frozen state when entering transcript mode
-  const handleEnterTranscript = useCallback(() => {
-    setFrozenTranscriptState({
-      messagesLength: messages.length,
-      streamingToolUsesLength: streamingToolUses.length
-    });
-  }, [messages.length, streamingToolUses.length]);
-
-  // Callback to clear frozen state when exiting transcript mode
+  // Transcript mode renders the LIVE messages/streaming arrays (no freeze):
+  // entering ctrl+o mid-turn must keep streaming tool calls, results, and
+  // text flowing in. Previously entry captured the array lengths here and
+  // the transcript sliced to them, so everything arriving afterward was
+  // invisible until the user exited and re-entered. The render callbacks
+  // remain as enter/exit hooks only (search reset lives in the
+  // useEffect below keyed on inTranscript).
+  const handleEnterTranscript = useCallback(() => {}, []);
   const handleExitTranscript = useCallback(() => {
     setFrozenTranscriptState(null);
   }, []);
@@ -4387,9 +4389,11 @@ export function REPL({
     searchBarOpen: searchOpen
   };
 
-  // Use frozen lengths to slice arrays, avoiding memory overhead of cloning
-  const transcriptMessages = frozenTranscriptState ? messages.slice(0, frozenTranscriptState.messagesLength) : messages;
-  const transcriptStreamingToolUses = frozenTranscriptState ? streamingToolUses.slice(0, frozenTranscriptState.streamingToolUsesLength) : streamingToolUses;
+  // Live arrays — see handleEnterTranscript above. frozenTranscriptState is
+  // retained (always null now) only so the exit path stays a no-op reset;
+  // the slice is gone so ctrl+o streams like prompt mode.
+  const transcriptMessages = messages;
+  const transcriptStreamingToolUses = streamingToolUses;
 
   // Handle shift+down for teammate navigation and background task management.
   // Guard onOpenBackgroundTasks when a local-jsx dialog (e.g. /mcp) is open —

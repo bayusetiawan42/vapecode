@@ -12,6 +12,8 @@ scripts/release/extract-release-notes.mjs for GitHub release notes.
 
 ## Unreleased
 
+- fix(transcript): Ctrl+O transcript mode now streams live instead of freezing at entry — previously the message list was sliced to its entry-time length, so tool calls, tool results, and model text arriving afterward stayed invisible until you exited and re-entered; the transcript now renders the live arrays (sticky-bottom follow keeps you pinned when at the bottom, and scrolling up still holds your place)
+
 ## 0.5.17
 
 - feat(spinner): the "thinking" status now uses Whimsical Microcopy that escalates with wait time (`thinking...` → `still thinking...` → `brewing something good...` → `almost there...` → `worth the wait...`) instead of one static label; documented as a design principle in `DESIGN.md`
