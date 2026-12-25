@@ -297,7 +297,7 @@ function OpenHopStatsTab(): React.ReactNode {
   )
 }
 
-function OpenHopConfigTab({ onClose }: { onClose: (message: string) => void }): React.ReactNode {
+function OpenHopConfigTab(): React.ReactNode {
   const turboOn = useAppState(s => s.openhopTurboMode)
   const setAppState = useSetAppState()
   const [selected, setSelected] = useState<ToggleTarget>('turbo')
@@ -408,7 +408,6 @@ function OpenHopConfigTab({ onClose }: { onClose: (message: string) => void }): 
       <Box marginTop={1}>
         <Text dimColor>↑/↓ select · Space/Enter toggle · Esc close</Text>
       </Box>
-      <span hidden>{onClose ? '' : ''}</span>
     </Box>
   )
 }
@@ -490,7 +489,7 @@ type Props = {
   context: LocalJSXCommandContext
 }
 
-function OpenHopPanel({ onDone, context }: Props): React.ReactNode {
+export function OpenHopPanel({ onDone, context }: Props): React.ReactNode {
   void context
   const doneRef = useRef(false)
   const close = useCallback(
@@ -517,7 +516,7 @@ function OpenHopPanel({ onDone, context }: Props): React.ReactNode {
           <OpenHopStatsTab />
         </Tab>
         <Tab title="Config">
-          <OpenHopConfigTab onClose={close} />
+          <OpenHopConfigTab />
         </Tab>
         <Tab title="Logs">
           <OpenHopLogsTab />
