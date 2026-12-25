@@ -4,6 +4,7 @@ import { memo, type ReactNode } from 'react';
 import { useTerminalSize } from '../../hooks/useTerminalSize.js';
 import { stringWidth } from '../../ink/stringWidth.js';
 import { Box, Text } from '../../ink.js';
+import figures from 'figures';
 import { truncatePathMiddle, truncateToWidth } from '../../utils/ui/format.js';
 import type { Theme } from '../../utils/ui/theme.js';
 export type SuggestionItem = {
@@ -272,7 +273,7 @@ type Props = {
   commandQuery?: string | null;
 };
 export function PromptInputFooterSuggestions(t0) {
-  const $ = _c(22);
+  const $ = _c(26);
   const {
     suggestions,
     selectedSuggestion,
@@ -342,18 +343,33 @@ export function PromptInputFooterSuggestions(t0) {
     t3 = $[11];
     t4 = $[12];
   }
-  let t5;
-  if ($[17] !== T0 || $[18] !== t2 || $[19] !== t3 || $[20] !== t4) {
-    t5 = <T0 flexDirection={t2} justifyContent={t3}>{t4}</T0>;
+  // Scroll hint (reference palette): how many items sit outside the visible
+  // window. One dim line under the window; each side renders only when its
+  // count is non-zero (matches the ↑ N more ↓ N more line in the screenshot).
+  const hiddenAbove = startIndex;
+  const hiddenBelow = suggestions.length - endIndex;
+  let t6;
+  if ($[22] !== hiddenAbove || $[23] !== hiddenBelow) {
+    t6 = hiddenAbove > 0 || hiddenBelow > 0 ? <Text dimColor={true}>{"  "}{hiddenAbove > 0 && <>{figures.arrowUp} {hiddenAbove} more{hiddenBelow > 0 ? "  " : ""}</>}{hiddenBelow > 0 && <>{figures.arrowDown} {hiddenBelow} more</>}</Text> : null;
+    $[22] = hiddenAbove;
+    $[23] = hiddenBelow;
+    $[24] = t6;
+  } else {
+    t6 = $[24];
+  }
+  let t7;
+  if ($[17] !== T0 || $[18] !== t2 || $[19] !== t3 || $[20] !== t4 || $[25] !== t6) {
+    t7 = <T0 flexDirection={t2} justifyContent={t3}>{t4}{t6}</T0>;
     $[17] = T0;
     $[18] = t2;
     $[19] = t3;
     $[20] = t4;
-    $[21] = t5;
+    $[21] = t7;
+    $[25] = t6;
   } else {
-    t5 = $[21];
+    t7 = $[21];
   }
-  return t5;
+  return t7;
 }
 function _temp(item) {
   return stringWidth(item.displayText);

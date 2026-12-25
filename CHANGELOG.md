@@ -9,6 +9,7 @@ by scripts/release/extract-release-notes.mjs for GitHub release notes.
 
 ## 0.5.16
 
+- feat(prompt): slash-command palette now shows a scroll hint under the visible window (`↑ N more  ↓ N more`, each side only when items are hidden on that side) so it is obvious the list continues above/below; applies to inline suggestions and the fullscreen overlay alike
 - feat(branding): new Vapecode logo — the welcome/condensed Clawd mascot, the onboarding WelcomeV2 scene, and the `/openhop` ClawdPressure meter now render the tighter V-block silhouette (`▐▛███▛█` / `▝▜█████▀` / separated `▝▝   ▝▝` feet) across all poses and the Apple Terminal bg-fill variant, replacing the wider rounded box; composed row widths are 8/9/9 cells so existing layouts do not shift, the right arm renders in full, and the body row carries the full six-block layer after an earlier pass dropped one block in the middle
 - feat(startup): pre-Ink startup spinner replaces the blank-terminal freeze before first render — a zero-import ANSI spinner (same glyph frames, 120ms cadence, and `claude` color as the REPL `Spinner`, labeled "Starting Vapecode…") starts in `cli.tsx` before `main.js` imports and stops at `createRoot()`; REPL-path only (subcommands and `-p` keep stdout clean), TTY-only, opt out with `VAPECODE_NO_STARTUP_SPINNER=1` or `NO_COLOR`, honors reduced-motion via `CLAUDE_CODE_PREFER_REDUCED_MOTION`
 
