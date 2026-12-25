@@ -3313,7 +3313,17 @@ export function REPL({
     // Queued command processing (executeQueuedInput) doesn't call onSubmit,
     // so notifications and already-queued user input won't be added to history here.
     // Skip history for keybinding-triggered commands (user didn't type the command).
-    if (!options?.fromKeybinding) {
+    // /clear (aliases reset/new) is also skipped: it starts a genuinely fresh
+    // session, so the command itself must not stick in prompt history — it
+    // behaves like /new, leaving no trace in the session it creates.
+    const isFreshSessionCommand = (() => {
+      if (speculationAccept || inputMode === 'bash') return false;
+      const trimmed = input.trim();
+      if (!trimmed.startsWith('/')) return false;
+      const name = trimmed.slice(1).split(/\s+/)[0]?.toLowerCase();
+      return name === 'clear' || name === 'reset' || name === 'new';
+    })();
+    if (!options?.fromKeybinding && !isFreshSessionCommand) {
       addToHistory({
         display: speculationAccept ? input : prependModeCharacterToInput(input, inputMode),
         pastedContents: speculationAccept ? {} : pastedContents

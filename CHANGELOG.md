@@ -9,6 +9,7 @@ by scripts/release/extract-release-notes.mjs for GitHub release notes.
 
 ## 0.5.16
 
+- feat(clear): /clear now starts a genuinely fresh session like /new — it returns no transcript messages and is not recorded in prompt history, so neither the command nor its echo lands in the new session (the old session stays untouched and resumable via /resume); description updated to "Start a new session with empty context; loops carry over, and the old one stays in /resume"
 - chore(logo): removed the Opus 1M merge notice from under the welcome logo (and its seen-count config field); the voice-mode notice no longer waits for it
 - feat(prompt): slash-command palette now shows a scroll hint under the visible window (`↑ N more  ↓ N more`, each side only when items are hidden on that side) so it is obvious the list continues above/below; applies to inline suggestions and the fullscreen overlay alike
 - feat(branding): new Vapecode logo — the welcome/condensed Clawd mascot, the onboarding WelcomeV2 scene, and the `/openhop` ClawdPressure meter now render the tighter V-block silhouette (`▐▛███▛█` / `▝▜█████▀` / separated `▝▝   ▝▝` feet) across all poses and the Apple Terminal bg-fill variant, replacing the wider rounded box; composed row widths are 8/9/9 cells so existing layouts do not shift, the right arm renders in full, and the body row carries the full six-block layer after an earlier pass dropped one block in the middle
