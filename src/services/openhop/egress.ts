@@ -125,6 +125,8 @@ export interface OpenHopStats {
   gatewayPort?: number
   startedAt: number
   rotationMode: 'warp' | 'tor' | 'none'
+  /** Transport traffic currently rides (Tor safety net state). */
+  activeTransport?: 'warp' | 'tor'
   proxyAddress?: string
   proxyAvailable: boolean | undefined
   warpCliFound: boolean
@@ -237,6 +239,15 @@ let lastGiveupReason: string | undefined
 let lastEgressBlock: string | undefined
 let cachedIdentity: EgressIdentity | undefined
 let cachedIdentityAt = 0
+/**
+ * Active transport for the safety-net state machine. `warp` is the normal
+ * path; `tor` means WARP egress is exhausted and traffic rides Tor while a
+ * background miner keeps hunting for a usable WARP block.
+ */
+let activeTransport: 'warp' | 'tor' = 'warp'
+let torSafetyTimer: ReturnType<typeof setTimeout> | undefined
+let torSafetyMinerInFlight = false
+let torSafetyActivatedAt = 0
 const IDENTITY_TTL_MS = 60_000
 
 function trackUpstream(socket: net.Socket): net.Socket {
@@ -294,6 +305,39 @@ function explicitRotationMode(): 'warp' | 'tor' | 'none' | undefined {
   return undefined
 }
 
+export function isOpenHopTorFallbackEnabled(): boolean {
+  const raw = process.env.VAPECODE_OPENHOP_TOR_FALLBACK?.trim().toLowerCase()
+  if (raw === '0' || raw === 'false' || raw === 'off') return false
+  if (raw === '1' || raw === 'true' || raw === 'on') return true
+  try {
+    return getGlobalConfig().openhopTorFallback === true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Transport traffic currently rides. The safety-net state machine owns this
+ * once Tor fallback is enabled and activated; an explicit rotation mode
+ * (env/config tor) always wins over the state machine. The
+ * TOR_CONTROL-implies-tor rule is deliberately NOT an explicit user choice
+ * when WARP is installed and fallback is on — that combination means
+ * "WARP primary, Tor available", which is exactly the safety-net setup.
+ */
+function safetyNetEligible(): boolean {
+  if (!isOpenHopTorFallbackEnabled()) return false
+  const raw = process.env.VAPECODE_OPENHOP_ROTATION?.trim().toLowerCase()
+  if (raw) return false
+  return activeTransport === 'tor' || Boolean(findWarpCli())
+}
+
+function effectiveTransport(): 'warp' | 'tor' {
+  const explicit = explicitRotationMode()
+  if (explicit === 'tor' && !safetyNetEligible()) return 'tor'
+  if (explicit === 'warp') return 'warp'
+  return activeTransport
+}
+
 export function resolveEgressProxyAddresses(): string[] {
   const explicit = explicitProxyAddress()
   if (explicit) {
@@ -303,7 +347,10 @@ export function resolveEgressProxyAddresses(): string[] {
       .filter(Boolean)
     if (list.length > 0) return list
   }
-  return [rotationMode() === 'tor' ? DEFAULT_TOR_SOCKS : defaultWarpSocks()]
+  // No explicit proxy: the active transport decides. This is what makes the
+  // Tor safety net carry real traffic instead of only hopping Tor circuits
+  // while requests still leave via WARP.
+  return [effectiveTransport() === 'tor' ? DEFAULT_TOR_SOCKS : defaultWarpSocks()]
 }
 
 export function resolveEgressProxyAddress(): string {
@@ -1668,13 +1715,22 @@ async function waitForEgressProxy(
 
 function rotationMode(): 'warp' | 'tor' | 'none' {
   const explicit = explicitRotationMode()
-  if (explicit) return explicit
+  // A ROTATION env choice always wins. The TOR_CONTROL-implied 'tor' only
+  // counts as a choice when the safety net is not eligible (no fallback,
+  // or WARP not installed) — otherwise TOR_CONTROL merely means "Tor is
+  // available as the safety net".
+  const rotationEnvChosen = Boolean(process.env.VAPECODE_OPENHOP_ROTATION?.trim())
+  if (explicit && (rotationEnvChosen || !safetyNetEligible())) return explicit
+  if (explicit === 'none') return 'none'
   const explicitAddress = explicitProxyAddress()
   if (explicitAddress) {
     const { port } = parseHostPort(explicitAddress, 40000)
     if (port === 9050 || port === 9150) return 'tor'
   }
-  return 'warp'
+  // The safety-net state machine: once Tor is activated, rotations hop Tor
+  // circuits (the miner hops WARP separately, under its own lease).
+  if (safetyNetEligible()) return activeTransport
+  return effectiveTransport()
 }
 
 function torControlConfigured(): boolean {
@@ -2085,6 +2141,176 @@ function awaitSharedRotation(
   })
 }
 
+function torSafetyCanActivate(): boolean {
+  if (!safetyNetEligible()) return false
+  if (!torControlConfigured()) return false
+  if (isOpenHopDisabled()) return false
+  return true
+}
+
+function torSafetyProxyAddress(): string {
+  return explicitProxyAddress() ?? DEFAULT_TOR_SOCKS
+}
+
+function warpSafetyProxyAddress(): string {
+  return defaultWarpSocks()
+}
+
+/**
+ * Probe one proxy endpoint's egress identity through that endpoint (never
+ * the ambient default): block, warp status. Used by the safety-net miner
+ * to judge WARP candidates while traffic rides Tor.
+ */
+async function probeIdentityThroughProxy(proxyAddress: string): Promise<EgressIdentity | undefined> {
+  const deadline = Date.now() + probeBudgetMs()
+  for (const endpoint of traceEndpoints()) {
+    if (Date.now() >= deadline) break
+    // traceOnce resolves its socket via connectEgress(selectedProxyAddress);
+    // temporarily pin the override so the probe really goes through the
+    // candidate endpoint.
+    const saved = poolEndpointOverride
+    poolEndpointOverride = proxyAddress
+    try {
+      const body = await traceOnce(endpoint, undefined)
+      const identity = body ? parseCloudflareTrace(body) : undefined
+      if (identity) return identity
+    } catch {
+      // try next endpoint
+    } finally {
+      poolEndpointOverride = saved
+    }
+  }
+  return undefined
+}
+
+function scheduleTorSafetyMiner(delayMs = 2_000): void {
+  if (torSafetyTimer) return
+  torSafetyTimer = setTimeout(() => {
+    torSafetyTimer = undefined
+    void runTorSafetyMiner()
+  }, delayMs)
+  const timer = torSafetyTimer as unknown as { unref?: () => void }
+  timer?.unref?.()
+}
+
+/**
+ * While Tor carries traffic, keep hunting for a usable WARP block. Runs
+ * under the broker rotation lease (one hop at a time host-wide), only in
+ * idle windows, and never while fetches are in flight. A candidate is
+ * usable when its trace block differs from the Tor/current block, is not
+ * burned today, and WARP reports on — the same evidence the live rotation
+ * loop accepts. (GET /models proves nothing here: upstream serves the
+ * public catalog to burnt IPs too and never touches the per-IP limiter;
+ * only the next real inference proves remaining quota.)
+ */
+async function runTorSafetyMiner(): Promise<void> {
+  if (torSafetyMinerInFlight) return
+  if (activeTransport !== 'tor') return
+  if (hasInFlightFetches()) {
+    scheduleTorSafetyMiner(1_000)
+    return
+  }
+  torSafetyMinerInFlight = true
+  let flipped = false
+  try {
+    const leaseResult = await acquireBrokerLease('pool-refill', 120_000)
+    if (leaseResult.status === 'contended') {
+      scheduleTorSafetyMiner(2_000)
+      return
+    }
+    const lease = leaseResult.status === 'acquired' ? leaseResult.handle : undefined
+    try {
+      if (probeDisabled()) return
+      if (!findWarpCli()) return
+      const hop = await hopWarp()
+      if (!hop.ok) return
+      const warpProxy = warpSafetyProxyAddress()
+      const ready = await waitForEgressProxy(warpProxy)
+      if (!ready) return
+      const identity = await probeIdentityThroughProxy(warpProxy)
+      const block = normalizeEgressBlock(identity?.address)
+      if (!identity || !block) return
+      // Must genuinely be WARP egress: the probe path can fail over to Tor,
+      // whose fresh exit would otherwise masquerade as a usable WARP block.
+      if (identity.warp !== 'on' && identity.warp !== 'plus') return
+      if (block === lastEgressBlock) return
+      if (isBurnedBlock(block)) return
+      // Hysteresis: re-probe once after a short settle; only a stable,
+      // still-usable block flips traffic back to WARP.
+      await sleepMs(1_500)
+      if (activeTransport !== 'tor') return
+      const recheck = await probeIdentityThroughProxy(warpProxy)
+      const recheckBlock = normalizeEgressBlock(recheck?.address)
+      if (!recheck || (recheck.warp !== 'on' && recheck.warp !== 'plus')) return
+      if (!recheckBlock || recheckBlock !== block) return
+      if (isBurnedBlock(recheckBlock)) return
+      flipTransportToWarp(recheck)
+      flipped = true
+    } finally {
+      await releaseBrokerLease(lease)
+    }
+  } finally {
+    torSafetyMinerInFlight = false
+    // Keep hunting until WARP is usable again (or Tor stops being active).
+    if (!flipped && activeTransport === 'tor') {
+      scheduleTorSafetyMiner(3_000)
+    }
+  }
+}
+
+function flipTransportToWarp(identity: EgressIdentity): void {
+  paceClearanceForWarp()
+  activeTransport = 'warp'
+  applyFreshEgress()
+  setCurrentEgressIdentity(identity)
+  recordEvent(
+    'rotation',
+    `WARP egress usable again (${lastEgressBlock}) — flipped back from Tor safety net`,
+  )
+}
+
+function paceClearanceForWarp(): void {
+  // Switching transports drops pooled tunneled sockets via applyFreshEgress;
+  // nothing extra needed here beyond the epoch bump it already performs.
+}
+
+/**
+ * Activate the Tor safety net after WARP rotation gave up completely.
+ * Hops Tor once (fresh circuit) and probes through the Tor proxy; on
+ * success traffic switches to Tor and the WARP miner starts. Returns true
+ * when Tor is now carrying traffic.
+ */
+async function activateTorSafetyNet(): Promise<boolean> {
+  if (!torSafetyCanActivate()) return false
+  if (activeTransport === 'tor') return true
+  const hop = await hopTorOnce()
+  if (!hop.ok) {
+    recordEvent('error', `Tor safety hop failed: ${hop.output.slice(0, 120)}`)
+    return false
+  }
+  const torProxy = torSafetyProxyAddress()
+  const ready = await waitForEgressProxy(torProxy)
+  if (!ready) {
+    recordEvent('error', `Tor proxy (${torProxy}) not accepting connections after safety hop`)
+    return false
+  }
+  const identity = await probeIdentityThroughProxy(torProxy)
+  const block = normalizeEgressBlock(identity?.address)
+  activeTransport = 'tor'
+  torSafetyActivatedAt = Date.now()
+  applyFreshEgress()
+  if (identity && block) {
+    setCurrentEgressIdentity(identity)
+  }
+  noteRotationSucceeded(block)
+  recordEvent(
+    'rotation',
+    `Tor safety net active (${block || 'address unverified'}) — WARP miner keeping watch`,
+  )
+  scheduleTorSafetyMiner()
+  return true
+}
+
 async function rotateForFreeLimit(
   confirmedBurn = false,
   budgetScale = 1,
@@ -2383,6 +2609,13 @@ async function rotateForFreeLimit(
         lastFailedRotationAt = Date.now()
         if (lastRotationOutcome !== 'warp-off') lastRotationOutcome = 'failed'
         recordEvent('error', `Rotation gave up: ${lastRotationError ?? 'no fresh address'}`)
+        // WARP (or the active transport) is exhausted: hand traffic to the
+        // Tor safety net if configured, instead of surfacing the limit.
+        // The broker lease is still held here, so the miner's later hops
+        // stay serialized behind this rotation.
+        if (mode === 'warp' && activeTransport === 'warp' && !controller.signal.aborted) {
+          if (await activateTorSafetyNet()) return true
+        }
         return false
       } catch (error: any) {
         lastRotationError = error?.message ?? String(error)
@@ -3241,6 +3474,7 @@ export function getOpenHopStats(): OpenHopStats {
     gatewayPort: gatewayPort || undefined,
     startedAt: gatewayStartedAt ?? moduleStartedAt,
     rotationMode: mode,
+    activeTransport: isOpenHopDisabled() ? undefined : effectiveTransport(),
     proxyAddress: isOpenHopDisabled() ? undefined : (poolEndpointOverride ?? resolveEgressProxyAddress()),
     proxyAvailable: getProxyAvailable(),
     warpCliFound: Boolean(findWarpCli()),

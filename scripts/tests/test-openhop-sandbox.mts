@@ -207,6 +207,75 @@ try {
     }
   }
 
+  // S5. Tor safety net (#37): WARP keeps handing back the same burned block
+  //     so rotation gives up; traffic flips to Tor (NEWNYM) instead of
+  //     surfacing the limit. The background WARP miner then finds a fresh,
+  //     usable block (trace-verified, warp on) and flips traffic back.
+  {
+    const savedSafetyEnv = {
+      fallback: process.env.VAPECODE_OPENHOP_TOR_FALLBACK,
+      hopTries: process.env.VAPECODE_OPENHOP_HOP_TRIES,
+      rotation: process.env.VAPECODE_OPENHOP_ROTATION,
+      torControl: process.env.VAPECODE_OPENHOP_TOR_CONTROL,
+      torWait: process.env.VAPECODE_OPENHOP_TOR_WAIT_MS,
+      socks: process.env.VAPECODE_OPENHOP_SOCKS,
+    }
+    try {
+      process.env.VAPECODE_OPENHOP_TOR_FALLBACK = '1'
+      process.env.VAPECODE_OPENHOP_HOP_TRIES = '2'
+      process.env.VAPECODE_OPENHOP_TOR_CONTROL = sandbox.torControlAddress
+      process.env.VAPECODE_OPENHOP_TOR_WAIT_MS = '0'
+      delete process.env.VAPECODE_OPENHOP_ROTATION
+      identity.clearBurnedBlocks()
+      sandbox.clearRequests()
+      const stuckBlock = '2a09:bac5:2105:0001::1'
+      const torBlock = '2a09:bac5:2105:0002::1'
+      const warpFresh = '2606:4700:2105:0003::1'
+      sandbox.setEgress({ ip: stuckBlock })
+      sandbox.sequence('safety limit', [
+        { status: 429, json: freeLimitPayload() },
+        { status: 200 },
+      ])
+      identity.markBurnedBlock(stuckBlock)
+      const safetyFetch = post('safety limit')
+      await sandbox.waitFor(() => sandbox.torControlCommands().includes('SIGNAL NEWNYM'), {
+        label: 'Tor safety NEWNYM',
+      })
+      sandbox.setEgress({ ip: torBlock })
+      const safetyResponse = await safetyFetch
+      assert.equal(safetyResponse.status, 200)
+      await safetyResponse.text()
+      assert.equal(
+        egress.getOpenHopStats().activeTransport,
+        'tor',
+        'traffic must ride Tor after WARP rotation gives up',
+      )
+      // Miner phase: the next WARP hop lands on a fresh usable block.
+      sandbox.flipEgressOnNextHop(() => sandbox.setEgress({ ip: warpFresh, warp: 'on' }))
+      await sandbox.waitFor(
+        () => egress.getOpenHopStats().activeTransport === 'warp',
+        { timeoutMs: 15000, label: 'flip back to WARP after miner finds usable block' },
+      )
+      assert.equal(
+        egress.getOpenHopStats().lastEgressBlock,
+        identity.normalizeEgressBlock(warpFresh),
+      )
+      console.log('PASS tor safety net: activates on WARP exhaustion, miner flips back on usable WARP')
+    } finally {
+      for (const [key, value] of [
+        ['VAPECODE_OPENHOP_TOR_FALLBACK', savedSafetyEnv.fallback],
+        ['VAPECODE_OPENHOP_HOP_TRIES', savedSafetyEnv.hopTries],
+        ['VAPECODE_OPENHOP_ROTATION', savedSafetyEnv.rotation],
+        ['VAPECODE_OPENHOP_TOR_CONTROL', savedSafetyEnv.torControl],
+        ['VAPECODE_OPENHOP_TOR_WAIT_MS', savedSafetyEnv.torWait],
+        ['VAPECODE_OPENHOP_SOCKS', savedSafetyEnv.socks],
+      ] as const) {
+        if (value === undefined) delete process.env[key]
+        else process.env[key] = value
+      }
+    }
+  }
+
   await brokerModule.closeBroker().catch(() => undefined)
 } catch (error) {
   exitCode = 1

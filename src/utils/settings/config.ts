@@ -223,6 +223,8 @@ export type GlobalConfig = {
   verbose: boolean
   zenMode: boolean
   openhopTurboMode: boolean
+  /** When WARP egress is exhausted, fall back to Tor as a safety net while WARP keeps mining for a usable block. */
+  openhopTorFallback?: boolean
   customApiKeyResponses?: {
     approved?: string[]
     rejected?: string[]
@@ -598,6 +600,7 @@ function createDefaultGlobalConfig(): GlobalConfig {
     verbose: false,
     zenMode: false,
     openhopTurboMode: true,
+    openhopTorFallback: false,
     editorMode: 'normal',
     autoCompactEnabled: true,
     showTurnDuration: true,
@@ -641,6 +644,7 @@ export const GLOBAL_CONFIG_KEYS = [
   'verbose',
   'zenMode',
   'openhopTurboMode',
+  'openhopTorFallback',
   'preferredNotifChannel',
   'shiftEnterKeyBindingInstalled',
   'editorMode',
