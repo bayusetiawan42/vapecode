@@ -33,6 +33,24 @@ const THINKING_INACTIVE_SHIMMER = {
 };
 const THINKING_DELAY_MS = 3000;
 const THINKING_GLOW_PERIOD_S = 2;
+// Whimsical microcopy status quotes that escalate with how long thinking has been going.
+// Stage 0 covers the first 8s (the usual quick-think case reads as a calm
+// "thinking..."); later stages acknowledge the wait without nagging. Keep the
+// bare 'thinking' fallback for narrow terminals (THINKING_BARE_WIDTH) so the
+// row never overflows — these longer lines only render when they fit.
+const THINKING_QUOTES: ReadonlyArray<{ maxMs: number; text: string }> = [
+  { maxMs: 8_000, text: 'thinking...' },
+  { maxMs: 20_000, text: 'still thinking...' },
+  { maxMs: 45_000, text: 'brewing something good...' },
+  { maxMs: 90_000, text: 'almost there...' },
+  { maxMs: Infinity, text: 'worth the wait...' },
+];
+function thinkingQuote(elapsedMs: number): string {
+  for (const stage of THINKING_QUOTES) {
+    if (elapsedMs < stage.maxMs) return stage.text;
+  }
+  return THINKING_QUOTES[THINKING_QUOTES.length - 1]!.text;
+}
 export type SpinnerAnimationRowProps = {
   // Animation inputs
   mode: SpinnerMode;
@@ -169,7 +187,11 @@ export function SpinnerAnimationRow({
   const tokensWidth = stringWidth(tokensText);
 
   // === Thinking text (may shrink to fit) ===
-  let thinkingText = thinkingStatus === 'thinking' ? `thinking${effortSuffix}` : typeof thinkingStatus === 'number' ? `thought for ${Math.max(1, Math.round(thinkingStatus / 1000))}s` : null;
+  // `time` is the 50ms animation clock (ms since mount); the quote stage is
+  // derived from it so long thinks escalate thinking... → still thinking...
+  // → brewing something good... without extra timers. The completion text
+  // (thought for Ns) and the effort suffix keep their existing forms.
+  let thinkingText = thinkingStatus === 'thinking' ? `${thinkingQuote(time)}${effortSuffix}` : typeof thinkingStatus === 'number' ? `thought for ${Math.max(1, Math.round(thinkingStatus / 1000))}s` : null;
   let thinkingWidthValue = thinkingText ? stringWidth(thinkingText) : 0;
 
   // === Progressive width gating ===

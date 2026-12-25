@@ -9,6 +9,7 @@ by scripts/release/extract-release-notes.mjs for GitHub release notes.
 
 ## 0.5.16
 
+- feat(spinner): the "thinking" status now uses Whimsical Microcopy that escalates with wait time (`thinking...` → `still thinking...` → `brewing something good...` → `almost there...` → `worth the wait...`) instead of one static label; documented as a design principle in `DESIGN.md`
 - feat(clear): /clear now starts a genuinely fresh session like /new — it returns no transcript messages and is not recorded in prompt history, so neither the command nor its echo lands in the new session (the old session stays untouched and resumable via /resume); description updated to "Start a new session with empty context; loops carry over, and the old one stays in /resume"
 - chore(logo): removed the Opus 1M merge notice from under the welcome logo (and its seen-count config field); the voice-mode notice no longer waits for it
 - feat(prompt): slash-command palette now shows a scroll hint under the visible window (`↑ N more  ↓ N more`, each side only when items are hidden on that side) so it is obvious the list continues above/below; applies to inline suggestions and the fullscreen overlay alike

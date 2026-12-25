@@ -17,6 +17,13 @@ style so every slash command, screen, and dialog feels like part of the same app
   and the currently selected item are `bold` (and colored when they carry status).
 - **Responsive width.** Read `useTerminalSize()` and clamp content width; never hardcode a screen
   width that can overflow narrow terminals.
+- **Whimsical Microcopy.** Small status copy (spinners, wait/stall hints, empty states) keeps a
+  light, human, slightly silly voice instead of flat system text: escalate reassurance with wait
+  time (`thinking...` → `still thinking...` → `brewing something good...` → `almost there...` →
+  `worth the wait...`) rather than stacking timers, and keep verbs playful
+  (`src/constants/spinnerVerbs.ts`). Never whimsical about errors, permissions, or destructive
+  actions — those stay plain and exact. See `THINKING_QUOTES` in
+  `src/components/Spinner/SpinnerAnimationRow.tsx`.
 
 ## Command types & rendering
 
