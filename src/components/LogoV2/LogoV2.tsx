@@ -24,7 +24,6 @@ import { isEnvTruthy } from 'src/utils/settings/envUtils.js';
 import { getStartupPerfLogPath, isDetailedProfilingEnabled } from 'src/utils/telemetry/startupProfiler.js';
 import { EmergencyTip } from './EmergencyTip.js';
 import { VoiceModeNotice } from './VoiceModeNotice.js';
-import { Opus1mMergeNotice } from './Opus1mMergeNotice.js';
 import { Announcements } from './Announcements.js';
 import { feature } from 'bun:bundle';
 
@@ -188,7 +187,7 @@ export function LogoV2() {
     if ($[15] === Symbol.for("react.memo_cache_sentinel")) {
       t11 = <CondensedLogo />;
       t12 = <VoiceModeNotice />;
-      t13 = <><Opus1mMergeNotice /><Announcements /></>;
+      t13 = <Announcements />;
       t14 = ChannelsNoticeModule && <ChannelsNoticeModule.ChannelsNotice />;
       t15 = isDebugMode() && <Box paddingLeft={2} flexDirection="column"><Text color="warning">Debug mode enabled</Text><Text dimColor={true}>Logging to: {isDebugToStdErr() ? "stderr" : getDebugLogPath()}</Text></Box>;
       t16 = <EmergencyTip />;
@@ -298,7 +297,7 @@ export function LogoV2() {
     let t16;
     if ($[37] === Symbol.for("react.memo_cache_sentinel")) {
       t14 = <VoiceModeNotice />;
-      t15 = <><Opus1mMergeNotice /><Announcements /></>;
+      t15 = <Announcements />;
       t16 = ChannelsNoticeModule && <ChannelsNoticeModule.ChannelsNotice />;
       $[37] = t14;
       $[38] = t15;
@@ -459,7 +458,7 @@ export function LogoV2() {
   let t34;
   if ($[75] === Symbol.for("react.memo_cache_sentinel")) {
     t29 = <VoiceModeNotice />;
-    t30 = <><Opus1mMergeNotice /><Announcements /></>;
+    t30 = <Announcements />;
     t31 = ChannelsNoticeModule && <ChannelsNoticeModule.ChannelsNotice />;
     t32 = isDebugMode() && <Box paddingLeft={2} flexDirection="column"><Text color="warning">Debug mode enabled</Text><Text dimColor={true}>Logging to: {isDebugToStdErr() ? "stderr" : getDebugLogPath()}</Text></Box>;
     t33 = <EmergencyTip />;

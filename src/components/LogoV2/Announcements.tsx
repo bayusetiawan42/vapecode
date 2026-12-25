@@ -136,7 +136,7 @@ function StyledTitle({ title, colorName, theme }: { title: string; colorName: st
 
 /**
  * Global announcements (fetches/announce.fetches) + new-version notice,
- * rendered under the welcome/logo in the same slot as Opus1mMergeNotice.
+ * rendered under the welcome/logo.
  * Reads only the in-memory cache (populated by setup.ts), so it never
  * blocks or re-renders on network completion this session.
  */
