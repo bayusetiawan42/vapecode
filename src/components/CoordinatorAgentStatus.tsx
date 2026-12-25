@@ -9,7 +9,7 @@ import { c as _c } from "react/compiler-runtime";
 
 import figures from 'figures';
 import * as React from 'react';
-import { FILLED_CIRCLE, PAUSE_ICON, PLAY_ICON, WHITE_CIRCLE } from '../constants/figures.js';
+import { FILLED_CIRCLE, PAUSE_ICON, WHITE_CIRCLE } from '../constants/figures.js';
 import { useTerminalSize } from '../hooks/useTerminalSize.js';
 import { stringWidth } from '../ink/stringWidth.js';
 import { Box, Text, wrapText } from '../ink.js';
@@ -356,7 +356,7 @@ function AgentLine(t0) {
   const prefix = highlighted ? figures.pointer + " " : "  ";
   const bullet = isViewed ? FILLED_CIRCLE : WHITE_CIRCLE;
   const dim = !highlighted && !isViewed;
-  const sep = isRunning ? PLAY_ICON : PAUSE_ICON;
+  const sep = isRunning ? "" : PAUSE_ICON;
   const rawTypePart = task.agentType ? `${sanitizePanelText(task.agentType)} ` : "";
   const rawNamePart = name ? `${name}: ` : "";
   // Official 2.1.281: show the user's rebound footer:close key, not "x".
