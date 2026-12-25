@@ -60,12 +60,12 @@ export function ClawdPressure({ successRate }: { successRate: number }) {
 
 /** User-friendly quote for a completion band (retries already counted in). */
 export function pressureQuote(successRate: number, total: number): string {
-  if (total === 0) return 'No requests yet — send one to see how it goes.'
+  if (total === 0) return 'No requests yet. Send one to see how it goes.'
   const rate = clamp01(successRate)
-  if (rate >= 0.95) return 'Smooth sailing — everything is getting through.'
+  if (rate >= 0.95) return 'Smooth sailing. Everything is getting through.'
   if (rate >= 0.8) return 'Mostly smooth, with an occasional retry.'
   if (rate >= 0.6) return 'The traffic seems to be busy right now…'
-  if (rate >= 0.4) return 'Routes are struggling — many requests need retries.'
-  if (rate >= 0.2) return 'Heavy limits — most requests need a new route first.'
-  return 'Rough weather — most requests are not getting through yet.'
+  if (rate >= 0.4) return 'Routes are struggling. Many requests need retries.'
+  if (rate >= 0.2) return 'Heavy limits. Most requests need a new route first.'
+  return 'Rough weather. Most requests are not getting through yet.'
 }

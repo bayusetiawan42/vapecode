@@ -287,7 +287,7 @@ export function ExitPlanModePermissionRequest({
       });
       onDone();
       onReject();
-      toolUseConfirm.onReject('Plan being refined via Ultraplan — please wait for the result.');
+      toolUseConfirm.onReject('Plan being refined via Ultraplan. Please wait for the result.');
       void launchUltraplan({
         blurb: '',
         seedPlan: currentPlan,

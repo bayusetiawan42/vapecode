@@ -22,7 +22,7 @@ export function CostThresholdDialog(t0) {
   if ($[1] === Symbol.for("react.memo_cache_sentinel")) {
     t2 = [{
       value: "ok",
-      label: "Got it, thanks!"
+      label: "Got it"
     }];
     $[1] = t2;
   } else {

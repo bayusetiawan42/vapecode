@@ -299,7 +299,7 @@ export function ConsoleOAuthFlow({
             <Text dimColor>
               Browser didn&apos;t open? Use the url below to sign in{' '}
             </Text>
-            {urlCopied ? <Text color="success">(Copied!)</Text> : <Text dimColor>
+            {urlCopied ? <Text color="success">(Copied)</Text> : <Text dimColor>
                 <KeyboardShortcutHint shortcut="c" action="copy" parens />
               </Text>}
           </Box>

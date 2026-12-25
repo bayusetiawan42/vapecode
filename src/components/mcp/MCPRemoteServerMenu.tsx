@@ -355,7 +355,7 @@ export function MCPRemoteServerMenu({
                 If your browser doesn&apos;t open automatically, copy this URL
                 manually{' '}
               </Text>
-              {urlCopied ? <Text color="success">(Copied!)</Text> : <Text dimColor>
+              {urlCopied ? <Text color="success">(Copied)</Text> : <Text dimColor>
                   <KeyboardShortcutHint shortcut="c" action="copy" parens />
                 </Text>}
             </Box>
@@ -395,7 +395,7 @@ export function MCPRemoteServerMenu({
                 If your browser doesn&apos;t open automatically, copy this URL
                 manually{' '}
               </Text>
-              {urlCopied ? <Text color="success">(Copied!)</Text> : <Text dimColor>
+              {urlCopied ? <Text color="success">(Copied)</Text> : <Text dimColor>
                   <KeyboardShortcutHint shortcut="c" action="copy" parens />
                 </Text>}
             </Box>
@@ -425,7 +425,7 @@ export function MCPRemoteServerMenu({
                     If your browser didn&apos;t open automatically, copy this
                     URL manually{' '}
                   </Text>
-                  {urlCopied ? <Text color="success">(Copied!)</Text> : <Text dimColor>
+                  {urlCopied ? <Text color="success">(Copied)</Text> : <Text dimColor>
                       <KeyboardShortcutHint shortcut="c" action="copy" parens />
                     </Text>}
                 </Box>

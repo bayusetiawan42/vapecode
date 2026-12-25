@@ -332,7 +332,7 @@ function TranscriptModeFooter(t0) {
   const toggleShortcut = useShortcutDisplay("app:toggleTranscript", "Global", "ctrl+o");
   const showAllShortcut = useShortcutDisplay("transcript:toggleShowAll", "Transcript", "ctrl+e");
   const liveStreamShortcut = useShortcutDisplay("transcript:toggleLiveStream", "Transcript", "ctrl+b");
-  const liveHint = ` · ${liveStreamShortcut} ${liveStream ? "live stream on — " + liveStreamShortcut + " to freeze" : "to stream live"}`;
+  const liveHint = ` · ${liveStreamShortcut} ${liveStream ? "live stream on: " + liveStreamShortcut + " to freeze" : "to stream live"}`;
   const t2 = searchBadge ? " \xB7 n/N to navigate" : virtualScroll ? ` · ${figures.arrowUp}${figures.arrowDown} scroll · home/end top/bottom${liveHint}` : suppressShowAll ? liveHint : ` · ${showAllShortcut} to ${showAllInTranscript ? "collapse" : "show all"}${liveHint}`;
   let t3;
   if ($[0] !== t2 || $[1] !== toggleShortcut) {
@@ -1653,7 +1653,7 @@ export function REPL({
     if (wt.creationDurationMs < 15_000) return;
     worktreeTipShownRef.current = true;
     const secs = Math.round(wt.creationDurationMs / 1000);
-    setMessages(prev => [...prev, createSystemMessage(`Worktree creation took ${secs}s. For large repos, set \`worktree.sparsePaths\` in .claude/settings.json to check out only the directories you need — e.g. \`{"worktree": {"sparsePaths": ["src", "packages/foo"]}}\`.`, 'info')]);
+    setMessages(prev => [...prev, createSystemMessage(`Worktree creation took ${secs}s. For large repos, set \`worktree.sparsePaths\` in .claude/settings.json to check out only the directories you need (e.g. \`{"worktree": {"sparsePaths": ["src", "packages/foo"]}}\`).`, 'info')]);
   }, [setMessages]);
 
   // Hide spinner when the only in-progress tool is Sleep
@@ -2328,7 +2328,7 @@ export function REPL({
     const reason = SandboxManager.getSandboxUnavailableReason();
     if (!reason) return;
     if (SandboxManager.isSandboxRequired()) {
-      process.stderr.write(`\nError: sandbox required but unavailable: ${reason}\n` + `  sandbox.failIfUnavailable is set — refusing to start without a working sandbox.\n\n`);
+      process.stderr.write(`\nError: sandbox required but unavailable: ${reason}\n` + `  sandbox.failIfUnavailable is set, refusing to start without a working sandbox.\n\n`);
       gracefulShutdownSync(1, 'other');
       return;
     }

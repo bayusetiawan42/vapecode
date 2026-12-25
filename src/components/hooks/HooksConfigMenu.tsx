@@ -556,7 +556,7 @@ export function HooksConfigMenu(t0) {
   }
 }
 function _temp6() {
-  return <Text>Esc to close</Text>;
+  return <Text>Esc to go back</Text>;
 }
 function _temp5(sum, hooks) {
   return sum + hooks.length;

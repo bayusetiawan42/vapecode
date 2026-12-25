@@ -2,6 +2,7 @@ import React, { useCallback, useState } from 'react';
 import { type AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS, logEvent } from 'src/services/analytics/index.js';
 import { setupTerminal, shouldOfferTerminalSetup } from '../commands/terminalSetup/terminalSetup.js';
 import { useExitOnCtrlCDWithKeybindings } from '../hooks/useExitOnCtrlCDWithKeybindings.js';
+import { useTerminalSize } from '../hooks/useTerminalSize.js';
 import { Box, Link, Newline, Text, useTheme } from '../ink.js';
 import { useKeybindings } from '../keybindings/useKeybinding.js';
 import { env } from '../utils/settings/env.js';
@@ -26,6 +27,8 @@ export function Onboarding({
 }: Props): React.ReactNode {
   const [currentStepIndex, setCurrentStepIndex] = useState(0);
   const [theme, setTheme] = useTheme();
+  const { columns } = useTerminalSize();
+  const contentWidth = Math.min(70, Math.max(24, columns - 4));
   const showConnectStep = !isOpenCodeAuthBypassed();
   function goToNextStep() {
     if (currentStepIndex < steps.length - 1) {
@@ -56,7 +59,7 @@ export function Onboarding({
     </Box>;
   const securityStep = <Box flexDirection="column" gap={1} paddingLeft={1}>
       <Text bold>Security notes:</Text>
-      <Box flexDirection="column" width={70}>
+      <Box flexDirection="column" width={contentWidth}>
         {/**
          * OrderedList misnumbers items when rendering conditionally,
          * so put all items in the if/else
@@ -116,7 +119,7 @@ export function Onboarding({
       id: 'terminal-setup',
       component: <Box flexDirection="column" gap={1} paddingLeft={1}>
           <Text bold>Use Claude Code&apos;s terminal setup?</Text>
-          <Box flexDirection="column" width={70} gap={1}>
+          <Box flexDirection="column" width={contentWidth} gap={1}>
             <Text>
               For the optimal coding experience, enable the recommended settings
               <Newline />

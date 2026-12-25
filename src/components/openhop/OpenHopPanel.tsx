@@ -61,24 +61,24 @@ function modeLabel(mode: OpenHopStats['rotationMode']): string {
  */
 function humanStatus(stats: OpenHopStats): { text: string; color: keyof Theme } {
   if (!stats.enabled) {
-    return { text: 'OpenHop off — requests go direct (free-limit rotation disabled)', color: 'warning' }
+    return { text: 'OpenHop off: requests go direct (free-limit rotation disabled)', color: 'warning' }
   }
   if (!stats.gatewayUrl) {
     return { text: 'Starting the local gateway…', color: 'subtle' }
   }
   if (stats.proxyAvailable === false) {
-    return { text: 'Proxy unreachable — falling back to direct connection', color: 'warning' }
+    return { text: 'Proxy unreachable, falling back to direct connection', color: 'warning' }
   }
   if (stats.activeTransport === 'tor') {
-    return { text: 'Connected via Tor — WARP quota used up, still working in the background', color: 'warning' }
+    return { text: 'Connected via Tor. WARP quota used up, still working in the background', color: 'warning' }
   }
   if (stats.rotationMode === 'tor') {
     return { text: 'Connected via Tor', color: 'success' }
   }
   if (stats.lastGiveupReason) {
-    return { text: 'All routes hit the free limit — try again shortly', color: 'error' }
+    return { text: 'All routes hit the free limit. Try again shortly', color: 'error' }
   }
-  return { text: 'Connected via WARP — healthy', color: 'success' }
+  return { text: 'Connected via WARP (healthy)', color: 'success' }
 }
 
 function Stat({
@@ -218,7 +218,7 @@ function OpenHopStatsTab(): React.ReactNode {
               ? 'not checked yet'
               : stats.proxyAvailable
                 ? 'reachable'
-                : 'unreachable — direct fallback'
+                : 'unreachable (direct fallback)'
           }
           color={stats.proxyAvailable ? 'success' : stats.proxyAvailable === false ? 'warning' : undefined}
         />
@@ -310,8 +310,8 @@ function OpenHopConfigTab(): React.ReactNode {
         saveGlobalConfig(current => ({ ...current, openhopTurboMode: want }))
         setMessage(
           want
-            ? 'Turbo on — when a free limit hits, OpenHop keeps trying new routes until it works.'
-            : 'Turbo off — OpenHop gives up after a few tries and shows the limit error.',
+            ? 'Turbo on: when a free limit hits, OpenHop keeps trying new routes until it works.'
+            : 'Turbo off: OpenHop gives up after a few tries and shows the limit error.',
         )
       } else if (target === 'torFallback') {
         if (!torAvailable) {
@@ -322,7 +322,7 @@ function OpenHopConfigTab(): React.ReactNode {
         saveGlobalConfig(current => ({ ...current, openhopTorFallback: want }))
         setMessage(
           want
-            ? 'Tor fallback on — if WARP runs out, requests continue over Tor while WARP recovers.'
+            ? 'Tor fallback on: if WARP runs out, requests continue over Tor while WARP recovers.'
             : 'Tor fallback off.',
         )
       }
@@ -350,7 +350,7 @@ function OpenHopConfigTab(): React.ReactNode {
       if (selected === 'resetCache') {
         if (!resetArmed) {
           setResetArmed(true)
-          setMessage('This forgets every route that already hit the free limit — they will be tried again and may fail again. Press Enter to confirm.')
+          setMessage('This forgets every route that already hit the free limit. They will be tried again and may fail again. Press Enter to confirm.')
           return
         }
         if (busy) return
@@ -358,9 +358,9 @@ function OpenHopConfigTab(): React.ReactNode {
         setMessage('Resetting…')
         void resetOpenHopCache()
           .then(() => {
-            setMessage('Done — OpenHop will treat every route as fresh again.')
+            setMessage('Done. OpenHop will treat every route as fresh again.')
           })
-          .catch(() => setMessage('Reset failed — details are in the Logs tab.'))
+          .catch(() => setMessage('Reset failed. Details are in the Logs tab.'))
           .finally(() => {
             setBusy(false)
             setResetArmed(false)
@@ -550,8 +550,8 @@ export function OpenHopPanel({ onDone, context }: Props): React.ReactNode {
         <Box paddingLeft={2} marginTop={1}>
           <Text dimColor>
             {selectedTab === 'Config'
-              ? '←/→ tabs · ↑/↓ choose · Space/Enter toggle · Enter/Esc to close'
-              : '←/→ tabs · ↑/↓ scroll · r refresh · Enter/Esc to close'}
+              ? '←/→ tabs · ↑/↓ choose · Space/Enter toggle · Enter/Esc to go back'
+              : '←/→ tabs · ↑/↓ scroll · r refresh · Enter/Esc to go back'}
           </Text>
         </Box>
       )}

@@ -243,7 +243,7 @@ export function OpenCodeSignIn({
         <Spinner />
         <Text>Waiting for authorization…</Text>
         {urlCopied ? (
-          <Text color="success">(Copied!)</Text>
+          <Text color="success">(Copied)</Text>
         ) : (
           <Text dimColor>
             <KeyboardShortcutHint shortcut="c" action="copy URL" parens />
