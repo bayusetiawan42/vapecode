@@ -230,6 +230,20 @@ export async function translateUpstreamError(response: Response): Promise<Respon
     (typeof parsed?.message === 'string' && parsed.message) ||
     (text && text.trim().slice(0, 2000)) ||
     `Upstream request failed with HTTP ${response.status}`
+  // A 503 from the gateway almost always means the provider behind it is
+  // momentarily unavailable (model endpoint down, restarting, or under
+  // maintenance) — not a Vapecode problem. Say so in plain words instead of
+  // forwarding the upstream's terse "Endpoint is unavailable" verbatim, so
+  // users don't read it as a Vapecode failure and give up on the tool.
+  if (response.status === 503) {
+    const upstreamDetail =
+      (typeof error?.message === 'string' && error.message) ||
+      (typeof parsed?.message === 'string' && parsed.message) ||
+      ''
+    message =
+      'The model provider is temporarily unavailable — its servers may be restarting or under maintenance right now. This is on the provider side, not a Vapecode problem: wait a moment and retry, or switch to another model.' +
+      (upstreamDetail ? ` (Upstream said: ${upstreamDetail})` : '')
+  }
   if (isUpstreamModelNotFound(response.status, parsed, error, message)) {
     message += ' Run `vapecode models refresh` if this model was recently removed or renamed.'
   }

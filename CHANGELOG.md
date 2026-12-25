@@ -12,6 +12,7 @@ scripts/release/extract-release-notes.mjs for GitHub release notes.
 
 ## Unreleased
 
+- fix(errors): an upstream 503 ("Endpoint is unavailable") is now shown as a provider-side outage — "The model provider is temporarily unavailable — its servers may be restarting or under maintenance right now. This is on the provider side, not a Vapecode problem: wait a moment and retry, or switch to another model" (with the upstream detail kept in parentheses) — instead of forwarding the gateway's terse wording verbatim, which read like a Vapecode failure
 - fix(webfetch): WebFetch no longer preflights every new domain against Anthropic's `api.anthropic.com/api/web/domain_info` blocklist (removed, along with the `skipWebFetchPreflight` setting and its init telemetry field) — that check only ever reflected Anthropic's own scraping policy, leaked every fetched hostname to Anthropic, and fail-closed killed the fetch whenever the endpoint was unreachable; per-domain permission prompts remain the gate
 - fix(api-errors): generic 401/403s no longer say "Please run /login" (a command vapecode does not have) — the provider's own message is shown as-is, so bridge hints like "No credentials found … Configure it in OpenCode or set …" read correctly
 - fix(subagent-view): subagent panel bullets now use a width-matched pair — filled `●` (agent being viewed) / unfilled `○` (background agents) — replacing the previous `⏺`/`◯` mix whose unicode widths disagreed across states and platforms, shifting row alignment between viewed and unviewed rows
