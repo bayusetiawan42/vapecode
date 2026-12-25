@@ -1,12 +1,14 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { lookup as dnsLookup } from 'node:dns/promises'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, truncateSync } from 'node:fs'
 import { createServer, request as httpRequest, type Server } from 'node:http'
 import net from 'node:net'
 import { connect as tlsConnect } from 'node:tls'
+import { join } from 'node:path'
 import { fetch as undiciFetch, ProxyAgent, type Dispatcher } from 'undici'
 import { fastHopEnabled, findWarpCli, hopWarpFast, hopWarpOnce, repairWarpConnection } from './warp.js'
 import { hopTorOnce, parseHostPort, torControlAddress } from './tor.js'
-import { burnedBlockCount, isBurnedBlock, markBurnedBlock, mergeBurnedBlocks, normalizeEgressBlock, parseCloudflareTrace, type EgressIdentity } from './identity.js'
+import { burnedBlockCount, clearBurnedBlocks, isBurnedBlock, markBurnedBlock, mergeBurnedBlocks, normalizeEgressBlock, openHopRootDir, openHopStateDir, parseCloudflareTrace, type EgressIdentity } from './identity.js'
 import { markPoolEntryBurned, mineEgress, pickFreshEgress, refillPool, verifyPoolEndpointBlock } from './pool.js'
 import {
   paceForBlock,
@@ -24,7 +26,13 @@ import {
   startPredictiveLoop,
   stopPredictiveLoop,
 } from './predictive.js'
-import { getBrokerClient } from './broker.js'
+import {
+  acquireBrokerLease,
+  brokerEnabled,
+  getBrokerClient,
+  releaseBrokerLease,
+  type BrokerLeaseHandle,
+} from './broker.js'
 import { getGlobalConfig } from '../../utils/settings/config.js'
 
 const DEFAULT_WARP_SOCKS = '127.0.0.1:40000'
@@ -119,6 +127,8 @@ export interface OpenHopStats {
   gatewayPort?: number
   startedAt: number
   rotationMode: 'warp' | 'tor' | 'none'
+  /** Transport traffic currently rides (Tor safety net state). */
+  activeTransport?: 'warp' | 'tor'
   proxyAddress?: string
   proxyAvailable: boolean | undefined
   warpCliFound: boolean
@@ -171,6 +181,10 @@ const hopStats = {
   coalescedWaits: 0,
   rotationsSucceeded: 0,
   rotationsFailed: 0,
+  /** Terminal user-visible outcomes: fetches that ultimately succeeded
+   * (including after retries) vs fetches that surfaced an error. */
+  userSuccesses: 0,
+  userFailures: 0,
   lastRequestAt: undefined as number | undefined,
   lastLimitAt: undefined as number | undefined,
   lastRotationAt: undefined as number | undefined,
@@ -179,11 +193,64 @@ const hopStats = {
   recent: [] as OpenHopEvent[],
 }
 
+/** Persistent OpenHop log: ~/.vapecode/openhop.log, capped at 1 MB. */
+export const OPENHOP_LOG_MAX_BYTES = 1024 * 1024
+const OPENHOP_LOG_KEEP_BYTES = 512 * 1024
+
+function openHopLogPath(): string {
+  return join(openHopRootDir(), 'openhop.log')
+}
+
+let logSizeCheckedAt = 0
+let logDirReady = false
+
+function appendOpenHopLog(line: string): void {
+  try {
+    if (!logDirReady) {
+      mkdirSync(openHopRootDir(), { recursive: true })
+      logDirReady = true
+    }
+    const path = openHopLogPath()
+    const now = Date.now()
+    // Size check is throttled: at most one stat per second on this hot path.
+    if (now - logSizeCheckedAt >= 1000) {
+      logSizeCheckedAt = now
+      try {
+        if (statSync(path).size >= OPENHOP_LOG_MAX_BYTES) {
+          // Keep the newest tail so the file self-heals under the cap.
+          const tail = readFileSync(path, 'utf8').slice(-OPENHOP_LOG_KEEP_BYTES)
+          truncateSync(path, 0)
+          appendFileSync(path, tail.endsWith('\n') ? tail : `${tail}\n`)
+        }
+      } catch {
+        // Missing file: append creates it below.
+      }
+    }
+    appendFileSync(path, `${line}\n`)
+  } catch {
+    // Logging must never break a request.
+  }
+}
+
+/** Read the tail of the persistent OpenHop log for the /openhop Logs tab. */
+export function readOpenHopLogTail(maxBytes = OPENHOP_LOG_KEEP_BYTES): string {
+  try {
+    const path = openHopLogPath()
+    if (!existsSync(path)) return ''
+    const text = readFileSync(path, 'utf8')
+    return text.length > maxBytes ? text.slice(-maxBytes) : text
+  } catch {
+    return ''
+  }
+}
+
 function recordEvent(kind: OpenHopEventKind, message: string): void {
-  hopStats.recent.push({ at: Date.now(), kind, message })
+  const at = Date.now()
+  hopStats.recent.push({ at, kind, message })
   if (hopStats.recent.length > RECENT_EVENT_LIMIT) {
     hopStats.recent.splice(0, hopStats.recent.length - RECENT_EVENT_LIMIT)
   }
+  appendOpenHopLog(`[${new Date(at).toISOString()}] ${kind.padEnd(8)} ${message}`)
   if (kind === 'rotation' || kind === 'limit' || kind === 'error') {
     reportBrokerEvent(kind, message, lastEgressBlock)
   }
@@ -231,6 +298,15 @@ let lastGiveupReason: string | undefined
 let lastEgressBlock: string | undefined
 let cachedIdentity: EgressIdentity | undefined
 let cachedIdentityAt = 0
+/**
+ * Active transport for the safety-net state machine. `warp` is the normal
+ * path; `tor` means WARP egress is exhausted and traffic rides Tor while a
+ * background miner keeps hunting for a usable WARP block.
+ */
+let activeTransport: 'warp' | 'tor' = 'warp'
+let torSafetyTimer: ReturnType<typeof setTimeout> | undefined
+let torSafetyMinerInFlight = false
+let torSafetyActivatedAt = 0
 const IDENTITY_TTL_MS = 60_000
 
 function trackUpstream(socket: net.Socket): net.Socket {
@@ -288,6 +364,39 @@ function explicitRotationMode(): 'warp' | 'tor' | 'none' | undefined {
   return undefined
 }
 
+export function isOpenHopTorFallbackEnabled(): boolean {
+  const raw = process.env.VAPECODE_OPENHOP_TOR_FALLBACK?.trim().toLowerCase()
+  if (raw === '0' || raw === 'false' || raw === 'off') return false
+  if (raw === '1' || raw === 'true' || raw === 'on') return true
+  try {
+    return getGlobalConfig().openhopTorFallback === true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Transport traffic currently rides. The safety-net state machine owns this
+ * once Tor fallback is enabled and activated; an explicit rotation mode
+ * (env/config tor) always wins over the state machine. The
+ * TOR_CONTROL-implies-tor rule is deliberately NOT an explicit user choice
+ * when WARP is installed and fallback is on — that combination means
+ * "WARP primary, Tor available", which is exactly the safety-net setup.
+ */
+function safetyNetEligible(): boolean {
+  if (!isOpenHopTorFallbackEnabled()) return false
+  const raw = process.env.VAPECODE_OPENHOP_ROTATION?.trim().toLowerCase()
+  if (raw) return false
+  return activeTransport === 'tor' || Boolean(findWarpCli())
+}
+
+function effectiveTransport(): 'warp' | 'tor' {
+  const explicit = explicitRotationMode()
+  if (explicit === 'tor' && !safetyNetEligible()) return 'tor'
+  if (explicit === 'warp') return 'warp'
+  return activeTransport
+}
+
 export function resolveEgressProxyAddresses(): string[] {
   const explicit = explicitProxyAddress()
   if (explicit) {
@@ -297,7 +406,10 @@ export function resolveEgressProxyAddresses(): string[] {
       .filter(Boolean)
     if (list.length > 0) return list
   }
-  return [rotationMode() === 'tor' ? DEFAULT_TOR_SOCKS : defaultWarpSocks()]
+  // No explicit proxy: the active transport decides. This is what makes the
+  // Tor safety net carry real traffic instead of only hopping Tor circuits
+  // while requests still leave via WARP.
+  return [effectiveTransport() === 'tor' ? DEFAULT_TOR_SOCKS : defaultWarpSocks()]
 }
 
 export function resolveEgressProxyAddress(): string {
@@ -685,7 +797,25 @@ async function recoverWarpProxy(
       'proxy',
       `WARP proxy ${proxyAddress} unavailable — restoring WARP connection`,
     )
+    // Repair disconnects/reconnects the host-global tunnel, so outside an
+    // ongoing rotation it must hold the same broker lease as rotation and
+    // pool refill. During a rotation the rotator already holds that lease
+    // in this process ({fromRotation}), so no second acquisition happens.
+    // Contention is a deferral, not a failure: it must not arm the repair
+    // cooldown below.
+    let lease: BrokerLeaseHandle | undefined
+    let contended = false
     try {
+      if (!opts?.fromRotation) {
+        const leaseResult = await acquireBrokerLease('warp-repair', 120_000)
+        if (leaseResult.status === 'acquired') {
+          lease = leaseResult.handle
+        } else if (leaseResult.status === 'contended') {
+          contended = true
+          throw new Error('another session is rotating/repairing the egress right now')
+        }
+        // disabled/unavailable: proceed unleased (fail-open).
+      }
       const result = await repairWarpConnection({
         forceReconnect,
         proxyPort: 40000,
@@ -702,12 +832,16 @@ async function recoverWarpProxy(
       recordEvent('proxy', `WARP proxy ${proxyAddress} restored`)
       return true
     } catch (error: any) {
-      warpRecoveryCooldownUntil = Date.now() + WARP_RECOVERY_COOLDOWN_MS
+      if (!contended) {
+        warpRecoveryCooldownUntil = Date.now() + WARP_RECOVERY_COOLDOWN_MS
+      }
       recordEvent(
         'proxy',
         `WARP proxy ${proxyAddress} repair failed: ${error?.message ?? String(error)}`,
       )
       return false
+    } finally {
+      await releaseBrokerLease(lease)
     }
   })()
   warpRecoveryPromise = attempt
@@ -1640,13 +1774,22 @@ async function waitForEgressProxy(
 
 function rotationMode(): 'warp' | 'tor' | 'none' {
   const explicit = explicitRotationMode()
-  if (explicit) return explicit
+  // A ROTATION env choice always wins. The TOR_CONTROL-implied 'tor' only
+  // counts as a choice when the safety net is not eligible (no fallback,
+  // or WARP not installed) — otherwise TOR_CONTROL merely means "Tor is
+  // available as the safety net".
+  const rotationEnvChosen = Boolean(process.env.VAPECODE_OPENHOP_ROTATION?.trim())
+  if (explicit && (rotationEnvChosen || !safetyNetEligible())) return explicit
+  if (explicit === 'none') return 'none'
   const explicitAddress = explicitProxyAddress()
   if (explicitAddress) {
     const { port } = parseHostPort(explicitAddress, 40000)
     if (port === 9050 || port === 9150) return 'tor'
   }
-  return 'warp'
+  // The safety-net state machine: once Tor is activated, rotations hop Tor
+  // circuits (the miner hops WARP separately, under its own lease).
+  if (safetyNetEligible()) return activeTransport
+  return effectiveTransport()
 }
 
 function torControlConfigured(): boolean {
@@ -1745,6 +1888,35 @@ function applyFreshEgress(): void {
   rotationEpoch += 1
 }
 
+/**
+ * Adopt `identity` as the known current egress: cache + block together, so
+ * the three globals never drift apart. Every rotation/switch/probe site
+ * goes through here (lastEgressBlock is derived state, never set ad hoc).
+ */
+function setCurrentEgressIdentity(identity: EgressIdentity | undefined): string {
+  if (!identity) {
+    cachedIdentity = undefined
+    cachedIdentityAt = 0
+    lastEgressBlock = undefined
+    return ''
+  }
+  const block = normalizeEgressBlock(identity.address)
+  cachedIdentity = identity
+  cachedIdentityAt = Date.now()
+  lastEgressBlock = block || undefined
+  return block
+}
+
+/** Shared epilogue for every successful rotation/switch path. */
+function noteRotationSucceeded(previousBlock: string | undefined): void {
+  lastRotationOutcome = 'rotated'
+  lastRotationError = undefined
+  lastFailedRotationAt = 0
+  hopStats.rotationsSucceeded += 1
+  hopStats.lastRotationAt = Date.now()
+  recordRotation(previousBlock ?? lastEgressBlock ?? '')
+}
+
 function probeDisabled(): boolean {
   const raw = process.env.VAPECODE_OPENHOP_PROBE?.trim().toLowerCase()
   return raw === '0' || raw === 'false' || raw === 'off'
@@ -1761,10 +1933,6 @@ function envDisabled(name: string): boolean {
   )
 }
 
-function brokerEnabled(): boolean {
-  return !envDisabled('VAPECODE_OPENHOP_BROKER')
-}
-
 function poolEnabled(): boolean {
   return !envDisabled('VAPECODE_OPENHOP_POOL')
 }
@@ -1772,6 +1940,8 @@ function poolEnabled(): boolean {
 function predictiveEnabled(): boolean {
   return !envDisabled('VAPECODE_OPENHOP_PREDICTIVE')
 }
+
+type BrokerClient = Awaited<ReturnType<typeof getBrokerClient>>
 
 /** Forward the meaningful events into the shared broker ring (best effort). */
 function reportBrokerEvent(kind: string, message: string, block?: string): void {
@@ -1802,9 +1972,11 @@ const POOL_REFILL_IDLE_WAIT_MS = 30_000
  * Background refill of the mined-egress pool; bounded, single-flight, unref'd.
  * Refill hops WARP directly (bypassing the single-flight rotation), so it must
  * only run when no fetch is in flight — a hop under a live request severs its
- * tunnel. The timer re-checks until an idle window appears (the fetch that
- * just rotated retries immediately after a successful rotation), then gives
- * up; the next rotation re-arms it.
+ * tunnel. The broker lease itself is acquired inside refillPool (the only
+ * lease owner for this path; acquiring here too would self-contend). The
+ * timer re-checks until an idle window appears (the fetch that just rotated
+ * retries immediately after a successful rotation), then gives up; the next
+ * rotation re-arms it.
  */
 function schedulePoolRefill(delayMs = 250): void {
   if (!poolEnabled()) return
@@ -1848,17 +2020,39 @@ async function tryBufferedEgressSwitch(
     standby.block !== currentBlock &&
     !isBurnedBlock(standby.block)
   ) {
+    // Re-probe before adopting: the standby was prepared earlier (possibly
+    // by another process/process lifetime) and the shared tunnel may have
+    // moved since. Only adopt when the live egress really is the standby
+    // block; anything else means the standby is stale and the live rotation
+    // path must handle this attempt. A fresh cached identity answers this
+    // without spending a probe.
+    if (!probeDisabled()) {
+      const cachedBlock =
+        cachedIdentity && Date.now() - cachedIdentityAt < IDENTITY_TTL_MS
+          ? normalizeEgressBlock(cachedIdentity.address)
+          : ''
+      const probedBlock =
+        cachedBlock ||
+        (await probeEgressIdentity(signal)
+          .then(identity => normalizeEgressBlock(identity?.address))
+          .catch(() => ''))
+      if (probedBlock !== standby.block) {
+        recordEvent(
+          'rotation',
+          `Pre-warmed standby ${standby.block} is stale (live egress ${probedBlock || 'unknown'}) — skipping switch`,
+        )
+        return false
+      }
+    }
     // Adopt the standby identity as the known current block. The actual
     // egress may still lag behind (WARP switch cadence), so the retry that
     // follows may briefly leave on the old address — upstream will answer
     // with FreeUsageLimitError again and the outer loop rotates for real.
     // Attributing that address now also means the next snapshot is correct.
     applyFreshEgress()
-    lastEgressBlock = standby.block
-    lastRotationError = undefined
-    hopStats.rotationsSucceeded += 1
-    hopStats.lastRotationAt = Date.now()
-    recordRotation(currentBlock ?? standby.block)
+    setCurrentEgressIdentity({ address: standby.address, warp: standby.warp, colo: standby.colo })
+    noteRotationSucceeded(currentBlock ?? standby.block)
+    recordBlockRequest(standby.block, 'ok')
     recordEvent('rotation', `Switched to pre-warmed standby egress ${standby.block}`)
     return true
   }
@@ -1884,11 +2078,9 @@ async function tryBufferedEgressSwitch(
   }
   poolEndpointOverride = entry.endpoint
   applyFreshEgress()
-  lastEgressBlock = entry.block
-  lastRotationError = undefined
-  hopStats.rotationsSucceeded += 1
-  hopStats.lastRotationAt = Date.now()
-  recordRotation(currentBlock ?? entry.block)
+  setCurrentEgressIdentity(entry)
+  noteRotationSucceeded(currentBlock ?? entry.block)
+  recordBlockRequest(entry.block, 'ok')
   recordEvent(
     'rotation',
     `Switched to pooled egress ${entry.block} (${entry.endpoint})`,
@@ -1952,7 +2144,6 @@ function joinSharedRotation(
   budgetScale: number,
   signal?: AbortSignal,
   burnBlock?: string,
-  burnEpoch?: number,
 ): Promise<boolean> {
   const shared = sharedRotation
   if (!shared) return Promise.resolve(false)
@@ -1960,10 +2151,9 @@ function joinSharedRotation(
   // Merge requirements: never shrink another waiter's deadline, and a
   // confirmed burn from ANY waiter blacklists the block *that waiter's
   // attempt actually used* — never the current global, which the shared
-  // rotation may already have moved past. A waiter whose epoch already
-  // moved (a concurrent rotation left its block behind) still burns its
-  // snapshot: that address really did answer with the free limit.
-  void burnEpoch
+  // rotation may already have moved past. (The waiter's epoch is not
+  // needed here: adopt-before-hop only ever applies to the originator,
+  // which is the path that did not coalesce.)
   shared.deadlineAt = Math.max(shared.deadlineAt, Date.now() + rotationBudgetMs(budgetScale))
   if (confirmedBurn && burnBlock) {
     markBurnedBlock(burnBlock)
@@ -2010,6 +2200,176 @@ function awaitSharedRotation(
   })
 }
 
+function torSafetyCanActivate(): boolean {
+  if (!safetyNetEligible()) return false
+  if (!torControlConfigured()) return false
+  if (isOpenHopDisabled()) return false
+  return true
+}
+
+function torSafetyProxyAddress(): string {
+  return explicitProxyAddress() ?? DEFAULT_TOR_SOCKS
+}
+
+function warpSafetyProxyAddress(): string {
+  return defaultWarpSocks()
+}
+
+/**
+ * Probe one proxy endpoint's egress identity through that endpoint (never
+ * the ambient default): block, warp status. Used by the safety-net miner
+ * to judge WARP candidates while traffic rides Tor.
+ */
+async function probeIdentityThroughProxy(proxyAddress: string): Promise<EgressIdentity | undefined> {
+  const deadline = Date.now() + probeBudgetMs()
+  for (const endpoint of traceEndpoints()) {
+    if (Date.now() >= deadline) break
+    // traceOnce resolves its socket via connectEgress(selectedProxyAddress);
+    // temporarily pin the override so the probe really goes through the
+    // candidate endpoint.
+    const saved = poolEndpointOverride
+    poolEndpointOverride = proxyAddress
+    try {
+      const body = await traceOnce(endpoint, undefined)
+      const identity = body ? parseCloudflareTrace(body) : undefined
+      if (identity) return identity
+    } catch {
+      // try next endpoint
+    } finally {
+      poolEndpointOverride = saved
+    }
+  }
+  return undefined
+}
+
+function scheduleTorSafetyMiner(delayMs = 2_000): void {
+  if (torSafetyTimer) return
+  torSafetyTimer = setTimeout(() => {
+    torSafetyTimer = undefined
+    void runTorSafetyMiner()
+  }, delayMs)
+  const timer = torSafetyTimer as unknown as { unref?: () => void }
+  timer?.unref?.()
+}
+
+/**
+ * While Tor carries traffic, keep hunting for a usable WARP block. Runs
+ * under the broker rotation lease (one hop at a time host-wide), only in
+ * idle windows, and never while fetches are in flight. A candidate is
+ * usable when its trace block differs from the Tor/current block, is not
+ * burned today, and WARP reports on — the same evidence the live rotation
+ * loop accepts. (GET /models proves nothing here: upstream serves the
+ * public catalog to burnt IPs too and never touches the per-IP limiter;
+ * only the next real inference proves remaining quota.)
+ */
+async function runTorSafetyMiner(): Promise<void> {
+  if (torSafetyMinerInFlight) return
+  if (activeTransport !== 'tor') return
+  if (hasInFlightFetches()) {
+    scheduleTorSafetyMiner(1_000)
+    return
+  }
+  torSafetyMinerInFlight = true
+  let flipped = false
+  try {
+    const leaseResult = await acquireBrokerLease('pool-refill', 120_000)
+    if (leaseResult.status === 'contended') {
+      scheduleTorSafetyMiner(2_000)
+      return
+    }
+    const lease = leaseResult.status === 'acquired' ? leaseResult.handle : undefined
+    try {
+      if (probeDisabled()) return
+      if (!findWarpCli()) return
+      const hop = await hopWarp()
+      if (!hop.ok) return
+      const warpProxy = warpSafetyProxyAddress()
+      const ready = await waitForEgressProxy(warpProxy)
+      if (!ready) return
+      const identity = await probeIdentityThroughProxy(warpProxy)
+      const block = normalizeEgressBlock(identity?.address)
+      if (!identity || !block) return
+      // Must genuinely be WARP egress: the probe path can fail over to Tor,
+      // whose fresh exit would otherwise masquerade as a usable WARP block.
+      if (identity.warp !== 'on' && identity.warp !== 'plus') return
+      if (block === lastEgressBlock) return
+      if (isBurnedBlock(block)) return
+      // Hysteresis: re-probe once after a short settle; only a stable,
+      // still-usable block flips traffic back to WARP.
+      await sleepMs(1_500)
+      if (activeTransport !== 'tor') return
+      const recheck = await probeIdentityThroughProxy(warpProxy)
+      const recheckBlock = normalizeEgressBlock(recheck?.address)
+      if (!recheck || (recheck.warp !== 'on' && recheck.warp !== 'plus')) return
+      if (!recheckBlock || recheckBlock !== block) return
+      if (isBurnedBlock(recheckBlock)) return
+      flipTransportToWarp(recheck)
+      flipped = true
+    } finally {
+      await releaseBrokerLease(lease)
+    }
+  } finally {
+    torSafetyMinerInFlight = false
+    // Keep hunting until WARP is usable again (or Tor stops being active).
+    if (!flipped && activeTransport === 'tor') {
+      scheduleTorSafetyMiner(3_000)
+    }
+  }
+}
+
+function flipTransportToWarp(identity: EgressIdentity): void {
+  paceClearanceForWarp()
+  activeTransport = 'warp'
+  applyFreshEgress()
+  setCurrentEgressIdentity(identity)
+  recordEvent(
+    'rotation',
+    `WARP egress usable again (${lastEgressBlock}) — flipped back from Tor safety net`,
+  )
+}
+
+function paceClearanceForWarp(): void {
+  // Switching transports drops pooled tunneled sockets via applyFreshEgress;
+  // nothing extra needed here beyond the epoch bump it already performs.
+}
+
+/**
+ * Activate the Tor safety net after WARP rotation gave up completely.
+ * Hops Tor once (fresh circuit) and probes through the Tor proxy; on
+ * success traffic switches to Tor and the WARP miner starts. Returns true
+ * when Tor is now carrying traffic.
+ */
+async function activateTorSafetyNet(): Promise<boolean> {
+  if (!torSafetyCanActivate()) return false
+  if (activeTransport === 'tor') return true
+  const hop = await hopTorOnce()
+  if (!hop.ok) {
+    recordEvent('error', `Tor safety hop failed: ${hop.output.slice(0, 120)}`)
+    return false
+  }
+  const torProxy = torSafetyProxyAddress()
+  const ready = await waitForEgressProxy(torProxy)
+  if (!ready) {
+    recordEvent('error', `Tor proxy (${torProxy}) not accepting connections after safety hop`)
+    return false
+  }
+  const identity = await probeIdentityThroughProxy(torProxy)
+  const block = normalizeEgressBlock(identity?.address)
+  activeTransport = 'tor'
+  torSafetyActivatedAt = Date.now()
+  applyFreshEgress()
+  if (identity && block) {
+    setCurrentEgressIdentity(identity)
+  }
+  noteRotationSucceeded(block)
+  recordEvent(
+    'rotation',
+    `Tor safety net active (${block || 'address unverified'}) — WARP miner keeping watch`,
+  )
+  scheduleTorSafetyMiner()
+  return true
+}
+
 async function rotateForFreeLimit(
   confirmedBurn = false,
   budgetScale = 1,
@@ -2022,7 +2382,7 @@ async function rotateForFreeLimit(
     return false
   }
   if (rotationPromise) {
-    return joinSharedRotation(confirmedBurn, budgetScale, signal, burnBlock, burnEpoch)
+    return joinSharedRotation(confirmedBurn, budgetScale, signal, burnBlock)
   }
   if (signal?.aborted) {
     lastRotationOutcome = 'deferred'
@@ -2053,33 +2413,23 @@ async function rotateForFreeLimit(
       // Cross-process rotation lease: the broker lets only one vapecode session
       // hop WARP at a time. If another session holds it, this caller reports no
       // rotation (its own loop retries/backs off) instead of stampeding the
-      // same WARP connection with parallel hops.
-      const holder = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`
-      let broker: Awaited<ReturnType<typeof getBrokerClient>> | undefined
-      if (brokerEnabled()) {
-        broker = await getBrokerClient().catch(() => undefined)
-      }
-      let leaseHeartbeat: ReturnType<typeof setInterval> | undefined
-      if (broker) {
-        const ttlMs = rotationBudgetMs(budgetScale) + 5_000
-        const lease = await broker
-          .acquireRotationLock(holder, ttlMs)
-          .catch(() => ({ acquired: true }))
-        if (lease.acquired === false) {
+      // same WARP connection with parallel hops. Disabled/unavailable
+      // proceed unleased (fail-open).
+      let leaseHandle: BrokerLeaseHandle | undefined
+      let broker: BrokerClient | undefined
+      {
+        const leaseResult = await acquireBrokerLease(
+          'rotate',
+          rotationBudgetMs(budgetScale) + 5_000,
+        )
+        if (leaseResult.status === 'acquired') {
+          leaseHandle = leaseResult.handle
+          broker = leaseHandle.broker
+        } else if (leaseResult.status === 'contended') {
           lastRotationError = 'another session is rotating the egress right now'
           lastRotationOutcome = 'deferred'
           return false
         }
-        // The broker clamps lease TTLs, but a turbo rotation can run far
-        // longer than any single grant. Re-acquire periodically (same holder
-        // refreshes expiresAt) so the lease never silently expires mid-hop
-        // and a second session hops in parallel.
-        const heartbeatMs = Math.max(1_000, Math.floor(ttlMs / 3))
-        leaseHeartbeat = setInterval(() => {
-          void broker!.acquireRotationLock(holder, ttlMs).catch(() => undefined)
-        }, heartbeatMs)
-        const heartbeatTimer = leaseHeartbeat as unknown as { unref?: () => void }
-        heartbeatTimer?.unref?.()
       }
       try {
         await mergeBrokerLedger().catch(() => undefined)
@@ -2121,6 +2471,51 @@ async function rotateForFreeLimit(
           if (broker) void broker.markBurned(burnTarget).catch(() => undefined)
           recordBlockRequest(burnTarget, 'limit')
           if (poolEnabled()) void markPoolEntryBurned(burnTarget).catch(() => undefined)
+        }
+        // Adopt-before-hop: while this session waited for the lease (or was
+        // deferred by an earlier attempt), a peer may already have rotated
+        // the shared egress onto a fresh, usable block. The pre-hop probe
+        // above measured that peer's result. Adopting is only evidence-based
+        // when the caller's snapshot is provably stale — its epoch has
+        // moved (a local rotation already left that block behind) or the
+        // snapshot block is now burned by a peer. A merely differing probe
+        // with an unchanged epoch just means the global snapshot was stale
+        // (e.g. the tunnel moved externally); this rotation was still asked
+        // to hop and must not silently skip it.
+        const attemptBlock = normalizeEgressBlock(burnBlock)
+        const snapshotStale =
+          (attemptBlock !== '' && burnEpoch !== undefined && burnEpoch !== rotationEpoch) ||
+          (attemptBlock !== '' && isBurnedBlock(attemptBlock))
+        if (
+          canProbe &&
+          beforeBlock &&
+          attemptBlock &&
+          snapshotStale &&
+          before?.warp !== 'off' &&
+          beforeBlock !== attemptBlock &&
+          beforeBlock !== burnTarget &&
+          !isBurnedBlock(beforeBlock)
+        ) {
+          applyFreshEgress()
+          setCurrentEgressIdentity(before)
+          noteRotationSucceeded(attemptBlock || beforeBlock)
+          recordBlockRequest(beforeBlock, 'ok')
+          if (broker) {
+            void broker
+              .reportIdentity({
+                address: before.address,
+                block: beforeBlock,
+                warp: before.warp,
+                colo: before.colo,
+              })
+              .catch(() => undefined)
+          }
+          recordEvent(
+            'rotation',
+            `Adopted egress ${beforeBlock} rotated by another session — skipping hop`,
+          )
+          if (poolEnabled()) schedulePoolRefill()
+          return true
         }
         const tries = hopTries()
         // At most one WARP-proxy repair per rotation invocation (defect B):
@@ -2199,11 +2594,8 @@ async function rotateForFreeLimit(
               // No trace reachable: nothing to measure against, so trust the
               // hop the way the old path did instead of refusing to rotate.
               applyFreshEgress()
-              lastRotationOutcome = 'rotated'
-              lastRotationError = undefined
-              lastFailedRotationAt = 0
-              hopStats.rotationsSucceeded += 1
-              hopStats.lastRotationAt = Date.now()
+              setCurrentEgressIdentity(undefined)
+              noteRotationSucceeded(beforeBlock)
               recordEvent('rotation', `Rotated egress via ${mode} (address unverified)`)
               if (poolEnabled()) schedulePoolRefill()
               return true
@@ -2247,13 +2639,8 @@ async function rotateForFreeLimit(
             continue
           }
           applyFreshEgress()
-          lastRotationOutcome = 'rotated'
-          lastRotationError = undefined
-          lastFailedRotationAt = 0
-          lastEgressBlock = afterBlock
-          hopStats.rotationsSucceeded += 1
-          hopStats.lastRotationAt = Date.now()
-          recordRotation(beforeBlock || afterBlock)
+          setCurrentEgressIdentity(after ?? { address: afterBlock })
+          noteRotationSucceeded(beforeBlock || afterBlock)
           recordBlockRequest(afterBlock, 'ok')
           if (broker) {
             void broker
@@ -2281,6 +2668,13 @@ async function rotateForFreeLimit(
         lastFailedRotationAt = Date.now()
         if (lastRotationOutcome !== 'warp-off') lastRotationOutcome = 'failed'
         recordEvent('error', `Rotation gave up: ${lastRotationError ?? 'no fresh address'}`)
+        // WARP (or the active transport) is exhausted: hand traffic to the
+        // Tor safety net if configured, instead of surfacing the limit.
+        // The broker lease is still held here, so the miner's later hops
+        // stay serialized behind this rotation.
+        if (mode === 'warp' && activeTransport === 'warp' && !controller.signal.aborted) {
+          if (await activateTorSafetyNet()) return true
+        }
         return false
       } catch (error: any) {
         lastRotationError = error?.message ?? String(error)
@@ -2290,10 +2684,7 @@ async function rotateForFreeLimit(
         recordEvent('error', `Rotation failed: ${lastRotationError.slice(0, 120)}`)
         return false
       } finally {
-        if (leaseHeartbeat) clearInterval(leaseHeartbeat)
-        if (broker) {
-          await broker.releaseRotationLock(holder).catch(() => undefined)
-        }
+        await releaseBrokerLease(leaseHandle)
       }
     })().finally(() => {
       rotationPromise = undefined
@@ -2459,7 +2850,7 @@ function maxFreeLimitRotations(): number {
  * 0 disables checkpoints). Turbo contract: a free-limit (or transient)
  * error is NEVER returned to the caller while turbo is on — the only exit is
  * the caller's own abort (Esc / Ctrl-C). Each elapsed multiple of this
- * interval is logged so long rotations stay observable in /openhop-stats,
+ * interval is logged so long rotations stay observable in /openhop,
  * and the backoff between attempts grows with each checkpoint. The old
  * behavior of returning the last 429 at a wall-clock cap is gone: that cap
  * is exactly what surfaced "Free usage limit reached" to users with turbo
@@ -2684,9 +3075,7 @@ async function currentEgressIdentity(): Promise<EgressIdentity | undefined> {
     // cleared the cache. Drop stale writes; the caller still gets a value,
     // just not a cached one.
     if (rotationEpoch === epochAtProbe) {
-      cachedIdentity = identity
-      cachedIdentityAt = Date.now()
-      lastEgressBlock = normalizeEgressBlock(identity.address)
+      setCurrentEgressIdentity(identity)
     }
   }
   return identity
@@ -2897,6 +3286,7 @@ async function openHopFetchInner(
         noteTurboCheckpoint(fetchStartedAt, maxElapsedMs, turboCheckpoint, `transient error (${label})`)
       } else if (rotations >= maxRotations) {
         lastGiveupReason = 'transient-exhausted'
+        hopStats.userFailures += 1
         recordEvent('error', `OpenHop gave up after transient error (${label}): max-rotations`)
         return exhaustedTransientResponse(error)
       }
@@ -2939,6 +3329,7 @@ async function openHopFetchInner(
         outcome !== 'deferred'
       ) {
         lastGiveupReason = 'transient-exhausted'
+        hopStats.userFailures += 1
         recordEvent('error', `OpenHop gave up after transient error (${label})`)
         return exhaustedTransientResponse(error)
       }
@@ -2963,6 +3354,7 @@ async function openHopFetchInner(
         recordSuccess(attemptBlock)
         recordBlockRequest(attemptBlock, 'ok')
       }
+      if (response.ok) hopStats.userSuccesses += 1
       return trackActiveResponse(response)
     }
     const text = await response.text()
@@ -3004,6 +3396,7 @@ async function openHopFetchInner(
       headers.set('x-should-retry', 'false')
       headers.set('x-openhop-giveup', 'max-rotations')
       lastGiveupReason = 'max-rotations'
+      hopStats.userFailures += 1
       recordEvent('limit', 'OpenHop gave up: max-rotations')
       return trackActiveResponse(
         new Response(text, {
@@ -3091,6 +3484,7 @@ async function openHopFetchInner(
       headers.set('x-should-retry', 'false')
       headers.set('x-openhop-giveup', 'turbo-off')
       lastGiveupReason = 'turbo-off'
+      hopStats.userFailures += 1
       recordEvent('limit', 'OpenHop gave up: turbo-off')
       return trackActiveResponse(
         new Response(text, {
@@ -3106,6 +3500,72 @@ async function openHopFetchInner(
     }
     prepared.init = applyRefreshedHeaders(prepared.init, refreshHeaders)
     throwIfAborted(signal)
+  }
+}
+
+/**
+ * Coordinated OpenHop cache reset: broker shared state first (so peers stop
+ * re-persisting the old ledger), then local files — every `openhop_*.json`
+ * in the state dir except the broker registry (`openhop-broker.json`,
+ * discovery for the still-running broker) — plus the local burned ledger.
+ * Returns the relative file names removed.
+ */
+export async function resetOpenHopCache(): Promise<string[]> {
+  const removed: string[] = []
+  try {
+    const client = await getBrokerClient().catch(() => undefined)
+    if (client) await client.resetCache().catch(() => false)
+  } catch {
+    // Broker unreachable: local reset below still applies.
+  }
+  clearBurnedBlocks()
+  try {
+    const { readdirSync, unlinkSync } = await import('node:fs')
+    const dir = openHopStateDir()
+    const keep = new Set(['openhop-broker.json'])
+    for (const name of readdirSync(dir)) {
+      if (!name.startsWith('openhop_') && name !== 'openhop.log') continue
+      if (keep.has(name)) continue
+      try {
+        unlinkSync(join(dir, name))
+        removed.push(name)
+      } catch {
+        // Best effort per file.
+      }
+    }
+  } catch {
+    // State dir may not exist yet.
+  }
+  recordEvent('rotation', 'OpenHop cache reset (broker + local files)')
+  return removed
+}
+
+export interface OpenHopPressure {
+  /** 0..1 share of finished requests that ultimately succeeded for the user. */
+  successRate: number
+  /** 0..1 share of finished requests that ultimately failed for the user. */
+  failureRate: number
+  successes: number
+  failures: number
+  total: number
+}
+
+/**
+ * User-outcome summary for the /openhop panel metric: a request counts as a
+ * success when it ultimately completed (even after rotation retries), and
+ * as a failure when an error was surfaced to the user. This matches what
+ * the user experienced, unlike raw free-limit hit counts.
+ */
+export function getOpenHopPressure(): OpenHopPressure {
+  const successes = hopStats.userSuccesses
+  const failures = hopStats.userFailures
+  const total = successes + failures
+  return {
+    successRate: total > 0 ? successes / total : 1,
+    failureRate: total > 0 ? failures / total : 0,
+    successes,
+    failures,
+    total,
   }
 }
 
@@ -3144,6 +3604,7 @@ export function getOpenHopStats(): OpenHopStats {
     gatewayPort: gatewayPort || undefined,
     startedAt: gatewayStartedAt ?? moduleStartedAt,
     rotationMode: mode,
+    activeTransport: isOpenHopDisabled() ? undefined : effectiveTransport(),
     proxyAddress: isOpenHopDisabled() ? undefined : (poolEndpointOverride ?? resolveEgressProxyAddress()),
     proxyAvailable: getProxyAvailable(),
     warpCliFound: Boolean(findWarpCli()),

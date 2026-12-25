@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { tryAcquirePidFileLock } from './fileLock.js'
 
 /**
  * Egress identity helpers for the OpenHop gateway.
@@ -35,8 +36,19 @@ export function openHopStateDir(): string {
   return join(homedir(), '.vapecode', 'cache')
 }
 
+/** ~/.vapecode root (parent of the cache dir); the persistent log lives here. */
+export function openHopRootDir(): string {
+  const override = process.env[STATE_DIR_ENV]?.trim()
+  if (override) return dirname(override)
+  return join(homedir(), '.vapecode')
+}
+
 function burnedFile(): string {
   return join(openHopStateDir(), 'openhop-burned.json')
+}
+
+function burnedLockFile(): string {
+  return join(openHopStateDir(), 'openhop-burned.lock')
 }
 
 function ipv4Groups(address: string): string[] | undefined {
@@ -144,6 +156,10 @@ interface BurnedLedger {
 
 let ledger: BurnedLedger | undefined
 let ledgerMtimeMs = 0
+let ledgerLastCheckedAt = 0
+/** Mtime rechecks are throttled: at most one stat per interval, so per-request
+ * isBurnedBlock checks stay O(1) instead of stat-per-call. */
+const LEDGER_RECHECK_MS = 250
 
 function readLedgerFromDisk(target: BurnedLedger): void {
   try {
@@ -172,43 +188,54 @@ function ledgerFileMtimeMs(): number {
 }
 
 function loadLedger(): BurnedLedger {
-  if (ledger) return ledger
+  if (ledger) {
+    // Reads must observe burns another process (or the broker) persisted
+    // after this process loaded its snapshot — otherwise isBurnedBlock()
+    // treats a peer-burned block as fresh. The recheck is throttled so
+    // per-request checks do not stat on every call.
+    const now = Date.now()
+    if (now - ledgerLastCheckedAt >= LEDGER_RECHECK_MS) {
+      ledgerLastCheckedAt = now
+      const currentMtimeMs = ledgerFileMtimeMs()
+      if (currentMtimeMs !== ledgerMtimeMs) {
+        readLedgerFromDisk(ledger)
+        ledgerMtimeMs = currentMtimeMs
+      }
+    }
+    return ledger
+  }
   ledger = {}
   readLedgerFromDisk(ledger)
   ledgerMtimeMs = ledgerFileMtimeMs()
+  ledgerLastCheckedAt = Date.now()
   return ledger
 }
 
-/**
- * Merge entries another process (or the broker) wrote since our last read,
- * before we overwrite the file. Without this, concurrent sessions silently
- * drop each other's burns (whole-file last-writer-wins).
- */
-function refreshLedgerFromDisk(): BurnedLedger {
-  const current = loadLedger()
-  if (ledgerFileMtimeMs() !== ledgerMtimeMs) {
-    readLedgerFromDisk(current)
-    ledgerMtimeMs = ledgerFileMtimeMs()
-  }
-  return current
-}
-
 function saveLedger(refreshFromDisk = true): void {
+  // Serialize the read-merge-write across processes: without the lock, two
+  // sessions merge the same old file and the second overwrite drops the
+  // first session's fresh burn. If a live peer holds the lock, skip the
+  // write entirely — the in-memory ledger still guards this process, and
+  // the peer's merged write covers the shared file.
+  const release = tryAcquirePidFileLock(burnedLockFile())
+  if (!release) return
   try {
-    const dir = openHopStateDir()
-    if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
-    // Merge first so a concurrent writer's burns survive our overwrite.
-    // clearBurnedBlocks passes false: an explicit clear must stay cleared
-    // instead of resurrecting whatever the file held a moment ago.
-    const merged = refreshFromDisk ? refreshLedgerFromDisk() : loadLedger()
+    mkdirSync(openHopStateDir(), { recursive: true })
+    // Merge first so a peer's burns survive our overwrite. The
+    // clearBurnedBlocks no-refresh branch must bypass loadLedger():
+    // its mtime refresh would resurrect exactly what the clear removes.
+    const merged = refreshFromDisk ? loadLedger() : (ledger ?? (ledger = {}))
     const now = Date.now()
     const entries = Object.entries(merged).filter(
       ([, at]) => now - at < BURN_KEEP_SECONDS * 1000,
     )
     writeFileSync(burnedFile(), JSON.stringify(Object.fromEntries(entries)))
     ledgerMtimeMs = ledgerFileMtimeMs()
+    ledgerLastCheckedAt = Date.now()
   } catch {
     // Best effort: the in-memory ledger still guards this process.
+  } finally {
+    release()
   }
 }
 
@@ -224,20 +251,32 @@ export function isBurnedBlock(block: string, now: number = Date.now()): boolean 
 export function markBurnedBlock(block: string, now: number = Date.now()): void {
   const key = normalizeEgressBlock(block)
   if (!key) return
-  const current = loadLedger()[key]
-  if (current !== undefined && isBurnedBlock(key, now)) return
-  loadLedger()[key] = now
+  const current = loadLedger()
+  const at = current[key]
+  if (at !== undefined && now < nextDailyResetAt(at)) return
+  current[key] = now
   saveLedger()
 }
 
 export function burnedBlockCount(now: number = Date.now()): number {
-  return Object.keys(loadLedger()).filter(block => isBurnedBlock(block, now)).length
+  // Single pass over the in-memory ledger (keys are already normalized at
+  // write time): no per-key isBurnedBlock re-entry or re-normalization.
+  let count = 0
+  for (const at of Object.values(loadLedger())) {
+    if (now < nextDailyResetAt(at)) count += 1
+  }
+  return count
 }
 
 export function clearBurnedBlocks(): void {
+  const saved = ledger
   ledger = {}
-  ledgerMtimeMs = 0
   saveLedger(false)
+  // A contended save skips the write; keep the cleared in-memory state
+  // local rather than resurrecting the old snapshot.
+  if (ledger === undefined) ledger = saved
+  ledgerMtimeMs = ledgerFileMtimeMs()
+  ledgerLastCheckedAt = Date.now()
 }
 
 /**

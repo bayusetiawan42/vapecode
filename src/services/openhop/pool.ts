@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { connect as tlsConnect, type TLSSocket } from 'node:tls'
 import { hopTorOnce, parseHostPort } from './tor.js'
 import { hopWarpOnce } from './warp.js'
+import { withBrokerLease } from './broker.js'
 import {
   isBurnedBlock,
   isCloudflareAddress,
@@ -665,24 +666,37 @@ async function hopOnce(): Promise<{ ok: boolean; output: string }> {
 /**
  * Mine the current egress, then hop and mine again until the pool holds
  * MAX_POOL usable entries or MAX_REFILL_HOPS hops fail. Bounded, never throws.
+ *
+ * The hops move the host-global tunnel, so (see broker.ts acquireBrokerLease)
+ * the refill runs under the shared rotation lease, acquired here so direct
+ * callers cannot bypass it. When a peer holds the lease, refill is a no-op
+ * returning the current pool.
  */
 export async function refillPool(): Promise<PooledEgress[]> {
   try {
-    const max = resolvePoolSize()
-    const usableCount = (entries: PooledEgress[]) =>
-      entries.filter(entry => isUsable(entry)).length
-    let pool = loadPoolSync()
-    if (usableCount(pool) >= max) return pool
-    await mineEgress().catch(() => undefined)
-    pool = loadPoolSync()
-    for (let attempt = 0; attempt < MAX_REFILL_HOPS; attempt++) {
-      if (usableCount(pool) >= max) break
-      const hop = await hopOnce()
-      if (!hop.ok) break
-      await mineEgress().catch(() => undefined)
-      pool = loadPoolSync()
-    }
-    return pool
+    const result = await withBrokerLease(
+      'pool-refill',
+      120_000,
+      async () => {
+        const max = resolvePoolSize()
+        const usableCount = (entries: PooledEgress[]) =>
+          entries.filter(entry => isUsable(entry)).length
+        let pool = loadPoolSync()
+        if (usableCount(pool) >= max) return pool
+        await mineEgress().catch(() => undefined)
+        pool = loadPoolSync()
+        for (let attempt = 0; attempt < MAX_REFILL_HOPS; attempt++) {
+          if (usableCount(pool) >= max) break
+          const hop = await hopOnce()
+          if (!hop.ok) break
+          await mineEgress().catch(() => undefined)
+          pool = loadPoolSync()
+        }
+        return pool
+      },
+      () => loadPoolSync(),
+    )
+    return result ?? loadPoolSync()
   } catch {
     return loadPoolSync()
   }
