@@ -2103,7 +2103,75 @@ export function buildConversationChain(
       : undefined
   }
   transcript.reverse()
-  return recoverOrphanedParallelToolResults(messages, transcript, seen)
+  const withTRs = recoverOrphanedParallelToolResults(messages, transcript, seen)
+  return recoverOrphanedTurnDurations(messages, withTRs, seen)
+}
+
+/**
+ * Post-pass for buildConversationChain: reattach orphaned turn_duration
+ * checkpoints.
+ *
+ * A turn_duration is written as the last entry of its turn, but the next
+ * turn's first write sometimes chains its parentUuid past it (or to a
+ * dangling ref), leaving the checkpoint as a dead-end leaf off the resume
+ * chain — so the "✻ Churned for 2m 41s · done 6:42 PM" line silently
+ * vanishes after /exit + rejoin even though it is on disk. turn_duration
+ * entries are display/metadata only (never sent to the model), so
+ * reattaching them by timestamp is safe and order-preserving:
+ * insert each off-chain checkpoint after the last chain entry that
+ * precedes it in time.
+ */
+function recoverOrphanedTurnDurations(
+  messages: Map<UUID, TranscriptMessage>,
+  chain: TranscriptMessage[],
+  seen: Set<UUID>,
+): TranscriptMessage[] {
+  const orphans: TranscriptMessage[] = []
+  for (const m of messages.values()) {
+    if (
+      m.type === 'system' &&
+      m.subtype === 'turn_duration' &&
+      !seen.has(m.uuid)
+    ) {
+      orphans.push(m)
+    }
+  }
+  if (orphans.length === 0) return chain
+
+  orphans.sort((a, b) => a.timestamp.localeCompare(b.timestamp))
+  const inserts = new Map<UUID, TranscriptMessage[]>()
+  const headInserts: TranscriptMessage[] = []
+  for (const orphan of orphans) {
+    // Last chain entry strictly before the orphan in time. Chain order is
+    // chronological in practice; fall back to file/walk order on ties.
+    let anchorIdx = -1
+    for (let i = chain.length - 1; i >= 0; i--) {
+      if (chain[i]!.timestamp <= orphan.timestamp) {
+        anchorIdx = i
+        break
+      }
+    }
+    seen.add(orphan.uuid)
+    if (anchorIdx === -1) {
+      headInserts.push(orphan)
+    } else {
+      const anchor = chain[anchorIdx]!.uuid
+      const list = inserts.get(anchor)
+      if (list) list.push(orphan)
+      else inserts.set(anchor, [orphan])
+    }
+  }
+  logEvent('tengu_chain_turn_duration_recovered', {
+    recovered_count: orphans.length,
+  })
+
+  const result: TranscriptMessage[] = [...headInserts]
+  for (const m of chain) {
+    result.push(m)
+    const toInsert = inserts.get(m.uuid)
+    if (toInsert) result.push(...toInsert)
+  }
+  return result
 }
 
 /**
