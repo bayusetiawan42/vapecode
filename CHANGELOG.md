@@ -12,6 +12,8 @@ scripts/release/extract-release-notes.mjs for GitHub release notes.
 
 ## Unreleased
 
+## 0.5.19
+
 - feat(spinner): thinking status is now just two labels (`thinking` → `still thinking` after 8s), replacing the escalating quote ladder; the THINKING_QUOTES table is gone
 - fix(ui-copy): antislop sweep of user-visible UI copy (installed `antislop` skill, v4.1.7; audit 2026-12-25) — rendered em dashes removed everywhere they appeared as a house style (OpenHop panel status/quotes, legacy dialogs, help, REPL hints; commas/colons/periods/parentheses instead, wording and meaning unchanged including the legally-reviewed AutoMode/Grove consent copy), exclamatory copy suffixes dropped (`(Copied!)` → `(Copied)`, "Got it, thanks!" → "Got it"), Esc dismiss verbs standardized on the codebase's existing patterns (`Esc to cancel` for confirm prompts, `Esc to go back` for navigation), and Onboarding's hardcoded `width={70}` now clamps to the terminal width instead of overflowing narrow terminals; Claude/Claude Code branding strings intentionally left as-is
 - fix(errors): an upstream 503 ("Endpoint is unavailable") is now shown as a provider-side outage — "The model provider is temporarily unavailable — its servers may be restarting or under maintenance right now. This is on the provider side, not a Vapecode problem: wait a moment and retry, or switch to another model" (with the upstream detail kept in parentheses) — instead of forwarding the gateway's terse wording verbatim, which read like a Vapecode failure
