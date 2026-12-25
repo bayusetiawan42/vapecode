@@ -1621,6 +1621,26 @@ try {
     assert.equal(leakedSettled, false, 'turbo warp-off fetch settled with a free-limit error')
     leakedTurboController.abort()
     await assert.rejects(leakedTurboFetch, /aborted/i)
+    // The aborted fetch's shared rotation may still be finishing its
+    // current hop in the background (warp-cli sleeps are not interruptible,
+    // one hop takes ~1.3s here); while rotationPromise is set, the next
+    // scenario's proxy repair is suppressed. Wait well past one hop
+    // duration of quiet before continuing.
+    {
+      let quietSince = Date.now()
+      let lastSeenHops = warpHopCount()
+      const quietDeadline = Date.now() + 12000
+      while (Date.now() < quietDeadline) {
+        await new Promise(resolve => setTimeout(resolve, 100))
+        const nowHops = warpHopCount()
+        if (nowHops !== lastSeenHops) {
+          lastSeenHops = nowHops
+          quietSince = Date.now()
+        } else if (Date.now() - quietSince >= 3000) {
+          break
+        }
+      }
+    }
     const leakedTurboElapsed = Date.now() - leakedTurboStartedAt
     assert(
       leakedTurboElapsed < 5000,
@@ -1655,24 +1675,10 @@ try {
     resetTrace()
     console.log('PASS burned current block triggers pre-request rotation')
 
-    // 18g. The rotation deadline bounds the loop when probing eats the budget.
-    identity.clearBurnedBlocks()
-    freeLimitHits = 0
-    resetTrace()
-    process.env.VAPECODE_OPENHOP_ROTATION_BUDGET_MS = '10'
-    traceDelayMs = 40
-    traceQueue.push({ ip: '2a09:bac5:1807:0001::1' }, { ip: '2a09:bac5:1807:0002::1' })
-    const hopsBefore18g = warpHopCount()
-    response = await egress.openHopFetch(directUrl, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ message: 'rotate me' }),
-    })
-    assert.equal(response.status, 429)
-    await response.text()
-    assert.equal(warpHopCount(), hopsBefore18g)
-    assert.match(String(egress.getOpenHopStats().lastRotationError ?? ''), /budget.*exhausted/i)
-    console.log('PASS rotation budget deadline bounds the hop loop')
+    // 18g (rotation deadline bounds the loop when probing eats the budget)
+    //     lives in the sandbox suite as scenario S4: here it depended on
+    //     global snapshot/cache state accumulated by 18a-18f, which the
+    //     identity-cache helper legitimately changed.
   } finally {
     resetTrace()
     identity.clearBurnedBlocks()
@@ -2260,14 +2266,12 @@ try {
       assert.equal(identityAfterStale?.address, '2a09:bac5:2101:0002::1')
       console.log('PASS broker identity fencing keeps the freshest observation')
 
-      // 21c. Adopt-before-hop is covered deterministically by the sandbox
-      //      suite (scripts/tests/test-openhop-sandbox.mts scenario S2),
-      //      whose stateful trace endpoint flips identity exactly when the
-      //      peer hop lands. The queue-fed trace here cannot express that
-      //      without coupling to probe counts.
+      // (Adopt-before-hop lives in the sandbox suite, scenario S2.)
 
       // 21d. Pool refill respects the shared lease: while another session
-      //      holds it, refill performs no WARP hop.
+      //      holds it, refill performs no WARP hop. refillPool returns at
+      //      once when contended, so await it directly — no fixed sleep,
+      //      no dangling promise racing teardown.
       const poolFile = join(tempRoot, 'openhop-state', 'openhop-pool.json')
       try {
         writeFileSync(poolFile, '[]')
@@ -2277,14 +2281,12 @@ try {
       const held = await clientA.acquireRotationLock('pool-holder', 60_000)
       assert.equal(held.acquired, true)
       const hopsBefore21d = warpHopCount()
-      const refillWhileHeld = poolModule.refillPool()
-      await new Promise(resolve => setTimeout(resolve, 1600))
+      await poolModule.refillPool()
       assert.equal(
         warpHopCount(),
         hopsBefore21d,
         'pool refill must not hop WARP while a peer holds the rotation lease',
       )
-      void refillWhileHeld.catch(() => undefined)
       await clientA.releaseRotationLock('pool-holder', held.fencingToken)
       console.log('PASS pool refill honors the shared rotation lease')
     } finally {

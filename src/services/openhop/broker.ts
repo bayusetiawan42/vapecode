@@ -1,8 +1,9 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto'
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import type { Socket } from 'node:net'
 import { join } from 'node:path'
+import { tryAcquirePidFileLock } from './fileLock.js'
 import { markBurnedBlock, normalizeEgressBlock, openHopStateDir } from './identity.js'
 
 /**
@@ -135,6 +136,11 @@ function ensureStateDir(): void {
   }
 }
 
+/** Finite integer from an untyped JSON value, or undefined. */
+function finiteInt(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isFinite(value) ? Math.floor(value) : undefined
+}
+
 function tokenMatches(expected: string, candidate: string | undefined): boolean {
   if (!expected || !candidate) return false
   const a = Buffer.from(expected, 'utf8')
@@ -144,16 +150,6 @@ function tokenMatches(expected: string, candidate: string | undefined): boolean 
     return timingSafeEqual(a, b)
   } catch {
     return false
-  }
-}
-
-function isPidAlive(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 0) return false
-  try {
-    process.kill(pid, 0)
-    return true
-  } catch (error: any) {
-    return error?.code === 'EPERM'
   }
 }
 
@@ -197,61 +193,23 @@ function removeRegistryIfMatches(info: BrokerInfoFile): void {
   }
 }
 
-function readLockPid(path: string): number | undefined {
-  try {
-    const raw = readFileSync(path, 'utf8').trim()
-    const pid = Number(raw)
-    return Number.isInteger(pid) && pid > 0 ? pid : undefined
-  } catch {
-    return undefined
-  }
-}
+let brokerLockRelease: (() => void) | undefined
 
 function acquireBrokerLock(): boolean {
-  try {
-    ensureStateDir()
-    const path = lockPath()
-    for (let attempt = 0; attempt < 2; attempt++) {
-      try {
-        const fd = openSync(path, 'wx')
-        try {
-          writeFileSync(fd, String(process.pid))
-        } finally {
-          closeSync(fd)
-        }
-        return true
-      } catch (error: any) {
-        if (error?.code !== 'EEXIST') return false
-        const holderPid = readLockPid(path)
-        if (holderPid !== undefined && isPidAlive(holderPid)) return false
-        // Stale lock (dead holder): remove and retry the exclusive create.
-        try {
-          unlinkSync(path)
-        } catch {
-          // Lost the race to another cleaner; retry once.
-        }
-      }
-    }
-    return false
-  } catch {
-    return false
-  }
+  ensureStateDir()
+  brokerLockRelease = tryAcquirePidFileLock(lockPath())
+  return brokerLockRelease !== undefined
 }
 
 function releaseBrokerLock(): void {
-  try {
-    unlinkSync(lockPath())
-  } catch {
-    // Already removed.
-  }
+  brokerLockRelease?.()
+  brokerLockRelease = undefined
 }
 
 function readLocalLedger(): Record<string, number> {
   const ledger: Record<string, number> = {}
   try {
-    const path = burnedPath()
-    if (!existsSync(path)) return ledger
-    const parsed = JSON.parse(readFileSync(path, 'utf8'))
+    const parsed = JSON.parse(readFileSync(burnedPath(), 'utf8'))
     if (!parsed || typeof parsed !== 'object') return ledger
     for (const [rawBlock, at] of Object.entries(parsed)) {
       if (typeof at !== 'number' || !Number.isFinite(at)) continue
@@ -263,6 +221,14 @@ function readLocalLedger(): Record<string, number> {
     // A corrupt ledger only costs one extra rotation.
   }
   return ledger
+}
+
+function burnedPathMtimeMs(): number {
+  try {
+    return statSync(burnedPath()).mtimeMs
+  } catch {
+    return 0
+  }
 }
 
 function pruneLedger(ledger: Record<string, number>, now: number = Date.now()): void {
@@ -424,6 +390,7 @@ const statsCounters: Record<string, number> = {}
 
 function loadBrokerState(): void {
   brokerLedger = readLocalLedger()
+  brokerLedgerDiskMtimeMs = burnedPathMtimeMs()
   pruneLedger(brokerLedger)
   brokerIdentity = undefined
   rotationLease = undefined
@@ -431,21 +398,37 @@ function loadBrokerState(): void {
   for (const key of Object.keys(statsCounters)) delete statsCounters[key]
 }
 
+let brokerLedgerDiskMtimeMs = 0
+
+function mergeDiskLedgerIntoBroker(): void {
+  const mtime = burnedPathMtimeMs()
+  if (mtime === brokerLedgerDiskMtimeMs) return
+  brokerLedgerDiskMtimeMs = mtime
+  for (const [block, at] of Object.entries(readLocalLedger())) {
+    if (brokerLedger[block] === undefined || at > brokerLedger[block]) {
+      brokerLedger[block] = at
+    }
+  }
+}
+
 function persistBrokerLedger(): void {
+  // Same pid lock identity.ts uses for its writes: the broker is just
+  // another writer of the shared file, so its merge-on-write must be
+  // serialized the same way. When a client holds the lock, skip — the
+  // client's merge covers the file and the next persist retries.
+  const release = tryAcquirePidFileLock(join(openHopStateDir(), 'openhop-burned.lock'))
+  if (!release) return
   try {
     ensureStateDir()
-    // Merge disk first so burns written directly by a client (identity.ts
-    // saveLedger path) survive the broker's overwrite, and vice versa.
-    const disk = readLocalLedger()
-    for (const [block, at] of Object.entries(disk)) {
-      if (brokerLedger[block] === undefined || at > brokerLedger[block]) {
-        brokerLedger[block] = at
-      }
-    }
+    brokerLedgerDiskMtimeMs = 0
+    mergeDiskLedgerIntoBroker()
     pruneLedger(brokerLedger)
     writeFileSync(burnedPath(), JSON.stringify(brokerLedger))
+    brokerLedgerDiskMtimeMs = burnedPathMtimeMs()
   } catch {
     // In-memory ledger still guards the broker until exit.
+  } finally {
+    release()
   }
 }
 
@@ -491,27 +474,39 @@ async function handleBrokerRequest(request: IncomingMessage, response: ServerRes
       respondJson(response, 400, { error: 'holder required' })
       return
     }
-    const requested = typeof body.ttlMs === 'number' && Number.isFinite(body.ttlMs) ? body.ttlMs : DEFAULT_ROTATION_TTL_MS
-    const ttlMs = Math.min(MAX_ROTATION_TTL_MS, Math.max(1_000, Math.floor(requested)))
-    const requestedToken =
-      typeof body.fencingToken === 'number' && Number.isFinite(body.fencingToken)
-        ? Math.floor(body.fencingToken)
-        : undefined
+    const requestedTtl = finiteInt(body.ttlMs) ?? DEFAULT_ROTATION_TTL_MS
+    const ttlMs = Math.min(MAX_ROTATION_TTL_MS, Math.max(1_000, requestedTtl))
+    const requestedToken = finiteInt(body.fencingToken)
     const now = Date.now()
     if (rotationLease && rotationLease.expiresAt > now && rotationLease.holder !== holder) {
       bumpCounter('locksRejected')
       respondJson(response, 200, { acquired: false, retryAfterMs: rotationLease.expiresAt - now })
       return
     }
-    // Same-holder heartbeat: only the current fencing generation may renew.
-    // A stale holder whose lease was taken over must not resurrect its token.
+    // Heartbeat for an existing lease: the fencing token is mandatory. A
+    // tokenless or stale-token renewal must not mint a new generation —
+    // that would let an ex-holder rotate generations under the real one.
     if (
       rotationLease &&
       rotationLease.expiresAt > now &&
       rotationLease.holder === holder &&
-      requestedToken !== undefined &&
-      requestedToken !== rotationLease.fencingToken
+      requestedToken !== undefined
     ) {
+      if (requestedToken !== rotationLease.fencingToken) {
+        bumpCounter('locksRejected')
+        respondJson(response, 200, {
+          acquired: false,
+          retryAfterMs: Math.max(0, rotationLease.expiresAt - now),
+        })
+        return
+      }
+      rotationLease.expiresAt = now + ttlMs
+      bumpCounter('locksAcquired')
+      respondJson(response, 200, { acquired: true, fencingToken: rotationLease.fencingToken })
+      return
+    }
+    if (rotationLease && rotationLease.expiresAt > now && rotationLease.holder === holder) {
+      // No token on a live same-holder lease: reject rather than renew.
       bumpCounter('locksRejected')
       respondJson(response, 200, {
         acquired: false,
@@ -519,13 +514,7 @@ async function handleBrokerRequest(request: IncomingMessage, response: ServerRes
       })
       return
     }
-    const fencingToken =
-      rotationLease &&
-      rotationLease.expiresAt > now &&
-      rotationLease.holder === holder &&
-      requestedToken === rotationLease.fencingToken
-        ? rotationLease.fencingToken
-        : ++rotationFencingCounter
+    const fencingToken = ++rotationFencingCounter
     rotationLease = { holder, expiresAt: now + ttlMs, fencingToken }
     bumpCounter('locksAcquired')
     respondJson(response, 200, { acquired: true, fencingToken })
@@ -535,16 +524,14 @@ async function handleBrokerRequest(request: IncomingMessage, response: ServerRes
   if (method === 'POST' && path === '/rotation/unlock') {
     const body = (await readJsonBody(request)) ?? {}
     const holder = typeof body.holder === 'string' ? body.holder.trim() : ''
-    const requestedToken =
-      typeof body.fencingToken === 'number' && Number.isFinite(body.fencingToken)
-        ? Math.floor(body.fencingToken)
-        : undefined
+    const requestedToken = finiteInt(body.fencingToken)
     let released = false
     if (
       holder &&
       rotationLease &&
       rotationLease.holder === holder &&
-      (requestedToken === undefined || requestedToken === rotationLease.fencingToken)
+      requestedToken !== undefined &&
+      requestedToken === rotationLease.fencingToken
     ) {
       rotationLease = undefined
       released = true
@@ -554,14 +541,9 @@ async function handleBrokerRequest(request: IncomingMessage, response: ServerRes
   }
 
   if (method === 'GET' && path === '/ledger') {
-    // Refresh from disk so direct-file burns (identity.ts) are visible even
-    // if this broker has not been told about them yet.
-    const disk = readLocalLedger()
-    for (const [block, at] of Object.entries(disk)) {
-      if (brokerLedger[block] === undefined || at > brokerLedger[block]) {
-        brokerLedger[block] = at
-      }
-    }
+    // Refresh from disk (mtime-guarded) so direct-file burns (identity.ts)
+    // are visible even if this broker has not been told about them yet.
+    mergeDiskLedgerIntoBroker()
     pruneLedger(brokerLedger)
     respondJson(response, 200, brokerLedger)
     return
@@ -622,9 +604,12 @@ async function handleBrokerRequest(request: IncomingMessage, response: ServerRes
       respondJson(response, 400, { error: 'event required' })
       return
     }
-    const kind = typeof raw.kind === 'string' && raw.kind ? raw.kind : 'event'
+    const rawKind = typeof raw.kind === 'string' && raw.kind ? raw.kind : 'event'
+    // Allowlist counter keys: arbitrary client-supplied kinds must not grow
+    // the counter map without bound.
+    const kind = /^[a-z][a-z0-9_-]{0,31}$/.test(rawKind) ? rawKind : 'event'
     const message = typeof raw.message === 'string' ? raw.message : ''
-    const at = typeof raw.at === 'number' && Number.isFinite(raw.at) ? raw.at : Date.now()
+    const at = finiteInt(raw.at) ?? Date.now()
     const entry: OpenHopBrokerEvent = { at, kind, message }
     if (typeof raw.block === 'string' && raw.block.trim()) entry.block = raw.block.trim()
     statsRing.push(entry)
@@ -814,7 +799,17 @@ export async function closeBroker(): Promise<void> {
 // Client API (fail-open)
 // ---------------------------------------------------------------------------
 
-export async function getBrokerClient(): Promise<OpenHopBrokerClient> {
+let sharedClientPromise: Promise<OpenHopBrokerClient> | undefined
+let localFencingCounter = 0
+
+export function getBrokerClient(): Promise<OpenHopBrokerClient> {
+  // Memoized per process: discovery (registry read + health probe) and the
+  // identity cache are only paid once instead of per event/burn call.
+  sharedClientPromise ??= createBrokerClient()
+  return sharedClientPromise
+}
+
+async function createBrokerClient(): Promise<OpenHopBrokerClient> {
   let target: BrokerTarget | undefined
   try {
     target = await ensureBroker()
@@ -869,31 +864,25 @@ export async function getBrokerClient(): Promise<OpenHopBrokerClient> {
     ): Promise<OpenHopRotationLock> {
       const json = await call('POST', '/rotation/lock', {
         holder,
-        ttlMs: typeof ttlMs === 'number' && Number.isFinite(ttlMs) ? ttlMs : DEFAULT_ROTATION_TTL_MS,
-        ...(typeof fencingToken === 'number' && Number.isFinite(fencingToken)
-          ? { fencingToken }
-          : {}),
+        ttlMs: finiteInt(ttlMs) ?? DEFAULT_ROTATION_TTL_MS,
+        ...(finiteInt(fencingToken) !== undefined ? { fencingToken: finiteInt(fencingToken) } : {}),
       })
       if (json && typeof json.acquired === 'boolean') {
         return {
           acquired: json.acquired,
-          retryAfterMs: typeof json.retryAfterMs === 'number' ? json.retryAfterMs : undefined,
-          fencingToken:
-            typeof json.fencingToken === 'number' && Number.isFinite(json.fencingToken)
-              ? json.fencingToken
-              : undefined,
+          retryAfterMs: finiteInt(json.retryAfterMs),
+          fencingToken: finiteInt(json.fencingToken),
         }
       }
-      // No broker: never deadlock this session on a missing coordinator.
-      return { acquired: true }
+      // No broker reachable: fail open, but still hand out a local fencing
+      // token so heartbeat/unlock semantics stay uniform for callers.
+      return { acquired: true, fencingToken: fencingToken ?? ++localFencingCounter }
     },
 
     async releaseRotationLock(holder: string, fencingToken?: number): Promise<void> {
       await call('POST', '/rotation/unlock', {
         holder,
-        ...(typeof fencingToken === 'number' && Number.isFinite(fencingToken)
-          ? { fencingToken }
-          : {}),
+        ...(finiteInt(fencingToken) !== undefined ? { fencingToken: finiteInt(fencingToken) } : {}),
       })
     },
 
@@ -946,11 +935,16 @@ export async function getBrokerClient(): Promise<OpenHopBrokerClient> {
         const identity: OpenHopBrokerIdentity = {
           block: typeof json.block === 'string' ? json.block : normalizeEgressBlock(json.address),
           address: json.address,
-          at: typeof json.at === 'number' && Number.isFinite(json.at) ? json.at : Date.now(),
+          at: finiteInt(json.at) ?? Date.now(),
         }
         if (typeof json.warp === 'string') identity.warp = json.warp
         if (typeof json.colo === 'string') identity.colo = json.colo
-        return identity
+        // Server is authoritative: a fresh server identity replaces (never
+        // resurrects) the local cache, and a stale local entry is dropped.
+        if (!cachedIdentity || identity.at >= cachedIdentity.at) {
+          cachedIdentity = identity
+        }
+        return cachedIdentity.at >= identity.at ? cachedIdentity : identity
       }
       return cachedIdentity
     },
@@ -976,5 +970,121 @@ export async function getBrokerClient(): Promise<OpenHopBrokerClient> {
       }
       return { recent: [], counters: {} }
     },
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Rotation lease (single owner for every path that hops the shared tunnel)
+// ---------------------------------------------------------------------------
+
+export type LeasePurpose = 'rotate' | 'pool-refill' | 'warp-repair'
+
+export interface BrokerLeaseHandle {
+  broker: OpenHopBrokerClient
+  holder: string
+  fencingToken?: number
+  retryAfterMs?: number
+  heartbeat?: ReturnType<typeof setInterval>
+}
+
+export type BrokerLeaseResult =
+  | { status: 'acquired'; handle: BrokerLeaseHandle }
+  | { status: 'contended'; retryAfterMs?: number }
+  | { status: 'disabled' }
+  | { status: 'unavailable' }
+
+export function brokerEnabled(): boolean {
+  const raw = process.env.VAPECODE_OPENHOP_BROKER?.trim().toLowerCase()
+  return !(raw === '0' || raw === 'false' || raw === 'off' || raw === 'disabled' || raw === 'no')
+}
+
+/**
+ * Acquire the broker's single host-global rotation lease. Every local path
+ * that disconnects/reconnects the shared WARP tunnel — live rotation, pool
+ * refill, tunnel repair — must go through this lease; otherwise two
+ * processes hop the same daemon in parallel and one session's fresh address
+ * is rotated away by another.
+ *
+ * Outcomes are explicit: `disabled` (env opt-out — proceed unleased),
+ * `contended` (a peer holds it — defer), `unavailable` (no broker reachable
+ * — proceed unleased, fail-open as before the lease existed).
+ */
+export async function acquireBrokerLease(
+  purpose: LeasePurpose,
+  ttlMs: number,
+): Promise<BrokerLeaseResult> {
+  if (!brokerEnabled()) return { status: 'disabled' }
+  let broker: OpenHopBrokerClient
+  try {
+    broker = await getBrokerClient()
+  } catch {
+    return { status: 'unavailable' }
+  }
+  const holder = `${process.pid}-${purpose}-${Date.now()}-${Math.random().toString(36).slice(2)}`
+  let lease: OpenHopRotationLock
+  try {
+    lease = await broker.acquireRotationLock(holder, ttlMs)
+  } catch {
+    return { status: 'unavailable' }
+  }
+  if (lease.acquired === false) {
+    return { status: 'contended', retryAfterMs: lease.retryAfterMs }
+  }
+  const handle: BrokerLeaseHandle = {
+    broker,
+    holder,
+    fencingToken: lease.fencingToken,
+  }
+  // Heartbeat period derives from the broker-clamped TTL, not the requested
+  // one: a turbo rotation may ask for hours, but grants cap at
+  // MAX_ROTATION_TTL_MS, so an unclamped ttl/3 would effectively never fire
+  // and the lease would silently expire mid-rotation.
+  const heartbeatMs = Math.max(1_000, Math.floor(Math.min(ttlMs, MAX_ROTATION_TTL_MS) / 3))
+  handle.heartbeat = setInterval(() => {
+    void broker
+      .acquireRotationLock(holder, ttlMs, handle.fencingToken)
+      .then(renewed => {
+        if (renewed.acquired === false) {
+          // Fenced out: a newer holder generation owns the tunnel now.
+          if (handle.heartbeat) clearInterval(handle.heartbeat)
+          handle.heartbeat = undefined
+        } else if (typeof renewed.fencingToken === 'number') {
+          handle.fencingToken = renewed.fencingToken
+        }
+      })
+      .catch(() => undefined)
+  }, heartbeatMs)
+  const heartbeatTimer = handle.heartbeat as unknown as { unref?: () => void }
+  heartbeatTimer?.unref?.()
+  return { status: 'acquired', handle }
+}
+
+export async function releaseBrokerLease(handle: BrokerLeaseHandle | undefined): Promise<void> {
+  if (!handle) return
+  if (handle.heartbeat) clearInterval(handle.heartbeat)
+  handle.heartbeat = undefined
+  await handle.broker.releaseRotationLock(handle.holder, handle.fencingToken).catch(() => undefined)
+}
+
+/**
+ * Run `fn` under the rotation lease when one is acquired. Contention calls
+ * `onContended` instead of running `fn` (returns undefined); disabled /
+ * unavailable run `fn` unleased (fail-open).
+ */
+export async function withBrokerLease<T>(
+  purpose: LeasePurpose,
+  ttlMs: number,
+  fn: () => Promise<T>,
+  onContended?: () => Promise<T | undefined> | T | undefined,
+): Promise<T | undefined> {
+  const result = await acquireBrokerLease(purpose, ttlMs)
+  if (result.status === 'contended') {
+    return onContended ? await onContended() : undefined
+  }
+  if (result.status !== 'acquired') return fn()
+  try {
+    return await fn()
+  } finally {
+    await releaseBrokerLease(result.handle)
   }
 }

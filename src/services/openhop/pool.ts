@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { connect as tlsConnect, type TLSSocket } from 'node:tls'
 import { hopTorOnce, parseHostPort } from './tor.js'
 import { hopWarpOnce } from './warp.js'
-import { getBrokerClient } from './broker.js'
+import { withBrokerLease } from './broker.js'
 import {
   isBurnedBlock,
   isCloudflareAddress,
@@ -663,77 +663,42 @@ async function hopOnce(): Promise<{ ok: boolean; output: string }> {
   return mode === 'tor' ? await hopTorOnce() : await hopWarpOnce()
 }
 
-function poolBrokerEnabled(): boolean {
-  const raw = process.env.VAPECODE_OPENHOP_BROKER?.trim().toLowerCase()
-  return !(raw === '0' || raw === 'false' || raw === 'off' || raw === 'disabled' || raw === 'no')
-}
-
 /**
  * Mine the current egress, then hop and mine again until the pool holds
  * MAX_POOL usable entries or MAX_REFILL_HOPS hops fail. Bounded, never throws.
  *
- * The hops move the host-global tunnel, so the refill must hold the broker's
- * single rotation lease — the same lease live rotation uses. Without it, a
- * background refill in one session hops WARP under a peer that just rotated
- * onto a fresh address (the local idle-window check in egress.ts cannot see
- * other processes). The lease is acquired here, not only in the scheduler,
- * so direct callers cannot bypass it either.
+ * The hops move the host-global tunnel, so (see broker.ts acquireBrokerLease)
+ * the refill runs under the shared rotation lease, acquired here so direct
+ * callers cannot bypass it. When a peer holds the lease, refill is a no-op
+ * returning the current pool.
  */
 export async function refillPool(): Promise<PooledEgress[]> {
-  let leaseHolder: string | undefined
-  let leaseBroker: Awaited<ReturnType<typeof getBrokerClient>> | undefined
-  let leaseFencingToken: number | undefined
-  let leaseHeartbeat: ReturnType<typeof setInterval> | undefined
   try {
-    if (poolBrokerEnabled()) {
-      leaseBroker = await getBrokerClient().catch(() => undefined)
-    }
-    if (leaseBroker) {
-      leaseHolder = `pool-refill-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2)}`
-      const ttlMs = 120_000
-      const lease = await leaseBroker
-        .acquireRotationLock(leaseHolder, ttlMs)
-        .catch(() => ({ acquired: true }))
-      if (lease.acquired === false) {
-        // Another session owns the tunnel right now: mining the *current*
-        // egress is still safe (read-only), but hopping is not.
-        return loadPoolSync()
-      }
-      leaseFencingToken = lease.fencingToken
-      const heartbeatMs = Math.max(1_000, Math.floor(ttlMs / 3))
-      leaseHeartbeat = setInterval(() => {
-        void leaseBroker!
-          .acquireRotationLock(leaseHolder!, ttlMs, leaseFencingToken)
-          .then(renewed => {
-            if (typeof renewed.fencingToken === 'number') leaseFencingToken = renewed.fencingToken
-          })
-          .catch(() => undefined)
-      }, heartbeatMs)
-      const timer = leaseHeartbeat as unknown as { unref?: () => void }
-      timer?.unref?.()
-    }
-    const max = resolvePoolSize()
-    const usableCount = (entries: PooledEgress[]) =>
-      entries.filter(entry => isUsable(entry)).length
-    let pool = loadPoolSync()
-    if (usableCount(pool) >= max) return pool
-    await mineEgress().catch(() => undefined)
-    pool = loadPoolSync()
-    for (let attempt = 0; attempt < MAX_REFILL_HOPS; attempt++) {
-      if (usableCount(pool) >= max) break
-      const hop = await hopOnce()
-      if (!hop.ok) break
-      await mineEgress().catch(() => undefined)
-      pool = loadPoolSync()
-    }
-    return pool
+    const result = await withBrokerLease(
+      'pool-refill',
+      120_000,
+      async () => {
+        const max = resolvePoolSize()
+        const usableCount = (entries: PooledEgress[]) =>
+          entries.filter(entry => isUsable(entry)).length
+        let pool = loadPoolSync()
+        if (usableCount(pool) >= max) return pool
+        await mineEgress().catch(() => undefined)
+        pool = loadPoolSync()
+        for (let attempt = 0; attempt < MAX_REFILL_HOPS; attempt++) {
+          if (usableCount(pool) >= max) break
+          const hop = await hopOnce()
+          if (!hop.ok) break
+          await mineEgress().catch(() => undefined)
+          pool = loadPoolSync()
+        }
+        return pool
+      },
+      () => loadPoolSync(),
+    )
+    return result ?? loadPoolSync()
   } catch {
     return loadPoolSync()
-  } finally {
-    if (leaseHeartbeat) clearInterval(leaseHeartbeat)
-    if (leaseBroker && leaseHolder) {
-      await leaseBroker.releaseRotationLock(leaseHolder, leaseFencingToken).catch(() => undefined)
-    }
   }
 }
 
