@@ -847,16 +847,24 @@ export async function handleMessagesRequest(
   // MAX_EFFORT_RETRIES lowered resends; exhausted budgets surface the
   // translated error. Beta/field stripping is Anthropic-passthrough only
   // (these paths translate effort and drop advisor/thinking blocks).
-  const translatedHandlers: Array<
-    (body: Json, resolvedArg: ResolvedOpenCodeModel, tokenArg: string | undefined, signalArg: AbortSignal | undefined) => Promise<Response>
-  > = []
-  if (resolved.api === 'openai-responses') translatedHandlers.push(handleResponsesRequest)
-  else if (resolved.api === 'gemini-generate-content') translatedHandlers.push(handleGeminiRequest)
-  else if (resolved.api === 'google-interactions') translatedHandlers.push(handleInteractionsRequest)
-  else if (resolved.api === 'mistral-chat') translatedHandlers.push(handleMistralRequest)
-  else translatedHandlers.push(handleOpenAIChatRequest)
+  type ProtocolHandler = (
+    body: Json,
+    resolvedArg: ResolvedOpenCodeModel,
+    tokenArg: string | undefined,
+    signalArg: AbortSignal | undefined,
+  ) => Promise<Response>
+  // api -> handler map, mirroring OpenCode's protocol dispatch: adding a
+  // wire API is one entry here plus one handler in protocols/. Unknown
+  // apis fall through to openai-chat, which is also the resolution default.
+  const handlerByApi: Partial<Record<string, ProtocolHandler>> = {
+    'openai-responses': handleResponsesRequest,
+    'gemini-generate-content': handleGeminiRequest,
+    'google-interactions': handleInteractionsRequest,
+    'mistral-chat': handleMistralRequest,
+    'chat-completions': handleOpenAIChatRequest,
+  }
 
-  const handler = translatedHandlers[0]!
+  const handler: ProtocolHandler = handlerByApi[resolved.api] ?? handleOpenAIChatRequest
   let response = await handler(wireBody, resolved, token, signal)
   let loweredRetries = 0
   let currentWireBody: Json = wireBody

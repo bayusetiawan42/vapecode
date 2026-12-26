@@ -191,6 +191,29 @@ export function betaTokenFromRejection(text: string): string | undefined {
   return match?.[1]?.trim().toLowerCase() || undefined
 }
 
+/**
+ * Upstream free-tier gate refusals (Zen v2): `403 FreeTierError` when the
+ * request does not look like the official OpenCode client, and `426` when
+ * the client version is below the gateway minimum. Both are honest,
+ * actionable signals — surface them with remediation instead of forwarding
+ * the terse gateway wording.
+ */
+export function isFreeTierGateError(status: number, text: string, parsed: any, error: any): boolean {
+  const haystack = [
+    text,
+    typeof error?.type === 'string' ? error.type : '',
+    typeof error?.code === 'string' ? error.code : '',
+    typeof parsed?.error?.type === 'string' ? parsed.error.type : '',
+  ].join(' ')
+  if (status === 403 && /freetiererror|free tier can only be used from within opencode/i.test(haystack)) {
+    return true
+  }
+  if (status === 426 && /upgrade.?required|newer is required|version.*too old|update.*required/i.test(haystack)) {
+    return true
+  }
+  return false
+}
+
 function isGoActiveRefusalError(text: string, parsed: any, error: any): boolean {
   return (
     /freelimitgoactiveerror|go_active/i.test(
@@ -275,10 +298,16 @@ export async function translateUpstreamError(response: Response): Promise<Respon
       : `${PROMPT_TOO_LONG_ERROR_MESSAGE}: ${message}`
   }
   const rotationIneffective = response.headers.get('x-openhop-giveup') === 'rotation-ineffective'
+  const freeTierGate = isFreeTierGateError(response.status, text, parsed, error)
   const goActive = isGoActiveRefusalError(text, parsed, error)
   if (rotationIneffective) {
     message +=
       ' Vapecode rotated egress several times and the free limit persisted on every network address, so the free quota now appears to follow your account instead of your IP: run /connect for free models via your account, wait for the daily reset, or configure your own API key for a provider.'
+  } else if (freeTierGate) {
+    message +=
+      response.status === 426
+        ? ' The OpenCode gateway requires a newer client version for the free tier: update Vapecode, or run /connect to use free models via your account.'
+        : ' The OpenCode gateway only serves free models to requests from the official OpenCode client: run /connect to use free models via your account, or configure your own API key for a provider.'
   } else if (goActive) {
     if (!message.includes('OpenCode Go model')) {
       message +=
