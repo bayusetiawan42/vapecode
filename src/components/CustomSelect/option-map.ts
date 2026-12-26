@@ -6,6 +6,7 @@ type OptionMapItem<T> = {
   value: T
   description?: string
   disabled?: boolean
+  dimmed?: boolean
   previous: OptionMapItem<T> | undefined
   next: OptionMapItem<T> | undefined
   index: number
@@ -28,6 +29,8 @@ export default class OptionMap<T> extends Map<T, OptionMapItem<T>> {
         value: option.value,
         description: option.description,
         disabled: option.disabled === true,
+        // Dimmed rows stay in the navigation chain; only `disabled` skips.
+        dimmed: option.dimmed === true,
         previous,
         next: undefined,
         index,

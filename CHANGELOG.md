@@ -12,6 +12,9 @@ scripts/release/extract-release-notes.mjs for GitHub release notes.
 
 ## Unreleased
 
+- feat(model): `/model` is now two steps, provider first, then its models, and only connected providers contribute models (OpenCode's free lane stays open without sign-in); providers you have not connected yet still show dimmed, and Enter on one opens `/connect` at that provider instead of an empty list. Esc or the left arrow goes back from a provider's models to the provider list
+- fix(connect): `/connect` navigation now matches what the keys say: Esc goes back one step in sub-steps and only dismisses at the root list, the left arrow goes back too (except while typing, where it keeps moving the cursor), and leaving the OAuth step aborts the attempt instead of closing the panel; `/connect <provider>` also opens the panel directly at that provider
+
 ## 0.5.22
 
 - feat(provider): free-gateway requests now look like the official client — session/project headers plus W3C/B3 trace headers that rotate with egress, a User-Agent version the gateway's own 426 minimum teaches (learned at request time, never downgraded), and honest `403`/`426` explanations with the `/connect` remedy instead of terse gateway wording

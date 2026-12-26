@@ -3,6 +3,8 @@ import {
   OPENCODE_DEFAULT_PROVIDER,
   formatOpenCodeSelection,
   getDefaultOpenCodeSelection,
+  getProviderConnectionSync,
+  hasOpenCodeConnectAccessSync,
   hasOpenCodeModelAccessSync,
   hasOpenCodePaidPlanAccess,
   isLocalOpenCodeUrl,
@@ -149,6 +151,19 @@ function addProviderModelOptions(
         providerID,
         provider: loadOpenCodeConfig().providers[providerID],
       })
+  // Provider gating: a provider's models surface only once it is connected
+  // (credential), or when it has a local / zero-cost configured model (the
+  // exceptions the configured loop below already honored). OpenCode is the
+  // exception: its free models always show without sign-in.
+  if (!isOpenCodeProvider && !paidAccess) {
+    const hasLocalConfigured = Object.keys(configuredModels ?? {}).some(modelID =>
+      isLocalResolvedModel(`${providerID}/${modelID}`),
+    )
+    const hasZeroCostConfigured = Object.values(configuredModels ?? {}).some(modelConfig =>
+      isZeroCostConfiguredModel(modelConfig),
+    )
+    if (!hasLocalConfigured && !hasZeroCostConfigured) return
+  }
   const free: ModelOption[] = []
   const paid: ModelOption[] = []
   const seen = new Set<string>()
@@ -237,6 +252,66 @@ function getConfiguredProviderModelOptions(): ModelOption[] {
     )
   }
   return options
+}
+
+export type ModelProviderOption = {
+  providerID: string
+  name: string
+  /** True when the provider's models can be opened (connected, local, or the OpenCode free lane). */
+  connected: boolean
+  statusLabel: string
+  selectableModelCount: number
+}
+
+/**
+ * Provider rows for the two-step `/model` picker. Every registered provider
+ * gets a row: connected providers (and OpenCode's free lane) first in
+ * preferred order, the rest after them for the connect shortcut. The count
+ * is the number of models `addProviderModelOptions` would emit for that
+ * provider, so a row shown as connected always opens a non-empty list.
+ */
+export function getModelProviderOptions(): ModelProviderOption[] {
+  const config = loadOpenCodeConfig()
+  const providerIDs = [OPENCODE_DEFAULT_PROVIDER, ...orderedProviderIDs()]
+  const rows: ModelProviderOption[] = []
+  for (const providerID of providerIDs) {
+    const isOpenCodeProvider = providerID === OPENCODE_DEFAULT_PROVIDER
+    const catalogModels = isOpenCodeProvider
+      ? getOpenCodeModels()
+      : (getProviderCatalogModels(providerID) ??
+        getProviderCatalogModels(catalogProviderIdFor(providerID)) ??
+        {})
+    const probe: ModelOption[] = []
+    addProviderModelOptions(
+      probe,
+      providerID,
+      catalogModels,
+      config.providers[providerID]?.models,
+    )
+    const selectableModelCount = probe.filter(option => !option.header).length
+    const connection = getProviderConnectionSync(providerID)
+    const connected = isOpenCodeProvider || connection.connected || selectableModelCount > 0
+    let statusLabel: string
+    if (isOpenCodeProvider) {
+      statusLabel = hasOpenCodeConnectAccessSync() ? 'Connected' : 'Free'
+    } else if (!connected) {
+      statusLabel = 'Not connected'
+    } else if (connection.local) {
+      statusLabel = 'Local'
+    } else if (connection.connected) {
+      statusLabel = 'Connected'
+    } else {
+      statusLabel = 'Available'
+    }
+    rows.push({
+      providerID,
+      name: providerDisplayName(providerID),
+      connected,
+      statusLabel,
+      selectableModelCount,
+    })
+  }
+  return [...rows.filter(row => row.connected), ...rows.filter(row => !row.connected)]
 }
 
 export function getModelOptions(_fastMode = false): ModelOption[] {

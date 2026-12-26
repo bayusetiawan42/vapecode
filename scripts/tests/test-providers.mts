@@ -689,6 +689,42 @@ try {
   assert.doesNotMatch(auto.label, /free/i)
   assert.match(auto.description, /\$0/)
 
+  // Connected-only gating: a provider with no credential contributes nothing,
+  // and the OpenCode free lane stays open without sign-in.
+  delete process.env.GOOGLE_GENERATIVE_AI_API_KEY
+  delete process.env.GEMINI_API_KEY
+  delete process.env.GOOGLE_API_KEY
+  const noGoogleKey = modelOptions.getModelOptions()
+  assert(
+    !noGoogleKey.some((option: any) => option.value === 'google/gemini-2.5-flash'),
+    'google models must not list before the provider is connected',
+  )
+  assert(
+    !noGoogleKey.some((option: any) => option.header && option.label === 'Google'),
+    'google header must not list before the provider is connected',
+  )
+  assert(
+    noGoogleKey.some((option: any) => option.value === 'opencode/deepseek-v4.1-flash-free'),
+    'opencode free lane stays listed without sign-in',
+  )
+  const googleStatus = config.getProviderConnectionSync('google')
+  assert.equal(googleStatus.connected, false)
+  assert.equal(googleStatus.source, undefined)
+  process.env.GOOGLE_GENERATIVE_AI_API_KEY = 'picker-google'
+  assert.equal(config.getProviderConnectionSync('google').connected, true)
+  const providerRows = modelOptions.getModelProviderOptions()
+  const googleRow = providerRows.find((row: any) => row.providerID === 'google')
+  assert(googleRow, 'google provider row exists')
+  assert.equal(googleRow.connected, true)
+  assert(googleRow.selectableModelCount > 0, 'connected google row has models')
+  const opencodeRow = providerRows.find((row: any) => row.providerID === 'opencode')
+  assert(opencodeRow, 'opencode provider row exists')
+  assert.equal(opencodeRow.connected, true)
+  assert.equal(opencodeRow.statusLabel, 'Free')
+  assert(opencodeRow.selectableModelCount > 0, 'opencode free lane has models')
+  assert.equal(providerRows[0].providerID, 'opencode', 'connected providers sort first')
+  delete process.env.GOOGLE_GENERATIVE_AI_API_KEY
+
   // Deprecated catalog models are excluded from the picker (defense in depth).
   assert(
     !options.some((option: any) => option.value === 'opencode/exo-free'),

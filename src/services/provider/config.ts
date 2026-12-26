@@ -367,6 +367,34 @@ export function hasOpenCodeModelAccessSync(params: {
   return hasOpenCodeResolvedCredentialAccess(resolveOpenCodeCredentialSourceSync(params))
 }
 
+/**
+ * UI-facing connection status for one provider, on top of the same sync
+ * resolver the picker and ConnectPanel already use. Loads the config so
+ * callers cannot miss a key stored in the config file by forgetting to pass
+ * the provider object. `local` counts as connected (nothing to sign in to);
+ * `opencode:public` is reported through `source` but is not a credential.
+ */
+export function getProviderConnectionSync(providerID: string): {
+  connected: boolean
+  source: string | undefined
+  local: boolean
+} {
+  let source: string | undefined
+  try {
+    source = resolveOpenCodeCredentialSourceSync({
+      providerID,
+      provider: loadOpenCodeConfig().providers[providerID],
+    })
+  } catch {
+    source = undefined
+  }
+  return {
+    connected: source === 'local' || hasOpenCodeResolvedCredentialAccess(source),
+    source,
+    local: source === 'local',
+  }
+}
+
 function getConfigFiles(cwd = process.cwd()): Array<{ path: string; trusted: boolean }> {
   const files: Array<{ path: string; trusted: boolean }> = []
   const configDir = resolve(getOpenCodeConfigDir())
