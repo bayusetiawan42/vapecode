@@ -47,6 +47,14 @@ const TURBO_BASE_BUDGET_MS = 10 * 60_000
 // logged. It is NOT a terminal budget — in turbo mode nothing surfaces an
 // error to the caller except the caller's own abort (Esc).
 const TURBO_FAILED_ROTATION_MILESTONE = 60
+// Circuit breaker for the "rotation no longer works" world: count free-limit
+// hits that survive a *verified* block change (a hop that actually moved the
+// egress /64). After K consecutive such survivals the upstream quota is no
+// longer per-egress (per-account/device, or the public lane is gone), so
+// further rotation only hammers upstream and hangs the caller. Trip once:
+// return the 429 non-retryable, exactly like the FreeLimitGoActiveError
+// refusal. Env VAPECODE_OPENHOP_CIRCUIT_BREAKER overrides (0 disables).
+const DEFAULT_CIRCUIT_BREAKER_LIMIT = 3
 // Turbo checkpoint interval: every elapsed multiple of this gets logged
 // ("still rotating, continuing"). Never a terminal budget anymore.
 const DEFAULT_TURBO_MAX_ELAPSED_MS = 600_000
@@ -2842,6 +2850,17 @@ function isFreeLimitResponse(
   return false
 }
 
+/**
+ * Circuit-breaker threshold: consecutive verified-block-change survivals of
+ * the free limit after which turbo gives up and surfaces the 429. 0 disables
+ * (pure turbo). Read per call so tests can flip it via env.
+ */
+export function circuitBreakerLimit(): number {
+  const raw = Number(process.env.VAPECODE_OPENHOP_CIRCUIT_BREAKER)
+  if (Number.isFinite(raw) && raw >= 0) return Math.floor(raw)
+  return DEFAULT_CIRCUIT_BREAKER_LIMIT
+}
+
 function maxFreeLimitRotations(): number {
   // Turbo contract (hard): explicit MAX_ROTATIONS never caps a turbo fetch.
   // An env override that silently re-imposed a finite cap while turbo is ON
@@ -3225,6 +3244,14 @@ async function openHopFetchInner(
     prepared.init = applyRefreshedHeaders(prepared.init, refreshHeaders)
   }
   let failedRotations = 0
+  // Circuit breaker state (per fetch): free-limit hits that survived a
+  // verified egress-block change. The first hit of a fetch is not evidence
+  // (the block may simply be genuinely exhausted); only a hit on an attempt
+  // whose block differs from the previous attempt's proves rotation useless.
+  const breakerLimit = circuitBreakerLimit()
+  let verifiedChangeSurvivals = 0
+  let previousAttemptBlock: string | undefined
+  let breakerTripped = false
   for (let rotations = 0; ; rotations++) {
     throwIfAborted(signal)
     if (pacingEnabled()) {
@@ -3393,6 +3420,37 @@ async function openHopFetchInner(
       recordBlockRequest(attemptBlock, 'limit')
     }
     recordEvent('limit', `Free usage limit hit (HTTP ${response.status})`)
+    // Circuit breaker accounting: this hit counts against rotation only when
+    // the attempt ran on a *different* block than the previous attempt of
+    // this fetch (verified change), or when the previous attempt's block was
+    // already burned and a switch was confirmed for this attempt.
+    if (
+      breakerLimit > 0 &&
+      attemptBlock &&
+      previousAttemptBlock &&
+      attemptBlock !== previousAttemptBlock
+    ) {
+      verifiedChangeSurvivals += 1
+      if (verifiedChangeSurvivals >= breakerLimit) breakerTripped = true
+    }
+    previousAttemptBlock = attemptBlock ?? previousAttemptBlock
+    if (breakerTripped) {
+      headers.set('x-should-retry', 'false')
+      headers.set('x-openhop-giveup', 'rotation-ineffective')
+      lastGiveupReason = 'rotation-ineffective'
+      hopStats.userFailures += 1
+      recordEvent(
+        'limit',
+        `OpenHop circuit breaker: free limit survived ${verifiedChangeSurvivals} verified egress changes — rotation is ineffective, surfacing the limit (/connect, wait for reset, or use your own API key)`,
+      )
+      return trackActiveResponse(
+        new Response(text, {
+          status: response.status,
+          statusText: response.statusText,
+          headers,
+        }),
+      )
+    }
     // Turbo contract: elapsed time never terminates a fetch. Checkpoints
     // only log progress (and the backoff below grows per rotation). The
     // only exits are success, caller abort, or — when turbo is off — the

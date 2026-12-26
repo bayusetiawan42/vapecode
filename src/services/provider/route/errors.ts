@@ -274,8 +274,12 @@ export async function translateUpstreamError(response: Response): Promise<Respon
       ? `${PROMPT_TOO_LONG_ERROR_MESSAGE}: ${counts[1]} tokens > ${counts[2]} maximum`
       : `${PROMPT_TOO_LONG_ERROR_MESSAGE}: ${message}`
   }
+  const rotationIneffective = response.headers.get('x-openhop-giveup') === 'rotation-ineffective'
   const goActive = isGoActiveRefusalError(text, parsed, error)
-  if (goActive) {
+  if (rotationIneffective) {
+    message +=
+      ' Vapecode rotated egress several times and the free limit persisted on every network address, so the free quota now appears to follow your account instead of your IP: run /connect for free models via your account, wait for the daily reset, or configure your own API key for a provider.'
+  } else if (goActive) {
     if (!message.includes('OpenCode Go model')) {
       message +=
         ' This workspace has OpenCode Go; switch to an OpenCode Go model (or run /connect with a paid plan).'

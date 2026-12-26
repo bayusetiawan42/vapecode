@@ -47,6 +47,7 @@ let freeLimitRetryAfterHits = 0
 let goActiveHits = 0
 let turboLimitHits = 0
 let turboAlwaysHits = 0
+let breakerHits = 0
 const requestBodies: string[] = []
 const traceQueue: Array<{ ip: string; warp?: string }> = []
 let traceFallbackCounter = 0
@@ -103,6 +104,12 @@ const upstreamServer = createHttpServer(async (req, res) => {
     goActiveHits += 1
     res.writeHead(429, { 'content-type': 'application/json' })
     res.end(JSON.stringify(GO_ACTIVE_BODY))
+    return
+  }
+  if (body.includes('breaker please')) {
+    breakerHits += 1
+    res.writeHead(429, { 'content-type': 'application/json' })
+    res.end(JSON.stringify(FREE_USAGE_LIMIT_BODY))
     return
   }
   if (body.includes('turbo limit always')) {
@@ -409,10 +416,12 @@ try {
   console.log('PASS isOpenHopTurboModeEnabled honors env overrides and global-config default')
 
   // 7. Turbo ON (default unlimited): FreeUsageLimitError rotates past the old
-  //    cap of 3 rotations until the upstream succeeds.
+  //    cap of 3 rotations until the upstream succeeds. Breaker disabled here:
+  //    this scenario exercises unbounded rotation, covered separately in 7b.
   identity.clearBurnedBlocks()
   turboLimitHits = 0
   resetTrace()
+  process.env.VAPECODE_OPENHOP_CIRCUIT_BREAKER = '0'
   process.env.VAPECODE_OPENHOP_TURBO = '1'
   delete process.env.VAPECODE_OPENHOP_MAX_ROTATIONS
   const epochBefore7 = egress.getEgressRotationEpoch()
@@ -433,11 +442,47 @@ try {
   assert(warpHopCount() >= hopsBefore7 + 6)
   console.log('PASS turbo mode rotates past the default cap until upstream succeeds')
 
+  // 7b. Circuit breaker: in turbo mode, a free limit that survives verified
+  //     egress-block changes must surface non-retryable instead of rotating
+  //     forever (the "quota is per-account now" world). Scenario 7 above
+  //     (6 survivals, then success) must NOT trip: the breaker counts hits on
+  //     a *different* block than the previous attempt, and scenario 7's mock
+  //     falls back to synthesized trace blocks, so it can reach at most 5
+  //     survivals before succeeding — pin the limit above that here.
+  identity.clearBurnedBlocks()
+  breakerHits = 0
+  resetTrace()
+  process.env.VAPECODE_OPENHOP_TURBO = '1'
+  process.env.VAPECODE_OPENHOP_CIRCUIT_BREAKER = '3'
+  delete process.env.VAPECODE_OPENHOP_MAX_ROTATIONS
+  const breakerMarker = 'breaker please'
+  const breakerHitsBefore = requestBodies.filter(body => body.includes(breakerMarker)).length
+  const epochBeforeBreaker = egress.getEgressRotationEpoch()
+  response = await post(breakerMarker)
+  assert.equal(response.status, 429)
+  assert.equal(response.headers.get('x-should-retry'), 'false')
+  assert.equal(response.headers.get('x-openhop-giveup'), 'rotation-ineffective')
+  await response.text()
+  const breakerHitsAfter = requestBodies.filter(body => body.includes(breakerMarker)).length
+  // First hit is on the starting block; survivals 1..3 land on new blocks.
+  assert.equal(breakerHitsAfter - breakerHitsBefore, 4)
+  assert.equal(breakerHits, 4)
+  assert.equal(egress.getEgressRotationEpoch(), epochBeforeBreaker + 3)
+  assert.equal(egress.circuitBreakerLimit(), 3)
+  delete process.env.VAPECODE_OPENHOP_CIRCUIT_BREAKER
+  assert.equal(egress.circuitBreakerLimit(), 3)
+  process.env.VAPECODE_OPENHOP_CIRCUIT_BREAKER = '0'
+  assert.equal(egress.circuitBreakerLimit(), 0)
+  delete process.env.VAPECODE_OPENHOP_CIRCUIT_BREAKER
+  delete process.env.VAPECODE_OPENHOP_TURBO
+  console.log('PASS circuit breaker surfaces persistent free limit after verified egress changes')
+
   // 8. Turbo OFF restores the default cap: fail fast after 3 rotations with a
   //    non-retryable 429.
   identity.clearBurnedBlocks()
   turboAlwaysHits = 0
   resetTrace()
+  process.env.VAPECODE_OPENHOP_CIRCUIT_BREAKER = '0'
   process.env.VAPECODE_OPENHOP_TURBO = 'off'
   delete process.env.VAPECODE_OPENHOP_MAX_ROTATIONS
   const alwaysMarker = 'turbo limit always'
@@ -460,6 +505,7 @@ try {
   identity.clearBurnedBlocks()
   turboAlwaysHits = 0
   resetTrace()
+  process.env.VAPECODE_OPENHOP_CIRCUIT_BREAKER = '0'
   process.env.VAPECODE_OPENHOP_TURBO = '1'
   process.env.VAPECODE_OPENHOP_MAX_ROTATIONS = '1'
   const epochBefore9 = egress.getEgressRotationEpoch()
