@@ -609,18 +609,21 @@ try {
   process.env.VAPECODE_MODELS_URL = v2Url
   process.env.VAPECODE_OPENCODE_MODELS_URL = modelsUrl
 
-  // 7. Offline mode: no network, no bundled fallback catalog.
+  // 7. Offline mode: no network, but the bundled snapshot still serves
+  //    models (seeded in ensureLoaded before the offline flag is honored).
   process.env.VAPECODE_MODELS_OFFLINE = '1'
   resetCatalogState()
-  assert.equal(getCatalog(), undefined)
+  const offlineCatalog = getCatalog()
+  assert(offlineCatalog, 'offline catalog must fall back to the bundled snapshot')
+  assert.equal(offlineCatalog.source, 'bundled-snapshot')
   const offlineResult = await refreshCatalog({ force: true })
   assert.equal(offlineResult.ok, false)
   assert.match(offlineResult.error ?? '', /offline/i)
-  assert.deepEqual(getOpenCodeModels(), {})
-  assert.deepEqual(getOpenCodeFreeModels(), [])
-  assert.equal(getOpenCodeCatalogModel('deepseek-v4.1-flash-free'), undefined)
+  assert(Object.keys(getOpenCodeModels()).length > 0, 'bundled snapshot must carry opencode models offline')
+  assert(getOpenCodeFreeModels().includes('deepseek-v4.1-flash-free'))
+  assert.equal(getOpenCodeCatalogModel('deepseek-v4.1-flash-free')?.id, 'deepseek-v4.1-flash-free')
 
-  console.log('PASS catalog refresh, cache TTL/ETag, v1 conversion, offline empty')
+  console.log('PASS catalog refresh, cache TTL/ETag, v1 conversion, offline bundled snapshot')
 } finally {
   const closed = new Promise<void>((resolve) => server.close(() => resolve()))
   server.closeAllConnections?.()

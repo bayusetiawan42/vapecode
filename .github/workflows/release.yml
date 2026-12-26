@@ -28,6 +28,13 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
+      # Regenerate the bundled catalog snapshot from upstream so release
+      # binaries ship fresh bundled catalogs. Best-effort: on any failure the
+      # committed snapshot (src/services/provider/catalog/snapshot.json)
+      # is used unchanged and the release proceeds.
+      - name: Sync bundled catalog snapshot (best-effort)
+        run: bun scripts/release/sync-catalog.mjs || echo "::warning::catalog sync failed; using committed snapshot"
+
       - name: Build standalone bundle
         run: bun run build:standalone
 
