@@ -16,6 +16,14 @@ import { Spinner } from './Spinner.js';
 export type OpenCodeDeviceAuthOptions = {
   skipBrowser?: boolean;
   target?: OpenCodeConnectTarget;
+  /**
+   * When false, the flow does not start yet: no device code is requested
+   * and state stays at 'starting'. Panels that collect form answers
+   * (target, options) before the flow begins mount the oauth step only
+   * after submit; this gate lets the hook be mounted first without
+   * firing early. Defaults to true (legacy behavior).
+   */
+  enabled?: boolean;
 };
 
 export type OpenCodeDeviceAuthState =
@@ -36,11 +44,13 @@ export function useOpenCodeDeviceAuth(options: OpenCodeDeviceAuthOptions = {}): 
 } {
   const skipBrowser = options.skipBrowser ?? false;
   const target: OpenCodeConnectTarget = options.target ?? 'console';
+  const enabled = options.enabled ?? true;
   const [attempt, setAttempt] = useState(0);
   const [state, setState] = useState<OpenCodeDeviceAuthState>({ status: 'starting' });
   const controllerRef = useRef<AbortController | null>(null);
 
   useEffect(() => {
+    if (!enabled) return;
     const controller = new AbortController();
     controllerRef.current = controller;
     let active = true;
@@ -81,7 +91,7 @@ export function useOpenCodeDeviceAuth(options: OpenCodeDeviceAuthOptions = {}): 
       active = false;
       controller.abort();
     };
-  }, [attempt, skipBrowser, target]);
+  }, [attempt, skipBrowser, target, enabled]);
 
   const retry = useCallback(() => setAttempt(n => n + 1), []);
   const cancel = useCallback(() => {
