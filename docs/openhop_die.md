@@ -1,129 +1,65 @@
-# OpenHop — In Memoriam
+# OpenHop: a memorial
 
-*Sebuah memo peringatan atas hibernasi mekanisme OpenHop di Vapecode.*
+*Why Vapecode is putting its egress rotation mechanism into hibernation, what replaced it, and how to bring it back.*
 
-> Ia lahir dari satu premis sederhana: kuota gratis mengikuti alamat IP,
-> jadi alamat IP yang baru berarti kuota yang baru. Premis itu sudah tidak
-> berlaku. OpenHop tidak dihapus — ia ditidurkan, dengan sensor menyala
-> di sisinya, siap dibangunkan lagi bila upstream berubah pikiran.
+OpenHop started from one assumption: the anonymous free quota follows the egress IP, so a fresh address means a fresh quota. That assumption no longer holds. OpenHop is not deleted. It is asleep, with a sensor wired to it, and the code stays in the tree until the sensor says otherwise.
 
-## Apa itu OpenHop
+## What OpenHop was
 
-OpenHop adalah gateway egress lokal Vapecode yang memutar alamat IP keluar
-(`src/services/openhop/`, ~8.800 baris sumber + ~3.400 baris tes):
+OpenHop is Vapecode's local egress gateway (`src/services/openhop/`, about 8,800 lines of source plus about 3,400 lines of tests):
 
-- **Rotasi WARP** — hop `warp-cli` untuk berganti blok /64, lengkap dengan
-  pool penambangan egress (`pool.ts`), perbaikan koneksi, dan lease rotasi
-  lintas-proses lewat broker (`broker.ts`).
-- **Rotasi Tor** — `SIGNAL NEWNYM` ke Tor lokal, rantai restart terkelola,
-  dan (sejak 0.5.21) auto-download Tor Expert Bundle ter-pin SHA256
-  (`torManager.ts`) seperti referensi OpenHop asli.
-- **Turbo Mode** — rotasi tanpa batas: 429 disembunyikan, budget tumbuh per
-  rotasi, fetch tidak pernah menyerah selain abort pengguna. Inilah jantung
-  janji "unlimited coding" Vapecode.
-- **Mesin pendukung** — predictive standby pre-rotasi, telemetri per-blok,
-  pacing token-bucket, safety-net Tor dengan miner latar yang berburu blok
-  segar terus-menerus, dan panel `/openhop` dengan maskot ClawdPressure.
+- **WARP rotation**: `warp-cli` hops that move the egress off the current /64 block, backed by a mined pool (`pool.ts`), connection repair, and a cross-process rotation lease in the broker (`broker.ts`).
+- **Tor rotation**: `SIGNAL NEWNYM` to a local Tor, a managed restart chain, and since 0.5.21 an automatic download of the pinned, SHA256-verified Tor Expert Bundle (`torManager.ts`), mirroring the reference OpenHop.
+- **Turbo Mode**: unbounded rotation. Free-limit 429s are never returned to the caller, budgets grow per rotation, and a fetch ends only on success or user abort. This was the mechanism behind the "unlimited coding" promise.
+- **Supporting machinery**: predictive standby pre-rotation, per-block telemetry, token-bucket pacing, a Tor safety net with a background miner, and the `/openhop` panel with its ClawdPressure mascot.
 
-Semua itu hanya menyentuh satu pintu: `transport.ts:13` —
-`free && freeEligible` masuk `openHopFetch`, sisanya `fetch` biasa.
+All of it sits behind one gate: `src/services/provider/route/transport.ts:13`. Only requests with `free && freeEligible` enter `openHopFetch`. Everything else uses plain `fetch`.
 
-## Kenapa ia mati
+## Why it is being retired
 
-OpenHop tidak mati karena kodenya rusak. Ia mati karena premis bisnisnya
-dicabut dari atas:
+OpenHop is not ending because the code broke. It is ending because the business assumption underneath it was pulled from above.
 
-1. **Upstream mengetatkan gate, bukan melonggarkan.** Maintainer OpenCode
-   menyatakan eksplisit: *"Free models only work inside OpenCode. Other
-   clients, proxies and direct API calls can't use them. Use a paid model
-   or Go instead."* (anomalyco/opencode#59387). Penolakannya nyata dan
-   berlapis: `403 FreeTierError`, `426` versi klien minimum, fingerprint
-   klien resmi (stack TLS, pasangan header sesi, trace headers, teks
-   harness + manifest tool). Ekosistem proxy pihak ketiga pun sudah mundur
-   teratur: *"Don't rotate/abuse IPs."*
-2. **Kuota per-IP memang desain yang dibenci penggunanya sendiri.** Semua
-   keluhan soal IP bersama — request pertama langsung kena limit di IP
-   CGNAT/kantor/proxy (#60991, #59257), proposal per-akun (#59781),
-   dokumentasi akuntansi (#57540) — ditutup sebagai duplikat ke satu
-   thread, tanpa janji migrasi. Yang bergerak justru ke arah sebaliknya:
-   Go resmi berbasis akun (shared allowance 5 jam/mingguan/bulanan).
-3. **Akibatnya, nilai rotasi menyusut.** Bila kuota menempel akun/device,
-   memutar IP tidak menghasilkan apa-apa lagi — hanya membakar waktu,
-   memalu upstream, dan menggantung fetch. Referensi OpenHop asli bahkan
-   lebih telanjang: premis per-/64 tertulis eksplisit di `zen_guard.py:1`,
-   lengkap dengan ledger blok terbakar harian dan daftar Turbo bersama —
-   semuanya mati total di skenario yang sama, dan tidak ada jalur
-   OAuth/akun sama sekali di sana.
+1. **Upstream tightened the gate instead of loosening it.** An OpenCode maintainer states it plainly: "Free models only work inside OpenCode. Other clients, proxies and direct API calls can't use them. Use a paid model or Go instead." (anomalyco/opencode#59387). The rejections are real and layered: `403 FreeTierError`, `426` minimum client version, and a client fingerprint check that weighs the TLS stack, session header pairs, trace headers, harness system text, and the official tool manifest. Third-party proxy projects already back off in their own docs: "Don't rotate/abuse IPs."
+2. **Users hated the per-IP design itself.** Every complaint about shared addresses, quotas burned by strangers on the same CGNAT or office IP before your first request (#60991, #59257), the per-account proposal (#59781), and the accounting documentation request (#57540) was closed as a duplicate of one tracking thread, with no commitment to move to per-account buckets. Official Go billing, meanwhile, is account based: one shared allowance across 5-hour, weekly, and monthly windows.
+3. **Rotation stops paying when the quota stops following the IP.** If the bucket is per account or per device, a new address buys nothing. The fetch just wastes time, hammers the upstream, and hangs the caller. The reference OpenHop is more exposed than Vapecode here: its per-/64 premise is written in `zen_guard.py:1`, with a daily burned-block ledger and shared Turbo block lists, and it has no OAuth or account path at all.
 
-## Kronologi hibernasi
+## How the hibernation unfolded
 
-Hibernasinya bertahap dan disengaja, bukan hapus mendadak. Sensornya
-dipasang sebelum tidurnya diputuskan:
+It was staged on purpose. The sensor went in before any sleep decision.
 
-| Fase | Perubahan | Status |
+| Phase | Change | Status |
 |---|---|---|
-| 0 | Circuit breaker: free-limit yang bertahan melewati 3 perubahan egress terverifikasi menghentikan fetch dan menyerahkan 429 jujur (env `VAPECODE_OPENHOP_CIRCUIT_BREAKER`, `0` = matikan) | Terpasang |
-| 1 | Lapisan provider disamakan mekanismenya dengan OpenCode: katalog ter-bundle + snapshot tersinkron (`catalog/snapshot.json`, `scripts/release/sync-catalog.mjs`) | Terpasang |
-| 2 | Registry diperluas: OpenCode Go, Kilo, ZenMux, OrcaRouter, TokenRouter terdaftar deklaratif; provider katalog lain ter-resolve generik | Terpasang |
-| 3 | Dispatch protokol map-driven; translator mengenali gate Zen v2 (`403 FreeTierError`, `426`) dengan hint yang jujur | Terpasang |
-| 4 | Fingerprint header: traceparent/b3 + discovery versi minimum UA dari wording 426 gateway | Terpasang |
-| 5 | Promosi OAuth: kredensial `/connect` membuat model free memakai token akun (kuota menempel akun); picker/onboarding jujur dua jalur + BYOK | Terpasang |
-| 6 | Hibernasi penuh: Turbo default off → installer berhenti memasang WARP/Tor secara default → pool/predictive/broker default-off → `openHopFetch` menyusut jadi passthrough | **Disiapkan, menunggu trigger** |
+| 0 | Circuit breaker: a free limit that survives 3 verified egress changes stops the fetch and surfaces the 429 once with an honest hint (env `VAPECODE_OPENHOP_CIRCUIT_BREAKER`, `0` disables) | Installed |
+| 1 | Provider layer aligned with OpenCode: bundled catalog snapshot plus a sync script (`catalog/snapshot.json`, `scripts/release/sync-catalog.mjs`) so offline first run still lists models | Installed |
+| 2 | Registry widened: OpenCode Go, Kilo, ZenMux, OrcaRouter, and TokenRouter registered declaratively; other catalog providers resolve generically | Installed |
+| 3 | Protocol dispatch is now a map; the error translator recognizes the Zen v2 gates (`403 FreeTierError`, `426`) and explains them | Installed |
+| 4 | Header fingerprint parity: `traceparent`/`b3` sent, and the minimum client version is learned from the gateway's own 426 wording | Installed |
+| 5 | OAuth promotion: a `/connect` credential makes free models use the account token (quota follows the account); picker and onboarding copy describe both lanes plus BYOK | Installed |
+| 6 | Full hibernation: Turbo off by default, installer stops installing WARP/Tor by default, pool/predictive/broker default off, `openHopFetch` shrinks to passthrough | Prepared, waiting for trigger |
 
-Fase 6 tidak dieksekusi berdasarkan tebakan. Trigger-nya eksplisit:
-circuit breaker fase 0 terbukti trip berulang di sesi nyata, atau
-`403 FreeTierError` persisten. Sampai saat itu, rotasi tetap jalur utama
-free seperti sebelumnya. Kill-switch yang sudah ada sejak lama tetap
-berfungsi sebagai pemutus darurat kapan pun:
-`VAPECODE_OPENHOP_DISABLE=1` membuat `openHopFetch` langsung
-`fetch` polos (`egress.ts:433,3184`).
+Phase 6 does not run on a guess. Its trigger is explicit: the phase 0 breaker trips repeatedly in real sessions, or `403 FreeTierError` persists. Until then, rotation remains the primary free path exactly as before. The long-standing kill switch also stays as an instant override: `VAPECODE_OPENHOP_DISABLE=1` turns `openHopFetch` into plain `fetch` (`src/services/openhop/egress.ts:433`, `:3184`).
 
-## Yang menggantikannya
+## What replaced it
 
-Vapecode tidak kehilangan rumahnya. Yang dulu hanya bergantung pada
-rotasi anonim sekarang berdiri di atas provider layer ala OpenCode:
+Vapecode no longer depends on anonymous rotation to be useful. The provider layer now stands on its own, modeled on OpenCode's mechanism:
 
-- **OAuth `/connect`** — device flow + refresh penuh; free via akun,
-  paid/$0 via plan terverifikasi. Jalur ini sama sekali tidak lewat
-  rotasi, dan tidak bergantung pada gate anonim.
-- **BYOK multi-provider** — 8 provider kompatibel OpenAI/Anthropic/
-  Google/DeepSeek/OpenRouter + klasik OpenAI-compatible dari config;
-  kredensial dibaca resolver yang ada (env → config → DB OpenCode).
-- **Katalog yang selalu sinkron** — snapshot ter-bundle sebagai seed
-  offline + refresh runtime 5 menit ber-ETag, persis pola OpenCode:
-  bundled di binary, segar dari feed.
-- **Kesetiaan mekanisme, bukan identitas harness** — kontrak provider
-  deklaratif, semantik `bundled()`/`selectModelApi`, classifier error,
-  dan header sesi/UA/trace disamakan; prompt dan tool tetap milik
-  Vapecode.
+- **`/connect` OAuth**: full device flow with refresh. Free models via the account, paid and $0 models via a verified plan. This path never touches rotation and never depends on the anonymous gate.
+- **BYOK across providers**: Anthropic, OpenAI, Google, DeepSeek, OpenRouter, the compatible variants, plus anything in the catalog. Credentials resolve through the existing chain: env var, then `opencode.json`, then the OpenCode store the user may already have.
+- **A catalog that stays in sync**: bundled snapshot as the offline seed, runtime feeds refreshing every 5 minutes with ETags. Same shape as OpenCode: bundled in the binary, fresh from the feed.
+- **Mechanism parity, not harness identity**: the declarative provider contract, the `bundled()`/`selectModelApi` bucket semantics, the error classifier, and the session/UA/trace headers match OpenCode. The prompt and tool set stay Vapecode's.
 
-## Cara membangkitkannya lagi
+## How to wake it
 
-Hibernasi bukan kematian permanen. Bila upstream melonggarkan gate
-kembali (misalnya kuota anonim per-IP dipulihkan untuk klien resmi):
+Hibernation is not deletion. If upstream loosens the gate again (for example, restoring the anonymous per-IP lane for recognized clients):
 
-1. Naikkan kembali kepercayaan pada jalur anonim: set
-   `VAPECODE_OPENCODE_FREE_AUTH=public` bila perlu (promosi OAuth di
-   fase 5 hanya default; env tetap override menentukan).
-2. Turbo Mode sudah tersedia sebagai config (`openhopTurboMode` /
-   `VAPECODE_OPENHOP_TURBO=1`); circuit breaker fase 0 tetap menjadi
-   rem pengamannya.
-3. Apa pun yang sudah dihibernasikan di fase 6 bisa dihidupkan ulang
-   dengan mengembalikan default env-nya — kode rotasi tidak dihapus,
-   hanya ditidurkan.
+1. Restore trust in the anonymous lane. Set `VAPECODE_OPENCODE_FREE_AUTH=public` if needed. The phase 5 promotion is only a default; the env var still decides.
+2. Turbo Mode is still a config toggle (`openhopTurboMode`, `VAPECODE_OPENHOP_TURBO=1`). The phase 0 breaker stays as its guardrail.
+3. Anything hibernated in phase 6 comes back by restoring its default env values. The rotation code is asleep, not removed.
 
-Yang perlu diingat bila hari itu tiba: premis yang harus diverifikasi
-ulang bukanlah kodenya, melainkan kebijakan upstream-nya. Rotasi bekerja
-hanya selama kuota mengikuti alamat. Sensor fase 0 adalah cara Vapecode
-mengetahui kapan premis itu hidup atau mati lagi.
+The thing to re-check on waking is not the code. It is the upstream policy. Rotation works only while the quota follows the address, and the phase 0 sensor is how Vapecode finds out whether that premise is alive again.
 
-## Epitaf
+## Epitaph
 
-Ia mengantar Vapecode melewati masa kuota gratis tak berbatas, lalu
-menyerahkan tongkat itu ke arsitektur provider yang utuh — agar bila
-suatu hari rotasi benar-benar berhenti berputar, Vapecode tetap menjadi
-coding agent yang berdiri sendiri: gratis via akunmu, atau BYOK
-sepenuhnya. Terima kasih atas beribu-ribu hop-nya.
+It carried Vapecode through the era of effectively unlimited anonymous free models, then handed the job to a provider layer that stands on its own. When rotation finally stops turning, Vapecode remains a complete coding agent: free through your account, or fully bring-your-own-key. Thanks for the hops.
 
-*— ditulis saat `## Unreleased` masih memuat circuit breaker, katalog
-bundel, dan promosi OAuth; OpenHop tertidur di `main`, bukan dihapus.*
+*Written while `## Unreleased` still carried the circuit breaker, the bundled catalog, and the OAuth promotion. OpenHop sleeps on `main`, not in git history.*
