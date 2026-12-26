@@ -6,8 +6,16 @@
 import assert from 'node:assert/strict'
 
 // @ts-expect-error -- runtime module under src/
-const { validateFormField, coerceFormValue } = await import(
+const { validateFormField, coerceFormValue, askForm } = await import(
   '../../src/components/design-system/Form.tsx'
+)
+import { readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const formSource = readFileSync(
+  join(dirname(fileURLToPath(import.meta.url)), '../../src/components/design-system/Form.tsx'),
+  'utf8',
 )
 
 let passed = 0
@@ -71,6 +79,33 @@ check('multiselect required needs at least one value', () => {
   const field = { key: 'tags', label: 'Tags', type: 'multiselect' as const, required: true }
   assert.match(validateFormField(field, []) ?? '', /required/)
   assert.equal(validateFormField(field, ['a']), undefined)
+})
+
+check('askForm settles a replaced request as cancel instead of hanging it', async () => {
+  const fields = [{ key: 'a', label: 'A', type: 'string' as const }]
+  const first = askForm(fields)
+  const second = askForm(fields)
+  assert.equal(await first, null, 'the replaced request must resolve null')
+  // The second request owns the slot now; cancel it by replacing again so
+  // no pending promise leaks past this test.
+  const third = askForm(fields)
+  assert.equal(await second, null)
+  const fourth = askForm(fields)
+  assert.equal(await third, null)
+  void fourth
+})
+
+check('session start index uses seeded answers, field input is keyed per field', () => {
+  assert.match(
+    formSource,
+    /nextActiveIndex\(request\.fields, answers, 0\)/,
+    'index must be computed from seeded answers (hidden defaults visible to when gates)',
+  )
+  assert.match(
+    formSource,
+    /<FormFieldInput\s+key=\{field\.key\}/,
+    'each field input must remount so text state re-seeds per field',
+  )
 })
 
 check('coerce trims, maps empty to undefined, parses numbers', () => {

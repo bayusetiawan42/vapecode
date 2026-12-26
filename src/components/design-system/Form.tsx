@@ -135,6 +135,9 @@ export function askForm(
   initialAnswers: FormAnswers = {},
 ): Promise<FormAnswers | null> {
   return new Promise<FormAnswers | null>(resolve => {
+    // A replaced request must never hang its awaiter: settle it as a
+    // cancel (null) before the new request takes the slot.
+    activeFormRequest?.resolve(null)
     activeFormRequest = { fields, initialAnswers, resolve }
   })
 }
@@ -212,7 +215,10 @@ function FormSession({ request, title, hideBorder, onFinish }: FormSessionProps)
     seedHiddenAnswers(request.fields, seeded)
     return seeded
   })
-  const [index, setIndex] = useState(() => nextActiveIndex(request.fields, { ...request.initialAnswers }, 0))
+  // Start index is computed from the seeded answers (hidden defaults
+  // included), not the raw initialAnswers: a `when` gate may read a
+  // hidden field's default and must see it from the first field on.
+  const [index, setIndex] = useState(() => nextActiveIndex(request.fields, answers, 0))
   const [error, setError] = useState<string | undefined>(undefined)
 
   const field = index >= 0 ? request.fields[index] : undefined
@@ -257,6 +263,7 @@ function FormSession({ request, title, hideBorder, onFinish }: FormSessionProps)
     >
       <Box flexDirection="column">
         <FormFieldInput
+          key={field.key}
           field={field}
           initialValue={answers[field.key] ?? field.default}
           onCommit={advance}
