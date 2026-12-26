@@ -14,6 +14,10 @@ import { MessageTimestamp } from './MessageTimestamp.js';
 import { OffscreenFreeze } from './OffscreenFreeze.js';
 export type Props = {
   message: RenderableMessage;
+  /** meta+h toggle: hide thinking block bodies. Passed as a prop (read
+   *  from AppState in Messages) so the memo comparator below can bust
+   *  the cache for thinking rows when it flips. */
+  hideThinkingBlocks?: boolean;
   /** Whether the previous message in renderableMessages is also a user message. */
   isUserContinuation: boolean;
   /**
@@ -350,6 +354,13 @@ export function areMessageRowPropsEqual(prev: Props, next: Props): boolean {
 
   // Verbose toggle changes thinking block visibility
   if (prev.verbose !== next.verbose) return false;
+
+  // meta+h toggle does the same — but only for rows that HAVE thinking
+  // content, mirroring the lastThinkingBlockId guard below so flipping
+  // it doesn't bust the memo for every scrollback message.
+  if (prev.hideThinkingBlocks !== next.hideThinkingBlocks && hasThinkingContent(next.message)) {
+    return false;
+  }
 
   // Zen-mode flips change which messages are grouped — force re-render so
   // static rows regroup (grouping itself happens upstream in Messages).
