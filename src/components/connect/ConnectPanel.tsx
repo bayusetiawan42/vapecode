@@ -155,6 +155,8 @@ export function ConnectPanel({
   const [step, setStep] = useState<Step>(oauthOnly ? 'oauth' : 'list');
   const [providerID, setProviderID] = useState<string>('opencode');
   const [method, setMethod] = useState<Method>('oauth');
+  const [oauthTarget, setOauthTarget] = useState<OpenCodeConnectTarget>(target);
+  const [oauthSkipBrowser, setOauthSkipBrowser] = useState<boolean>(skipBrowser);
   const [error, setError] = useState<string | undefined>(undefined);
   const finished = useRef(false);
 
@@ -235,7 +237,11 @@ export function ConnectPanel({
           skipBrowser={skipBrowser}
           target={target}
           onKeyReady={() => setStep('key')}
-          onOAuthReady={() => setStep('oauth')}
+          onOAuthReady={(nextTarget, nextSkipBrowser) => {
+            setOauthTarget(nextTarget);
+            setOauthSkipBrowser(nextSkipBrowser);
+            setStep('oauth');
+          }}
           onCancelled={() => setStep(providerID === 'opencode' ? 'method' : 'list')}
           onError={setError}
         />
@@ -258,8 +264,8 @@ export function ConnectPanel({
       )}
       {step === 'oauth' && (
         <OAuthStep
-          target={target}
-          skipBrowser={skipBrowser}
+          target={oauthTarget}
+          skipBrowser={oauthSkipBrowser}
           onSuccess={identity => {
             setStep('done');
             finish(
@@ -308,7 +314,7 @@ function ProviderList({
       title: provider.name,
       description:
         provider.status === 'connected'
-          ? `Connected${provider.detail ? ` — ${provider.detail}` : ''}`
+          ? `Connected${provider.detail ? `: ${provider.detail}` : ''}`
           : provider.status === 'signin'
             ? 'Sign in required'
             : `Env only (${provider.envHint})`,
@@ -323,7 +329,6 @@ function ProviderList({
       getKey={item => item.key}
       renderItem={(item, isFocused) => (
         <Text bold={isFocused}>
-          {isFocused ? '> ' : '  '}
           {item.title}
           <Text dimColor>{`  ${item.description}`}</Text>
         </Text>
@@ -388,7 +393,7 @@ function ManageStep({
   return (
     <Box flexDirection="column">
       <Text>
-        {providerID} — <Text bold>{label}</Text>
+        {providerID}: <Text bold>{label}</Text>
       </Text>
       <Text dimColor>
         {busy
@@ -440,7 +445,7 @@ function FormStep({
   skipBrowser: boolean;
   target: OpenCodeConnectTarget;
   onKeyReady: () => void;
-  onOAuthReady: () => void;
+  onOAuthReady: (target: OpenCodeConnectTarget, skipBrowser: boolean) => void;
   onCancelled: () => void;
   onError: (message: string | undefined) => void;
 }): React.ReactNode {
@@ -478,8 +483,17 @@ function FormStep({
           onCancelled();
           return;
         }
-        if (method === 'oauth') onOAuthReady();
-        else onKeyReady();
+        if (method === 'oauth') {
+          const chosenTarget = answers.target;
+          const chosenSkipBrowser =
+            typeof answers.openBrowser === 'boolean' ? !answers.openBrowser : skipBrowser;
+          onOAuthReady(
+            (chosenTarget === 'zen' || chosenTarget === 'go' || chosenTarget === 'console'
+              ? chosenTarget
+              : target) as OpenCodeConnectTarget,
+            chosenSkipBrowser,
+          );
+        } else onKeyReady();
       } catch (caught: any) {
         onError(caught?.message ?? String(caught));
         onCancelled();
