@@ -4,6 +4,7 @@ import * as path from 'path';
 import * as React from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useNotifications } from 'src/context/notifications.js';
+import { updateSettingsForSource } from 'src/utils/settings/settings.js';
 import { useCommandQueue } from 'src/hooks/useCommandQueue.js';
 import { type IDEAtMentioned, useIdeAtMentioned } from 'src/hooks/useIdeAtMentioned.js';
 import { type AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS, logEvent } from 'src/services/analytics/index.js';
@@ -320,6 +321,7 @@ function PromptInput({
   const mainLoopModel_ = useAppState(s => s.mainLoopModel);
   const mainLoopModelForSession = useAppState(s => s.mainLoopModelForSession);
   const thinkingEnabled = useAppState(s => s.thinkingEnabled);
+  const hideThinkingBlocks = useAppState(s => s.hideThinkingBlocks);
   const isFastMode = useAppState(s => isFastModeEnabled() ? s.fastMode : false);
   const effortValue = useAppState(s => s.effortValue);
   const viewedTeammate = getViewedTeammateTask(store.getState());
@@ -1421,6 +1423,32 @@ function PromptInput({
     }
   }, [helpOpen]);
 
+  // Handler for chat:hideThinking (meta+h) - hide/show thinking block
+  // bodies in the transcript. Display only: generation is unaffected.
+  const handleHideThinking = useCallback(() => {
+    const next = !hideThinkingBlocks;
+    setAppState(prev => ({
+      ...prev,
+      hideThinkingBlocks: next,
+      settings: {
+        ...prev.settings,
+        hideThinkingBlocks: next
+      }
+    }));
+    updateSettingsForSource('userSettings', {
+      hideThinkingBlocks: next
+    });
+    addNotification({
+      key: 'hide-thinking-blocks',
+      text: next ? 'Thinking hidden (meta+h to show)' : 'Thinking shown (meta+h to hide)',
+      priority: 'immediate',
+      timeoutMs: 2000
+    });
+    if (helpOpen) {
+      setHelpOpen(false);
+    }
+  }, [hideThinkingBlocks, setAppState, addNotification, helpOpen]);
+
   // Handler for chat:cycleMode - cycle through permission modes
   const handleCycleMode = useCallback(() => {
     // When viewing a teammate, cycle their mode instead of the leader's
@@ -1566,9 +1594,10 @@ function PromptInput({
     'chat:stash': handleStash,
     'chat:modelPicker': handleModelPicker,
     'chat:thinkingToggle': handleThinkingToggle,
+    'chat:hideThinking': handleHideThinking,
     'chat:cycleMode': handleCycleMode,
     'chat:imagePaste': handleImagePaste
-  }), [handleUndo, handleNewline, handleExternalEditor, handleStash, handleModelPicker, handleThinkingToggle, handleCycleMode, handleImagePaste]);
+  }), [handleUndo, handleNewline, handleExternalEditor, handleStash, handleModelPicker, handleThinkingToggle, handleHideThinking, handleCycleMode, handleImagePaste]);
   useKeybindings(chatHandlers, {
     context: 'Chat',
     isActive: !isModalOverlayActive

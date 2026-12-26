@@ -3,6 +3,8 @@ import type { ThinkingBlock, ThinkingBlockParam } from '@anthropic-ai/sdk/resour
 import React from 'react';
 import { Box, Text } from '../../ink.js';
 import { CtrlOToExpand } from '../CtrlOToExpand.js';
+import { useShortcutDisplay } from '../../keybindings/useShortcutDisplay.js';
+import { KeyboardShortcutHint } from '../design-system/KeyboardShortcutHint.js';
 import { Markdown } from '../Markdown.js';
 type Props = {
   // Accept either full ThinkingBlock/ThinkingBlockParam or a minimal shape with just type and thinking
@@ -37,6 +39,7 @@ export function AssistantThinkingMessage(t0) {
     return null;
   }
   const shouldShowFullThinking = isTranscriptMode || verbose;
+  const hideThinkingShortcut = useShortcutDisplay("chat:hideThinking", "Chat", "meta+h");
   if (!shouldShowFullThinking) {
     const t4 = addMargin ? 1 : 0;
     let t5;
@@ -58,9 +61,9 @@ export function AssistantThinkingMessage(t0) {
   }
   const t4 = addMargin ? 1 : 0;
   let t5;
-  if ($[3] === Symbol.for("react.memo_cache_sentinel")) {
-    t5 = <Text dimColor={true} italic={true}>{"\u2234 Thinking"}…</Text>;
-    $[3] = t5;
+  if ($[3] !== hideThinkingShortcut) {
+    t5 = <Text dimColor={true} italic={true}>{"\u2234 Thinking"}… <Text dimColor={true}><KeyboardShortcutHint shortcut={hideThinkingShortcut} action="hide thinking" /></Text></Text>;
+    $[3] = hideThinkingShortcut;
   } else {
     t5 = $[3];
   }

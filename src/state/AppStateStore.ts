@@ -89,6 +89,9 @@ export type FooterItem =
 export type AppState = DeepImmutable<{
   settings: SettingsJson
   verbose: boolean
+  /** Hide thinking block bodies in the transcript (display only; thinking
+   *  generation is controlled by thinkingEnabled / alwaysThinkingEnabled). */
+  hideThinkingBlocks: boolean
   zenMode: boolean
   openhopTurboMode: boolean
   mainLoopModel: ModelSetting
@@ -481,6 +484,7 @@ export function getDefaultAppState(): AppState {
     tasks: {},
     agentNameRegistry: new Map(),
     verbose: false,
+    hideThinkingBlocks: getInitialSettings().hideThinkingBlocks ?? false,
     zenMode: false,
     openhopTurboMode: true,
     mainLoopModel: null, // alias, full name (as with --model or env var), or null (default)

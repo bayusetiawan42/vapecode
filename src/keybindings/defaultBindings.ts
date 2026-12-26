@@ -78,6 +78,7 @@ export const DEFAULT_BINDINGS: KeybindingBlock[] = [
       'meta+p': 'chat:modelPicker',
       'meta+o': 'chat:fastMode',
       'meta+t': 'chat:thinkingToggle',
+      'meta+h': 'chat:hideThinking',
       enter: 'chat:submit',
       up: 'history:previous',
       down: 'history:next',

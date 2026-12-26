@@ -122,6 +122,7 @@ export function Config({
   const zenMode = useAppState(s_0 => s_0.zenMode);
   const openhopTurboMode = useAppState(s_5 => s_5.openhopTurboMode);
   const thinkingEnabled = useAppState(s_1 => s_1.thinkingEnabled);
+  const hideThinkingBlocks = useAppState(s_6 => s_6.hideThinkingBlocks);
   const isFastMode = useAppState(s_2 => isFastModeEnabled() ? s_2.fastMode : false);
   const promptSuggestionEnabled = useAppState(s_3 => s_3.promptSuggestionEnabled);
   // Show auto in the default-mode dropdown when the user has opted in OR the
@@ -157,6 +158,7 @@ export function Config({
       mainLoopModel: s_4.mainLoopModel,
       mainLoopModelForSession: s_4.mainLoopModelForSession,
       verbose: s_4.verbose,
+      hideThinkingBlocks: s_4.hideThinkingBlocks,
       zenMode: s_4.zenMode,
       openhopTurboMode: s_4.openhopTurboMode,
       thinkingEnabled: s_4.thinkingEnabled,
@@ -495,6 +497,24 @@ export function Config({
     value: verbose,
     type: 'boolean',
     onChange: onChangeVerbose
+  }, {
+    id: 'hideThinkingBlocks',
+    label: 'Hide thinking blocks',
+    value: hideThinkingBlocks,
+    type: 'boolean' as const,
+    onChange(hidden: boolean) {
+      setAppState(prev_7 => ({
+        ...prev_7,
+        hideThinkingBlocks: hidden,
+        settings: {
+          ...prev_7.settings,
+          hideThinkingBlocks: hidden
+        }
+      }));
+      updateSettingsForSource('userSettings', {
+        hideThinkingBlocks: hidden
+      });
+    }
   }, {
     id: 'zenMode',
     label: 'Zen mode',
@@ -1282,6 +1302,8 @@ export function Config({
       // ThemePicker's Ctrl+T writes this key directly — include it so the
       // disk state reverts along with the in-memory AppState.settings restore.
       syntaxHighlightingDisabled: iu?.syntaxHighlightingDisabled,
+      // meta+h writes hideThinkingBlocks directly — same revert treatment.
+      hideThinkingBlocks: iu?.hideThinkingBlocks,
       // permissions: the defaultMode onChange (above) spreads the MERGED
       // settingsData.permissions into userSettings — project/policy allow/deny
       // arrays can leak to disk. Spread the full initial snapshot so the
@@ -1300,6 +1322,7 @@ export function Config({
       mainLoopModel: ia.mainLoopModel,
       mainLoopModelForSession: ia.mainLoopModelForSession,
       verbose: ia.verbose,
+      hideThinkingBlocks: ia.hideThinkingBlocks,
       zenMode: ia.zenMode,
       openhopTurboMode: ia.openhopTurboMode,
       thinkingEnabled: ia.thinkingEnabled,

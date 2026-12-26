@@ -697,6 +697,13 @@ export const SettingsSchema = lazySchema(() =>
         .boolean()
         .optional()
         .describe('Whether to disable syntax highlighting in diffs'),
+      hideThinkingBlocks: z
+        .boolean()
+        .optional()
+        .describe(
+          'When true, thinking blocks are hidden in the transcript ' +
+            '(display only; thinking generation stays on). Toggle with meta+h.',
+        ),
       axScreenReader: z
         .boolean()
         .optional()

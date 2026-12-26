@@ -5,6 +5,7 @@ import type { ImageBlockParam, TextBlockParam, ThinkingBlockParam, ToolResultBlo
 import * as React from 'react';
 import type { Command } from '../commands.js';
 import { useTerminalSize } from '../hooks/useTerminalSize.js';
+import { useAppStateMaybeOutsideOfProvider } from '../state/AppState.js';
 import { Box } from '../ink.js';
 import type { Tools } from '../tools/Tool.js';
 import { type ConnectorTextBlock, isConnectorTextBlock } from '../types/connectorText.js';
@@ -371,6 +372,9 @@ function UserMessage(t0) {
   const {
     columns
   } = useTerminalSize();
+  // meta+h display toggle (AppState.hideThinkingBlocks, persisted in
+  // settings). Outside a provider (headless renders) this is undefined.
+  const hideThinkingBlocks = useAppStateMaybeOutsideOfProvider(s => s.hideThinkingBlocks) ?? false;
   switch (param.type) {
     case "text":
       {
@@ -526,6 +530,9 @@ function AssistantMessageBlock(t0) {
         if (!isTranscriptMode && !verbose) {
           return null;
         }
+        if (hideThinkingBlocks) {
+          return null;
+        }
         let t1;
         if ($[29] !== addMargin) {
           t1 = <AssistantRedactedThinkingMessage addMargin={addMargin} />;
@@ -539,6 +546,9 @@ function AssistantMessageBlock(t0) {
     case "thinking":
       {
         if (!isTranscriptMode && !verbose) {
+          return null;
+        }
+        if (hideThinkingBlocks) {
           return null;
         }
         const isLastThinking = !lastThinkingBlockId || thinkingBlockId === lastThinkingBlockId;

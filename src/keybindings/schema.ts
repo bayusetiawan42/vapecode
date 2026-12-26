@@ -86,6 +86,7 @@ export const KEYBINDING_ACTIONS = [
   'chat:modelPicker',
   'chat:fastMode',
   'chat:thinkingToggle',
+  'chat:hideThinking',
   'chat:submit',
   'chat:newline',
   'chat:undo',
