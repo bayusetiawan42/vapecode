@@ -181,11 +181,29 @@ resetCatalogState()
   const opencode = config.resolveOpenCodeModel('opencode/claude-haiku-4-5')
   assert.equal(opencode.baseURL, 'https://opencode.ai/inference/anthropic/v1/messages')
   assert.equal(opencode.authStyle, 'x-api-key')
+  assert.equal(opencode.metadataKey, 'anthropic')
   assert.equal(opencode.freeEligible, true)
   const free = config.resolveOpenCodeModel('opencode/deepseek-v4.1-flash-free')
   assert.equal(free.baseURL, 'https://opencode.ai/inference/openai/v1/chat/completions')
   assert.equal(free.free, true)
   assert.equal(free.freeEligible, true)
+  // Per-API route resolution (api.with parity): the Zen definition declares
+  // google/responses/mistral routes; resolution follows them when the
+  // catalog picks those APIs (messages is asserted above via claude-haiku,
+  // chat-completions via the free model fallback path).
+  const zenDefinition = (await import('../../src/services/provider/providers/opencode.ts')).opencode
+  assert.equal(zenDefinition.apiRoutes?.['generate-content']?.path, '/google/v1beta')
+  assert.equal(zenDefinition.apiRoutes?.['generate-content']?.auth?.header, 'x-goog-api-key')
+  assert.equal(zenDefinition.apiRoutes?.['generate-content']?.metadataKey, 'google')
+  assert.equal(zenDefinition.apiRoutes?.interactions?.path, '/google/v1beta')
+  assert.equal(zenDefinition.apiRoutes?.responses?.metadataKey, 'openai')
+  assert.equal(zenDefinition.apiRoutes?.responses?.path, undefined)
+  assert.equal(zenDefinition.apiRoutes?.['mistral-chat']?.metadataKey, 'mistral')
+  assert.equal(zenDefinition.apiRoutes?.['chat-completions'], undefined)
+  assert.equal((zenDefinition as any).apiPaths, undefined)
+  // Non-opencode providers keep their single declared header (no route).
+  assert.equal(deepseek.authStyle, 'bearer')
+  assert.equal(deepseek.metadataKey, undefined)
 
   // Custom openai-compatible provider with configured base URL and key.
   writeFileSync(

@@ -22,6 +22,7 @@ import {
   catalogProviderIdFor,
   isRegisteredProvider,
   resolveProviderDefinition,
+  type ProviderApiRoute,
   type ProviderCompatibility,
   type ProviderDefinition,
   type ProviderLanguageApi,
@@ -100,6 +101,8 @@ export interface ResolvedOpenCodeModel {
   compatibility?: ResolvedModelCompatibility
   supportsStreamOptions?: boolean
   freeEligible?: boolean
+  /** Per-API route metadata key from the provider's `api.with()` declaration. */
+  metadataKey?: string
 }
 
 const KNOWN_MESSAGE_GROUPS = new Set(['messages'])
@@ -930,6 +933,25 @@ function resolveProviderApi(
   return detected
 }
 
+function providerApiRoute(
+  definition: ProviderDefinition,
+  api: OpenCodeApiKind,
+): ProviderApiRoute | undefined {
+  const languageApi = languageApiForKind(api)
+  return languageApi ? definition.apiRoutes?.[languageApi] : undefined
+}
+
+/**
+ * Join a per-API route path onto a provider root. An absolute route path
+ * (starts with http) replaces the root; a relative path is appended.
+ */
+function joinRoutePath(root: string, routePath: string | undefined): string {
+  const trimmedRoot = trimTrailingSlash(root)
+  if (!routePath) return trimmedRoot
+  if (/^https?:\/\//i.test(routePath)) return trimTrailingSlash(routePath)
+  return `${trimmedRoot}${routePath.startsWith('/') ? routePath : `/${routePath}`}`
+}
+
 function resolveApiBaseURL(
   providerID: string,
   provider: OpenCodeProviderConfig | undefined,
@@ -937,11 +959,10 @@ function resolveApiBaseURL(
   definition: ProviderDefinition,
   api: OpenCodeApiKind,
 ): string {
+  const route = providerApiRoute(definition, api)
   if (providerID === OPENCODE_DEFAULT_PROVIDER) {
     const root = trimTrailingSlash(getInferenceRoot(provider))
-    const languageApi = languageApiForKind(api)
-    const subPath = languageApi ? definition.apiPaths?.[languageApi] : undefined
-    return subPath ? `${root}${subPath}` : `${root}/openai/v1`
+    return route?.path ? joinRoutePath(root, route.path) : `${root}/openai/v1`
   }
   const configured =
     provider?.untrustedEndpoint === true ? undefined : getConfiguredProviderBaseURL(provider)
@@ -952,6 +973,11 @@ function resolveApiBaseURL(
       const specific = metadata.apis[entry]?.baseUrl
       if (specific) return trimTrailingSlash(specific)
     }
+  }
+  // Per-API route sits below user settings and catalog bases, above the
+  // provider default (reference precedence: settings, route, provider).
+  if (route?.path && definition.baseURL) {
+    return joinRoutePath(definition.baseURL, route.path)
   }
   if (definition.baseURL) return trimTrailingSlash(definition.baseURL)
   const extra = EXTRA_PROVIDER_BASE_URLS[providerID]
@@ -998,7 +1024,10 @@ export function resolveOpenCodeModel(requestedModel?: string): ResolvedOpenCodeM
     resolveCatalogModel(providerID, modelID) ??
     resolveCatalogModel(providerID, wireModelID)
   const catalog = metadata?.catalog
-  const base = resolveApiBaseURL(
+  // Resolve the final API first, then the base: the per-API route prefix
+  // must follow the final API, not the catalog's initial pick (the two
+  // differ when a custom provider hint or served-API check overrides it).
+  const provisionalBase = resolveApiBaseURL(
     providerID,
     provider,
     metadata,
@@ -1009,20 +1038,20 @@ export function resolveOpenCodeModel(requestedModel?: string): ResolvedOpenCodeM
     providerID,
     provider,
     modelConfig,
-    base,
+    provisionalBase,
     metadata,
     definition,
     wireModelID,
   )
-  // OpenCode's inference gateway serves each language API under its own path
-  // with the auth header that API expects; registered providers declare one
-  // header; custom/unknown providers keep the historical per-API heuristic.
-  const authStyle: OpenCodeAuthStyle =
-    definition.apiPaths && Object.keys(definition.apiPaths).length > 0
-      ? getAuthStyleForApi(api)
-      : isRegisteredProvider(providerID)
-        ? authStyleForHeader(definition.auth.header)
-        : getAuthStyleForApi(api)
+  const base = resolveApiBaseURL(providerID, provider, metadata, definition, api)
+  const route = providerApiRoute(definition, api)
+  // A per-API route auth override wins; otherwise registered providers use
+  // their declared header and custom providers keep the per-API heuristic.
+  const authStyle: OpenCodeAuthStyle = route?.auth?.header
+    ? authStyleForHeader(route.auth.header)
+    : isRegisteredProvider(providerID)
+      ? authStyleForHeader(definition.auth.header)
+      : getAuthStyleForApi(api)
   const free = catalog ? catalog.free : isZeroCostModel(modelConfig)
   return {
     providerID,
@@ -1038,6 +1067,7 @@ export function resolveOpenCodeModel(requestedModel?: string): ResolvedOpenCodeM
     compatibility: resolveCompatibility(definition, catalog),
     supportsStreamOptions: definition.supportsStreamOptions === true,
     freeEligible: definition.freeEligible === true,
+    metadataKey: route?.metadataKey,
   }
 }
 

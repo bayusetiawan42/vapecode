@@ -23,6 +23,22 @@ export interface ProviderCompatibility {
   strictTools?: boolean
 }
 
+/**
+ * Per-API route override, mirroring OpenCode's `api.with()` HostSettings
+ * surface that Vapecode actually consumes today. `path` is joined to the
+ * provider root (or replaces it when absolute). `auth` overrides the
+ * provider header for this API only. `metadataKey` is declared for parity
+ * and future consumers; route query/headers are additive declarations
+ * with no transport consumer yet.
+ */
+export interface ProviderApiRoute {
+  path?: string
+  auth?: { header: ProviderAuthHeader }
+  metadataKey?: string
+  query?: Record<string, string>
+  headers?: Record<string, string>
+}
+
 export interface ProviderDefinition {
   id: string
   name: string
@@ -41,8 +57,8 @@ export interface ProviderDefinition {
   freeEligible?: boolean
   /** models.dev provider key when it differs from the provider id. */
   catalogProviderId?: string
-  /** Per-API path prefix, joined to `baseURL` (OpenCode serves each API under its own path). */
-  apiPaths?: Partial<Record<ProviderLanguageApi, string>>
+  /** Per-API route overrides (`api.with()`): path, auth header, metadata. */
+  apiRoutes?: Partial<Record<ProviderLanguageApi, ProviderApiRoute>>
 }
 
 export const DEFAULT_HTTP_APIS: ProviderLanguageApi[] = [

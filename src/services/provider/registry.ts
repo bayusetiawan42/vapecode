@@ -7,6 +7,7 @@
 import { PROVIDER_DEFINITIONS } from './providers/index.js'
 import {
   DEFAULT_HTTP_APIS,
+  type ProviderApiRoute,
   type ProviderAuthDefinition,
   type ProviderAuthHeader,
   type ProviderCompatibility,
@@ -16,6 +17,7 @@ import {
 
 export {
   DEFAULT_HTTP_APIS,
+  type ProviderApiRoute,
   type ProviderAuthDefinition,
   type ProviderAuthHeader,
   type ProviderCompatibility,

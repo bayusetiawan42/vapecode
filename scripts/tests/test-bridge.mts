@@ -2587,7 +2587,7 @@ try {
     // the handler's non-SSE fallback and collapsed back to a message.
     assert.equal(
       req.url,
-      '/inference/openai/v1/models/gemini-free-x-free:streamGenerateContent?alt=sse',
+      '/inference/google/v1beta/models/gemini-free-x-free:streamGenerateContent?alt=sse',
     )
     assertFreeEnv('gemini no-tools', req.body.systemInstruction?.parts?.[0]?.text)
     assertFreeRead(
@@ -2640,7 +2640,7 @@ try {
   await res.json()
   {
     const req = requests.at(-1)!
-    assert.equal(req.url, '/inference/openai/v1/interactions')
+    assert.equal(req.url, '/inference/google/v1beta/interactions')
     assertFreeEnv('interactions no-tools', req.body.system_instruction)
     assertFreeRead('interactions no-tools', req.body.tools, (t) => t.name)
     assert.equal(req.body.generation_config?.tool_choice, undefined)
