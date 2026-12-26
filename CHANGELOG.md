@@ -13,6 +13,7 @@ scripts/release/extract-release-notes.mjs for GitHub release notes.
 ## Unreleased
 
 - fix(compact): /compact no longer dead-ends on an over-limit history — context-length rejections from OpenAI-compatible gateways ("more tokens than this model's maximum context length", previously forwarded verbatim and missed by every "prompt is too long" check) are now normalized to the canonical prompt-too-long form (with token counts preserved when present), and compact's prompt-too-long retry truncates the oldest groups to fit the model's effective window instead of a fixed 20%, so a single /compact recovers instead of reporting the upstream 400 and asking for compaction
+- fix(compact): a detailed summary that exceeds the 20K compact output cap no longer fails /compact with the output-token error verbatim — compact now retries once at the model's escalated output budget, then once on a head-truncated summarize set, and finally salvages the partial summary (unclosed `</summary>` tolerated) instead of discarding it
 - feat(subagents): removed the PLAY_ICON play indicator from subagent rows
 
 ## 0.5.19

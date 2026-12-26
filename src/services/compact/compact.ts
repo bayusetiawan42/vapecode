@@ -41,7 +41,9 @@ import {
 import { getMemoryPath } from '../../utils/settings/config.js'
 import {
   COMPACT_MAX_OUTPUT_TOKENS,
+  ESCALATED_MAX_TOKENS,
   getContextWindowForModel,
+  getModelMaxOutputTokens,
 } from '../../utils/model/context.js'
 import {
   analyzeContext,
@@ -343,6 +345,55 @@ export function truncateHeadForPTLRetry(
   return sliced
 }
 
+/**
+ * Output-token budget for a compact summary request. The 20K compact cap is
+ * the DEFAULT request, but it is below some models' native ceilings and a
+ * long history's detailed summary (with <analysis> scratchpad plus verbatim
+ * snippets) can exceed it: stop_reason max_tokens then yields an
+ * apiError:'max_output_tokens' message that used to surface verbatim as the
+ * /compact failure. Callers retry once with the escalated budget before
+ * truncating the summarize set, mirroring query.ts's
+ * max_output_tokens_escalate (8K capped default → 64K).
+ *
+ * The budget never exceeds the model's own ceiling
+ * (getModelMaxOutputTokens upperLimit, which already honors the
+ * CLAUDE_CODE_MAX_OUTPUT_TOKENS env override via getMaxOutputTokensForModel
+ * callers) and never exceeds the context window minus a small reserve, so a
+ * request cannot itself push a full-window prompt over the limit.
+ */
+export function getCompactOutputTokenBudget(
+  model: string,
+  escalated: boolean,
+): number {
+  const { upperLimit } = getModelMaxOutputTokens(model)
+  const window = getContextWindowForModel(model)
+  const requested = escalated ? ESCALATED_MAX_TOKENS : COMPACT_MAX_OUTPUT_TOKENS
+  return Math.max(
+    1,
+    Math.min(requested, upperLimit, Math.max(1, window - 1)),
+  )
+}
+
+/**
+ * True when a compact summary response was cut off by the output-token cap
+ * (stop_reason max_tokens / model_context_window_exceeded → apiError
+ * 'max_output_tokens' synthetic message, or the raw "exceeded the N output
+ * token maximum" text when the fork surfaces it directly). The partial
+ * summary text is still in the message (content before the error block), so
+ * callers can salvage it instead of failing /compact outright.
+ */
+export function isCompactSummaryTruncated(msg: AssistantMessage): boolean {
+  if (msg.apiError === 'max_output_tokens') return true
+  const content = msg.message.content
+  if (!Array.isArray(content)) return false
+  return content.some(
+    block =>
+      block.type === 'text' &&
+      block.text.startsWith('API Error:') &&
+      block.text.includes('output token maximum'),
+  )
+}
+
 export const ERROR_MESSAGE_PROMPT_TOO_LONG =
   'Conversation too long. Press esc twice to go up a few messages and try again.'
 export const ERROR_MESSAGE_USER_ABORT = 'API Error: Request was aborted.'
@@ -500,6 +551,7 @@ export async function compactConversation(
     let summaryResponse: AssistantMessage
     let summary: string | null
     let ptlAttempts = 0
+    let outputEscalated = false
     for (;;) {
       summaryResponse = await streamCompactSummary({
         messages: messagesToSummarize,
@@ -508,6 +560,10 @@ export async function compactConversation(
         context,
         preCompactTokenCount,
         cacheSafeParams: retryCacheSafeParams,
+        maxOutputTokens: getCompactOutputTokenBudget(
+          context.options.mainLoopModel,
+          outputEscalated,
+        ),
       })
       summary = getAssistantMessageText(summaryResponse)
       // isPromptTooLongMessage covers the canonical normalized text AND raw
@@ -528,7 +584,11 @@ export async function compactConversation(
                 1,
                 getContextWindowForModel(
                   context.options.mainLoopModel,
-                ) - COMPACT_MAX_OUTPUT_TOKENS,
+                ) -
+                  getCompactOutputTokenBudget(
+                    context.options.mainLoopModel,
+                    outputEscalated,
+                  ),
               ),
             )
           : null
@@ -553,6 +613,92 @@ export async function compactConversation(
       retryCacheSafeParams = {
         ...retryCacheSafeParams,
         forkContextMessages: truncated,
+      }
+    }
+
+    // Output-cap recovery: the summary generation was cut off at the output
+    // token cap (stop_reason max_tokens). The partial text is still usable —
+    // a truncated detailed summary beats a failed /compact — but first retry
+    // once at the escalated budget when the model has headroom, then retry
+    // once on a head-truncated summarize set (shorter input → shorter
+    // summary), and only then salvage whatever text arrived. The
+    // startsWithApiErrorPrefix guard below previously turned this case into
+    // a hard failure ("Claude's response exceeded the 20000 output token
+    // maximum") and left the user stuck on an over-limit history.
+    if (isCompactSummaryTruncated(summaryResponse)) {
+      const model = context.options.mainLoopModel
+      const canEscalate =
+        !outputEscalated &&
+        getCompactOutputTokenBudget(model, true) >
+          getCompactOutputTokenBudget(model, false)
+      if (canEscalate) {
+        outputEscalated = true
+        logEvent('tengu_compact_output_escalate', {
+          preCompactTokenCount,
+          escalatedTo: getCompactOutputTokenBudget(model, true),
+        })
+        summaryResponse = await streamCompactSummary({
+          messages: messagesToSummarize,
+          summaryRequest,
+          appState,
+          context,
+          preCompactTokenCount,
+          cacheSafeParams: retryCacheSafeParams,
+          maxOutputTokens: getCompactOutputTokenBudget(model, true),
+        })
+        summary = getAssistantMessageText(summaryResponse)
+      }
+      if (isCompactSummaryTruncated(summaryResponse)) {
+        const truncated = truncateHeadForPTLRetry(
+          messagesToSummarize,
+          summaryResponse,
+          Math.max(
+            1,
+            getContextWindowForModel(model) -
+              getCompactOutputTokenBudget(model, outputEscalated),
+          ),
+        )
+        logEvent('tengu_compact_output_truncated', {
+          preCompactTokenCount,
+          escalated: outputEscalated,
+          salvaged: truncated === null,
+        })
+        if (truncated) {
+          messagesToSummarize = truncated
+          retryCacheSafeParams = {
+            ...retryCacheSafeParams,
+            forkContextMessages: truncated,
+          }
+          summaryResponse = await streamCompactSummary({
+            messages: messagesToSummarize,
+            summaryRequest,
+            appState,
+            context,
+            preCompactTokenCount,
+            cacheSafeParams: retryCacheSafeParams,
+            maxOutputTokens: getCompactOutputTokenBudget(
+              model,
+              outputEscalated,
+            ),
+          })
+          summary = getAssistantMessageText(summaryResponse)
+        }
+        // Still truncated (or nothing left to drop): keep the partial
+        // summary text — formatCompactSummary strips the <analysis>
+        // scratchpad; a missing closing </summary> still yields the body
+        // via the unclosed-tag fallback below.
+        if (isCompactSummaryTruncated(summaryResponse)) {
+          summary = getAssistantMessageText(summaryResponse)
+            ?.replace(
+              /API Error: Claude's response exceeded the \d+ output token maximum\.?[^\n]*/g,
+              '',
+            )
+            .replace(
+              /API Error: The model has reached its context window limit\.?/g,
+              '',
+            )
+            .trim()
+        }
       }
     }
 
@@ -925,6 +1071,7 @@ export async function partialCompactConversation(
     let summaryResponse: AssistantMessage
     let summary: string | null
     let ptlAttempts = 0
+    let outputEscalated = false
     for (;;) {
       summaryResponse = await streamCompactSummary({
         messages: apiMessages,
@@ -933,6 +1080,10 @@ export async function partialCompactConversation(
         context,
         preCompactTokenCount,
         cacheSafeParams: retryCacheSafeParams,
+        maxOutputTokens: getCompactOutputTokenBudget(
+          context.options.mainLoopModel,
+          outputEscalated,
+        ),
       })
       summary = getAssistantMessageText(summaryResponse)
       // isPromptTooLongMessage covers the canonical normalized text AND raw
@@ -951,7 +1102,11 @@ export async function partialCompactConversation(
                 1,
                 getContextWindowForModel(
                   context.options.mainLoopModel,
-                ) - COMPACT_MAX_OUTPUT_TOKENS,
+                ) -
+                  getCompactOutputTokenBudget(
+                    context.options.mainLoopModel,
+                    outputEscalated,
+                  ),
               ),
             )
           : null
@@ -974,6 +1129,80 @@ export async function partialCompactConversation(
       retryCacheSafeParams = {
         ...retryCacheSafeParams,
         forkContextMessages: truncated,
+      }
+    }
+    // Output-cap recovery (see compactConversation): escalate once, truncate
+    // once, then salvage the partial summary instead of failing.
+    if (isCompactSummaryTruncated(summaryResponse)) {
+      const model = context.options.mainLoopModel
+      const canEscalate =
+        !outputEscalated &&
+        getCompactOutputTokenBudget(model, true) >
+          getCompactOutputTokenBudget(model, false)
+      if (canEscalate) {
+        outputEscalated = true
+        logEvent('tengu_compact_output_escalate', {
+          ...failureMetadata,
+          escalatedTo: getCompactOutputTokenBudget(model, true),
+        })
+        summaryResponse = await streamCompactSummary({
+          messages: apiMessages,
+          summaryRequest,
+          appState: context.getAppState(),
+          context,
+          preCompactTokenCount,
+          cacheSafeParams: retryCacheSafeParams,
+          maxOutputTokens: getCompactOutputTokenBudget(model, true),
+        })
+        summary = getAssistantMessageText(summaryResponse)
+      }
+      if (isCompactSummaryTruncated(summaryResponse)) {
+        const truncated = truncateHeadForPTLRetry(
+          apiMessages,
+          summaryResponse,
+          Math.max(
+            1,
+            getContextWindowForModel(model) -
+              getCompactOutputTokenBudget(model, outputEscalated),
+          ),
+        )
+        logEvent('tengu_compact_output_truncated', {
+          ...failureMetadata,
+          escalated: outputEscalated,
+          salvaged: truncated === null,
+        })
+        if (truncated) {
+          apiMessages = truncated
+          retryCacheSafeParams = {
+            ...retryCacheSafeParams,
+            forkContextMessages: truncated,
+          }
+          summaryResponse = await streamCompactSummary({
+            messages: apiMessages,
+            summaryRequest,
+            appState: context.getAppState(),
+            context,
+            preCompactTokenCount,
+            cacheSafeParams: retryCacheSafeParams,
+            maxOutputTokens: getCompactOutputTokenBudget(
+              model,
+              outputEscalated,
+            ),
+          })
+          summary = getAssistantMessageText(summaryResponse)
+        }
+        if (isCompactSummaryTruncated(summaryResponse)) {
+          summary = getAssistantMessageText(summaryResponse)
+            ?.replace(
+              /API Error: Claude's response exceeded the \d+ output token maximum\.?[^\n]*/g,
+              '',
+            )
+            .replace(
+              /API Error: The model has reached its context window limit\.?/g,
+              '',
+            )
+            .trim()
+        }
       }
     }
     if (!summary) {
@@ -1219,6 +1448,7 @@ async function streamCompactSummary({
   context,
   preCompactTokenCount,
   cacheSafeParams,
+  maxOutputTokens,
 }: {
   messages: Message[]
   summaryRequest: UserMessage
@@ -1226,6 +1456,8 @@ async function streamCompactSummary({
   context: ToolUseContext
   preCompactTokenCount: number
   cacheSafeParams: CacheSafeParams
+  /** Output budget for this attempt (see getCompactOutputTokenBudget). */
+  maxOutputTokens?: number
 }): Promise<AssistantMessage> {
   // When prompt cache sharing is enabled, use forked agent to reuse the
   // main conversation's cached prefix (system prompt, tools, context messages).
@@ -1257,19 +1489,23 @@ async function streamCompactSummary({
   try {
     if (promptCacheSharingEnabled) {
       try {
-        // DO NOT set maxOutputTokens here. The fork piggybacks on the main thread's
-        // prompt cache by sending identical cache-key params (system, tools, model,
-        // messages prefix, thinking config). Setting maxOutputTokens would clamp
+        // The fork piggybacks on the main thread's prompt cache by sending
+        // identical cache-key params (system, tools, model, messages prefix,
+        // thinking config). A small maxOutputTokens would clamp
         // budget_tokens via Math.min(budget, maxOutputTokens-1) in claude.ts,
         // creating a thinking config mismatch that invalidates the cache.
-        // The streaming fallback path (below) can safely set maxOutputTokensOverride
-        // since it doesn't share cache with the main thread.
+        // The compact budgets (20K default / 64K escalated, both above the
+        // 8K-32K thinking budgets models run with) never clamp below the
+        // main thread's budget, so passing them is cache-safe; leaving the
+        // cap unset (legacy behavior) let an over-long summary die at the
+        // model's 8K capped default with no recovery.
         const result = await runForkedAgent({
           promptMessages: [summaryRequest],
           cacheSafeParams,
           canUseTool: createCompactCanUseTool(),
           querySource: 'compact',
           forkLabel: 'compact',
+          maxOutputTokens,
           maxTurns: 1,
           skipCacheWrite: true,
           // Pass the compact context's abortController so user Esc aborts the
@@ -1277,7 +1513,39 @@ async function streamCompactSummary({
           // `signal: context.abortController.signal` below.
           overrides: { abortController: context.abortController },
         })
-        const assistantMsg = getLastAssistantMessage(result.messages)
+        // A max_tokens stop appends a synthetic apiError message AFTER the
+        // partial summary text message, so getLastAssistantMessage returns
+        // the error block alone. When the tail is a truncated marker and an
+        // earlier assistant message carries real text, merge them (same
+        // shape as the streaming path) so escalation/salvage sees both.
+        const lastMsg = getLastAssistantMessage(result.messages)
+        const priorTextMsg = [...result.messages]
+          .reverse()
+          .find(
+            (m): m is AssistantMessage =>
+              m.type === 'assistant' &&
+              m !== lastMsg &&
+              !m.isApiErrorMessage &&
+              !!getAssistantMessageText(m),
+          )
+        const assistantMsg =
+          lastMsg && isCompactSummaryTruncated(lastMsg) && priorTextMsg
+            ? {
+                ...priorTextMsg,
+                apiError: lastMsg.apiError ?? 'max_output_tokens',
+                message: {
+                  ...priorTextMsg.message,
+                  content: [
+                    ...(Array.isArray(priorTextMsg.message.content)
+                      ? priorTextMsg.message.content
+                      : []),
+                    ...(Array.isArray(lastMsg.message.content)
+                      ? lastMsg.message.content
+                      : []),
+                  ],
+                },
+              }
+            : lastMsg
         const assistantText = assistantMsg
           ? getAssistantMessageText(assistantMsg)
           : null
@@ -1286,7 +1554,18 @@ async function streamCompactSummary({
         // messages. Without this check, an aborted compact "succeeds" with
         // "Request was aborted." as the summary — the text doesn't start with
         // "API Error" so the caller's startsWithApiErrorPrefix guard misses it.
-        if (assistantMsg && assistantText && !assistantMsg.isApiErrorMessage) {
+        // Truncated (max_tokens) replies are the exception: they carry real
+        // summary text PLUS an appended error block in one message
+        // (isApiErrorMessage false), and the caller's output-cap recovery
+        // needs the partial text, so return them for escalation/salvage
+        // instead of discarding to the streaming fallback which would hit
+        // the same cap.
+        if (
+          assistantMsg &&
+          assistantText &&
+          (!assistantMsg.isApiErrorMessage ||
+            isCompactSummaryTruncated(assistantMsg))
+        ) {
           // Skip success logging for PTL error text — it's returned so the
           // caller's retry loop catches it, but it's not a successful summary.
           if (!assistantText.startsWith(PROMPT_TOO_LONG_ERROR_MESSAGE)) {
@@ -1393,10 +1672,14 @@ async function streamCompactSummary({
           toolChoice: undefined,
           isNonInteractiveSession: context.options.isNonInteractiveSession,
           hasAppendSystemPrompt: !!context.options.appendSystemPrompt,
-          maxOutputTokensOverride: Math.min(
-            COMPACT_MAX_OUTPUT_TOKENS,
-            getMaxOutputTokensForModel(context.options.mainLoopModel),
-          ),
+          // Honor the caller's budget (20K default, escalated on retry);
+          // the legacy hardcoded min(20K, modelMax) made escalation moot.
+          maxOutputTokensOverride:
+            maxOutputTokens ??
+            Math.min(
+              COMPACT_MAX_OUTPUT_TOKENS,
+              getMaxOutputTokensForModel(context.options.mainLoopModel),
+            ),
           querySource: 'compact',
           agents: context.options.agentDefinitions.activeAgents,
           mcpTools: [],
@@ -1429,7 +1712,37 @@ async function streamCompactSummary({
         }
 
         if (event.type === 'assistant') {
-          response = event
+          // A max_tokens stop yields TWO assistant messages: the partial
+          // summary text, then a synthetic apiError block. Keeping the last
+          // event unconditionally overwrote the partial text with the error,
+          // so the caller's salvage had nothing to salvage. Merge instead:
+          // keep the last real text message and fold the truncated marker
+          // onto it (apiError flag + text block) so isCompactSummaryTruncated
+          // fires on the merged response. Non-truncated apiError events
+          // (PTL/aborts) replace only when no text arrived yet.
+          if (isCompactSummaryTruncated(event)) {
+            response = response
+              ? {
+                  ...response,
+                  apiError: event.apiError ?? 'max_output_tokens',
+                  message: {
+                    ...response.message,
+                    content: [
+                      ...(Array.isArray(response.message.content)
+                        ? response.message.content
+                        : []),
+                      ...(Array.isArray(event.message.content)
+                        ? event.message.content
+                        : []),
+                    ],
+                  },
+                }
+              : event
+          } else if (event.isApiErrorMessage) {
+            response ??= event
+          } else {
+            response = event
+          }
         }
 
         next = await streamIter.next()

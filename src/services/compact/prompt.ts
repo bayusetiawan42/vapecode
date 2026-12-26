@@ -329,6 +329,17 @@ export function formatCompactSummary(summary: string): string {
       // string would expand dollar-patterns against the match).
       () => `Summary:\n${content.trim()}`,
     )
+  } else {
+    // Truncated summary (output-cap salvage): the model was cut off before
+    // emitting </summary>, so the closed-tag match above misses and the raw
+    // <summary> opener would leak into context. Unclosed-tag fallback keeps
+    // the body, drops everything from the opener on, and normalizes the
+    // header to match the closed case.
+    const openIdx = formattedSummary.indexOf('<summary>')
+    if (openIdx !== -1) {
+      const body = formattedSummary.slice(openIdx + '<summary>'.length)
+      formattedSummary = `Summary:\n${body.trim()}`
+    }
   }
 
   // Clean up extra whitespace between sections

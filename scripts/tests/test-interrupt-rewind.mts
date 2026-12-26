@@ -29,6 +29,15 @@ const {
   parsePromptTooLongTokenCounts,
 } = await import('../../src/services/api/errors.ts')
 // @ts-expect-error -- runtime module under src/
+const {
+  getCompactOutputTokenBudget,
+  isCompactSummaryTruncated,
+} = await import('../../src/services/compact/compact.ts')
+// @ts-expect-error -- runtime module under src/
+const { formatCompactSummary } = await import(
+  '../../src/services/compact/prompt.ts'
+)
+// @ts-expect-error -- runtime module under src/
 const { APIError, APIUserAbortError } = await import('@anthropic-ai/sdk')
 
 let passed = 0
@@ -195,6 +204,60 @@ check('ptl: raw errorDetails alone reads as PTL (unnormalized fork surface)', ()
     errorDetails: GATEWAY_PTL_WITH_COUNTS,
   })
   assert.ok(isPromptTooLongMessage(msg))
+})
+
+// --- Compact output-cap recovery ---------------------------------------------
+// Regression: a detailed summary over a long history exceeded the 20K
+// compact output cap; stop_reason max_tokens surfaced its error text
+// ("Claude's response exceeded the 20000 output token maximum") as the
+// summary and /compact failed instead of escalating/truncating/salvaging.
+check('compact: truncated via apiError flag', () => {
+  const msg = createAssistantAPIErrorMessage({
+    content:
+      "API Error: Claude's response exceeded the 20000 output token maximum. To configure this behavior, set the CLAUDE_CODE_MAX_OUTPUT_TOKENS environment variable.",
+    apiError: 'max_output_tokens',
+  })
+  assert.ok(isCompactSummaryTruncated(msg))
+})
+
+check('compact: truncated via raw text block (error-only message)', () => {
+  const msg = createAssistantAPIErrorMessage({
+    content:
+      "API Error: Claude's response exceeded the 20000 output token maximum. To configure this behavior, set the CLAUDE_CODE_MAX_OUTPUT_TOKENS environment variable.",
+  })
+  assert.ok(isCompactSummaryTruncated(msg))
+})
+
+check('compact: plain summary is not truncated', () => {
+  const msg = createAssistantMessage({ content: '<summary>done</summary>' })
+  assert.equal(isCompactSummaryTruncated(msg), false)
+})
+
+check('compact: output budget respects model ceiling and window', () => {
+  // deepseek-v4.1-flash-free: 200K window, 64K native output ceiling.
+  const model = 'opencode/deepseek-v4.1-flash-free'
+  const base = getCompactOutputTokenBudget(model, false)
+  const escalated = getCompactOutputTokenBudget(model, true)
+  assert.ok(base >= 1)
+  assert.ok(escalated >= base, `escalated ${escalated} >= base ${base}`)
+  assert.ok(escalated <= 64_000, `escalated ${escalated} within native ceiling`)
+  assert.ok(base <= 200_000, `base ${base} within window`)
+})
+
+check('compact: formatCompactSummary survives unclosed <summary> (salvage)', () => {
+  const out = formatCompactSummary(
+    '<analysis>scratch</analysis><summary>1. Primary Request: fix /compact\n2. Key',
+  )
+  assert.ok(out.startsWith('Summary:'), out)
+  assert.ok(out.includes('fix /compact'), out)
+  assert.ok(!out.includes('<summary>'), `tag leaked: ${out}`)
+  assert.ok(!out.includes('<analysis>'), `scratchpad leaked: ${out}`)
+})
+
+check('compact: formatCompactSummary closed tag unchanged', () => {
+  const out = formatCompactSummary('<analysis>x</analysis><summary>body</summary>')
+  assert.ok(out.startsWith('Summary:'), out)
+  assert.ok(out.includes('body'), out)
 })
 
 // --- Provider bridge abort propagation --------------------------------------
