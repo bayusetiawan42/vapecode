@@ -2856,9 +2856,20 @@ function isFreeLimitResponse(
  * (pure turbo). Read per call so tests can flip it via env.
  */
 export function circuitBreakerLimit(): number {
-  const raw = Number(process.env.VAPECODE_OPENHOP_CIRCUIT_BREAKER)
+  const text = process.env.VAPECODE_OPENHOP_CIRCUIT_BREAKER?.trim()
+  if (text === undefined || text === '') return DEFAULT_CIRCUIT_BREAKER_LIMIT
+  const raw = Number(text)
   if (Number.isFinite(raw) && raw >= 0) return Math.floor(raw)
   return DEFAULT_CIRCUIT_BREAKER_LIMIT
+}
+
+function parseRetryAfterMs(value: string | null): number | undefined {
+  if (!value) return undefined
+  const seconds = Number(value.trim())
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.floor(seconds * 1000)
+  const when = Date.parse(value)
+  if (Number.isFinite(when)) return Math.max(0, when - Date.now())
+  return undefined
 }
 
 function maxFreeLimitRotations(): number {
@@ -3244,13 +3255,17 @@ async function openHopFetchInner(
     prepared.init = applyRefreshedHeaders(prepared.init, refreshHeaders)
   }
   let failedRotations = 0
-  // Circuit breaker state (per fetch): free-limit hits that survived a
-  // verified egress-block change. The first hit of a fetch is not evidence
-  // (the block may simply be genuinely exhausted); only a hit on an attempt
-  // whose block differs from the previous attempt's proves rotation useless.
+  // Circuit breaker state (per fetch): free-limit hits that survived an
+  // egress rotation. The first hit of a fetch is not evidence (the block
+  // may simply be genuinely exhausted); only a hit on an attempt running
+  // at a newer rotation epoch than the previous attempt proves rotation
+  // useless. Epoch-based counting works even when probe-derived block
+  // identity is unavailable (probe disabled, trace endpoints down), which
+  // is exactly the configuration where the hang this guard prevents used
+  // to spin forever.
   const breakerLimit = circuitBreakerLimit()
   let verifiedChangeSurvivals = 0
-  let previousAttemptBlock: string | undefined
+  let previousAttemptEpoch: number | undefined
   let breakerTripped = false
   for (let rotations = 0; ; rotations++) {
     throwIfAborted(signal)
@@ -3420,20 +3435,28 @@ async function openHopFetchInner(
       recordBlockRequest(attemptBlock, 'limit')
     }
     recordEvent('limit', `Free usage limit hit (HTTP ${response.status})`)
-    // Circuit breaker accounting: this hit counts against rotation only when
-    // the attempt ran on a *different* block than the previous attempt of
-    // this fetch (verified change), or when the previous attempt's block was
-    // already burned and a switch was confirmed for this attempt.
+    // Circuit breaker accounting (turbo only — bounded mode already has
+    // its max-rotations give-up below, and the breaker silently overriding
+    // an explicit MAX_ROTATIONS cap must not happen). A hit counts only
+    // when this attempt ran at a newer rotation epoch than the previous
+    // attempt of this fetch. Throttle-shaped hits carrying a future
+    // Retry-After are not counted: the window may simply not have reset
+    // yet, and tripping on them misdiagnoses a per-minute throttle as
+    // account-bound quota. 402/403 refusals are excluded — for them the
+    // free-quota hint text would be wrong.
+    const retryAfterMs = parseRetryAfterMs(headers.get('retry-after'))
     if (
+      turbo &&
       breakerLimit > 0 &&
-      attemptBlock &&
-      previousAttemptBlock &&
-      attemptBlock !== previousAttemptBlock
+      response.status === 429 &&
+      !(retryAfterMs !== undefined && retryAfterMs > 0) &&
+      previousAttemptEpoch !== undefined &&
+      attemptEpoch > previousAttemptEpoch
     ) {
       verifiedChangeSurvivals += 1
       if (verifiedChangeSurvivals >= breakerLimit) breakerTripped = true
     }
-    previousAttemptBlock = attemptBlock ?? previousAttemptBlock
+    previousAttemptEpoch = attemptEpoch
     if (breakerTripped) {
       headers.set('x-should-retry', 'false')
       headers.set('x-openhop-giveup', 'rotation-ineffective')

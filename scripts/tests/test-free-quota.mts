@@ -442,13 +442,12 @@ try {
   assert(warpHopCount() >= hopsBefore7 + 6)
   console.log('PASS turbo mode rotates past the default cap until upstream succeeds')
 
-  // 7b. Circuit breaker: in turbo mode, a free limit that survives verified
-  //     egress-block changes must surface non-retryable instead of rotating
-  //     forever (the "quota is per-account now" world). Scenario 7 above
-  //     (6 survivals, then success) must NOT trip: the breaker counts hits on
-  //     a *different* block than the previous attempt, and scenario 7's mock
-  //     falls back to synthesized trace blocks, so it can reach at most 5
-  //     survivals before succeeding — pin the limit above that here.
+  // 7b. Circuit breaker: in turbo mode, a free limit that survives egress
+  //     rotations must surface non-retryable instead of rotating forever
+  //     (the "quota is per-account now" world). Hits count only when the
+  //     attempt ran at a newer rotation epoch than the previous attempt.
+  //     Scenario 7 above disables the breaker outright (env 0) because it
+  //     exercises unbounded rotation; tripping is covered here.
   identity.clearBurnedBlocks()
   breakerHits = 0
   resetTrace()
@@ -476,6 +475,35 @@ try {
   delete process.env.VAPECODE_OPENHOP_CIRCUIT_BREAKER
   delete process.env.VAPECODE_OPENHOP_TURBO
   console.log('PASS circuit breaker surfaces persistent free limit after verified egress changes')
+
+  // 7c. The breaker must still trip with probe-derived block identity
+  //     unavailable (probe disabled): survivals count by rotation epoch,
+  //     so a probe-less turbo fetch cannot spin forever.
+  identity.clearBurnedBlocks()
+  breakerHits = 0
+  resetTrace()
+  process.env.VAPECODE_OPENHOP_TURBO = '1'
+  process.env.VAPECODE_OPENHOP_CIRCUIT_BREAKER = '3'
+  process.env.VAPECODE_OPENHOP_PROBE = '0'
+  delete process.env.VAPECODE_OPENHOP_MAX_ROTATIONS
+  const epochBeforeProbeLess = egress.getEgressRotationEpoch()
+  const probeLessDeadline = Date.now() + 60_000
+  response = await Promise.race([
+    post(breakerMarker),
+    new Promise<never>((_resolve, reject) =>
+      setTimeout(() => reject(new Error('probe-less breaker fetch hung (no trip)')), 60_000),
+    ),
+  ])
+  assert.equal(response.status, 429)
+  assert.equal(response.headers.get('x-openhop-giveup'), 'rotation-ineffective')
+  await response.text()
+  assert.equal(breakerHits, 4)
+  assert.equal(egress.getEgressRotationEpoch(), epochBeforeProbeLess + 3)
+  assert.ok(Date.now() < probeLessDeadline)
+  delete process.env.VAPECODE_OPENHOP_PROBE
+  delete process.env.VAPECODE_OPENHOP_CIRCUIT_BREAKER
+  delete process.env.VAPECODE_OPENHOP_TURBO
+  console.log('PASS circuit breaker trips without probe-derived block identity')
 
   // 8. Turbo OFF restores the default cap: fail fast after 3 rotations with a
   //    non-retryable 429.

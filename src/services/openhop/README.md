@@ -6,14 +6,14 @@ OpenHop started from one assumption: the anonymous free quota follows the egress
 
 ## What OpenHop was
 
-OpenHop is Vapecode's local egress gateway (`src/services/openhop/`, about 8,800 lines of source plus about 3,400 lines of tests):
+OpenHop is Vapecode's local egress gateway (`src/services/openhop/`, about 8,200 lines of source plus about 3,400 lines of tests):
 
 - **WARP rotation**: `warp-cli` hops that move the egress off the current /64 block, backed by a mined pool (`pool.ts`), connection repair, and a cross-process rotation lease in the broker (`broker.ts`).
 - **Tor rotation**: `SIGNAL NEWNYM` to a local Tor, a managed restart chain, and since 0.5.21 an automatic download of the pinned, SHA256-verified Tor Expert Bundle (`torManager.ts`), mirroring the reference OpenHop.
-- **Turbo Mode**: unbounded rotation. Free-limit 429s are never returned to the caller, budgets grow per rotation, and a fetch ends only on success or user abort. This was the mechanism behind the "unlimited coding" promise.
+- **Turbo Mode**: unbounded rotation, bounded only by the phase 0 circuit breaker (below), a GoActive refusal, a non-replayable body, or user abort. Budgets grow per rotation. This was the mechanism behind the "unlimited coding" promise.
 - **Supporting machinery**: predictive standby pre-rotation, per-block telemetry, token-bucket pacing, a Tor safety net with a background miner, and the `/openhop` panel with its ClawdPressure mascot.
 
-All of it sits behind one gate: `src/services/provider/route/transport.ts:13`. Only requests with `free && freeEligible` enter `openHopFetch`. Everything else uses plain `fetch`.
+All of it sits behind one gate: `src/services/provider/route/transport.ts:14`. Only requests with `free && freeEligible` enter `openHopFetch` — including free models sent with the `/connect` account token (phase 5), which still route through the gateway even though their quota follows the account, not the address. Everything else uses plain `fetch`.
 
 ## Why it is being retired
 
@@ -29,7 +29,7 @@ It was staged on purpose. The sensor went in before any sleep decision.
 
 | Phase | Change | Status |
 |---|---|---|
-| 0 | Circuit breaker: a free limit that survives 3 verified egress changes stops the fetch and surfaces the 429 once with an honest hint (env `VAPECODE_OPENHOP_CIRCUIT_BREAKER`, `0` disables) | Installed |
+| 0 | Circuit breaker: a free limit that survives 3 egress rotations (counted by rotation epoch, turbo only) stops the fetch and surfaces the 429 once with an honest hint (env `VAPECODE_OPENHOP_CIRCUIT_BREAKER`, `0` disables) | Installed |
 | 1 | Provider layer aligned with OpenCode: bundled catalog snapshot plus a sync script (`catalog/snapshot.json`, `scripts/release/sync-catalog.mjs`) so offline first run still lists models | Installed |
 | 2 | Registry widened: OpenCode Go, Kilo, ZenMux, OrcaRouter, and TokenRouter registered declaratively; other catalog providers resolve generically | Installed |
 | 3 | Protocol dispatch is now a map; the error translator recognizes the Zen v2 gates (`403 FreeTierError`, `426`) and explains them | Installed |
@@ -37,13 +37,13 @@ It was staged on purpose. The sensor went in before any sleep decision.
 | 5 | OAuth promotion: a `/connect` credential makes free models use the account token (quota follows the account); picker and onboarding copy describe both lanes plus BYOK | Installed |
 | 6 | Full hibernation: Turbo off by default, installer stops installing WARP/Tor by default, pool/predictive/broker default off, `openHopFetch` shrinks to passthrough | Prepared, waiting for trigger |
 
-Phase 6 does not run on a guess. Its trigger is explicit: the phase 0 breaker trips repeatedly in real sessions, or `403 FreeTierError` persists. Until then, rotation remains the primary free path exactly as before. The long-standing kill switch also stays as an instant override: `VAPECODE_OPENHOP_DISABLE=1` turns `openHopFetch` into plain `fetch` (`src/services/openhop/egress.ts:433`, `:3184`).
+Phase 6 does not run on a guess. Its trigger is explicit: the phase 0 breaker trips repeatedly in real sessions, `403 FreeTierError` persists, or rotations themselves keep failing outright (the failed-rotation milestone logs, which the breaker cannot see because the epoch never advances). Until then, rotation remains the primary free path, now with the breaker and the phase 5 OAuth token promotion as its guardrails; it is no longer quite "exactly as before." The long-standing kill switch also stays as an instant override: `VAPECODE_OPENHOP_DISABLE=1` turns `openHopFetch` into plain `fetch` (`src/services/openhop/egress.ts:441`, `:3203`).
 
 ## What replaced it
 
 Vapecode no longer depends on anonymous rotation to be useful. The provider layer now stands on its own, modeled on OpenCode's mechanism:
 
-- **`/connect` OAuth**: full device flow with refresh. Free models via the account, paid and $0 models via a verified plan. This path never touches rotation and never depends on the anonymous gate.
+- **`/connect` OAuth**: full device flow with refresh. Free models via the account, paid and $0 models via a verified plan. By default free models still travel through the gateway (with the account token), so the breaker can surface an account-bound quota honestly instead of spinning; `VAPECODE_OPENCODE_FREE_AUTH=public` restores the anonymous lane. This path never depends on the anonymous gate being open for paid/Zen models, but it is not rotation-free while the promotion is on.
 - **BYOK across providers**: Anthropic, OpenAI, Google, DeepSeek, OpenRouter, the compatible variants, plus anything in the catalog. Credentials resolve through the existing chain: env var, then `opencode.json`, then the OpenCode store the user may already have.
 - **A catalog that stays in sync**: bundled snapshot as the offline seed, runtime feeds refreshing every 5 minutes with ETags. Same shape as OpenCode: bundled in the binary, fresh from the feed.
 - **Mechanism parity, not harness identity**: the declarative provider contract, the `bundled()`/`selectModelApi` bucket semantics, the error classifier, and the session/UA/trace headers match OpenCode. The prompt and tool set stay Vapecode's.
