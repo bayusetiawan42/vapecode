@@ -32,6 +32,7 @@
     "test:interrupt-rewind": "bun scripts/tests/test-interrupt-rewind.mts",
     "test:announcements": "bun scripts/tests/test-announcements.mts",
     "test:automode-deny": "bun scripts/tests/test-automode-deny.mts",
+    "test:form": "bun scripts/tests/test-form.mts",
     "catalog:parity": "bun scripts/dev/check-catalog-parity.mts"
   },
   "devDependencies": {
