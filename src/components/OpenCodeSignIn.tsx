@@ -111,6 +111,13 @@ type OpenCodeSignInProps = {
   onDone: (result: OpenCodeSignInResult) => void;
   skipBrowser?: boolean;
   target?: OpenCodeConnectTarget;
+  /**
+   * When true, render the compact panel variant (same hook, same
+   * keyboard contract, borderless) instead of the onboarding layout.
+   * The panel's OAuth step owns its own keyboard handling, so this
+   * component's useInput stays inactive in that mode.
+   */
+  panelVariant?: boolean;
 };
 
 /**
@@ -123,7 +130,17 @@ export function OpenCodeSignIn({
   onDone,
   skipBrowser = false,
   target = 'console',
+  panelVariant = false,
 }: OpenCodeSignInProps): React.ReactNode {
+  if (panelVariant) {
+    return (
+      <OpenCodeSignInPanel
+        onDone={onDone}
+        skipBrowser={skipBrowser}
+        target={target}
+      />
+    );
+  }
   const { state, retry, cancel } = useOpenCodeDeviceAuth({ skipBrowser, target });
   const [urlCopied, setUrlCopied] = useState(false);
   const completedRef = useRef(false);
@@ -262,5 +279,54 @@ export function OpenCodeSignIn({
       </Box>
       <Text dimColor>Esc or Ctrl-C to skip sign-in</Text>
     </Box>
+  );
+}
+
+/**
+ * Compact panel variant of the sign-in step, used when the panel shell
+ * hosts it (see ConnectPanel oauthOnly). Delegates rendering and the
+ * device flow to ConnectPanel, translating its text result back into
+ * the onboarding contract: success text containing the identity maps
+ * to ok:true, cancellation/failure text maps to ok:false, so the
+ * "skip always continues" semantics in Onboarding are preserved.
+ */
+function OpenCodeSignInPanel({
+  onDone,
+  skipBrowser,
+  target,
+}: Required<Pick<OpenCodeSignInProps, 'onDone'>> & {
+  skipBrowser: boolean;
+  target: OpenCodeConnectTarget;
+}): React.ReactNode {
+  const doneRef = useRef(onDone);
+  doneRef.current = onDone;
+  const finishedRef = useRef(false);
+
+  const handlePanelDone = useCallback(
+    (result?: string) => {
+      if (finishedRef.current) return;
+      finishedRef.current = true;
+      const text = result ?? '';
+      if (text.startsWith('Connected to OpenCode as ')) {
+        const identity = text.slice('Connected to OpenCode as '.length).split('.')[0];
+        doneRef.current({ ok: true, identity });
+        return;
+      }
+      doneRef.current({ ok: false, error: text || 'OpenCode sign-in cancelled.' });
+    },
+    [],
+  );
+
+  const ConnectPanelModule = require('./connect/ConnectPanel.js') as typeof import('./connect/ConnectPanel.js');
+  const { ConnectPanel } = ConnectPanelModule;
+
+  return (
+    <ConnectPanel
+      onDone={handlePanelDone}
+      target={target}
+      skipBrowser={skipBrowser}
+      oauthOnly={true}
+      hideBorder={true}
+    />
   );
 }
