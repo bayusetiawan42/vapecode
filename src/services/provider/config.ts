@@ -975,7 +975,7 @@ function resolveApiBaseURL(
   const configured =
     provider?.untrustedEndpoint === true ? undefined : getConfiguredProviderBaseURL(provider)
   if (configured) return configured
-  if (metadata) {
+  if (metadata?.apis) {
     const entry = apiCatalogProtocol(api)
     if (entry) {
       const specific = metadata.apis[entry]?.baseUrl
@@ -990,7 +990,7 @@ function resolveApiBaseURL(
   if (definition.baseURL) return trimTrailingSlash(definition.baseURL)
   const extra = EXTRA_PROVIDER_BASE_URLS[providerID]
   if (extra) return extra
-  if (metadata) {
+  if (metadata?.apis) {
     for (const entry of Object.values(metadata.apis)) {
       if (entry.baseUrl) return trimTrailingSlash(entry.baseUrl)
     }

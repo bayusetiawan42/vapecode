@@ -11,6 +11,7 @@ import {
   getOpenCodeCatalogModel,
   getOpenCodeFreeModels,
   getOpenCodeModels,
+  getProviderCatalogModel,
   getProviderModelMetadata,
   refreshCatalog,
   resetCatalogState,
@@ -611,6 +612,9 @@ try {
 
   // 7. Offline mode: no network, but the bundled snapshot still serves
   //    models (seeded in ensureLoaded before the offline flag is honored).
+  //    Remove the disk cache written by earlier scenarios so this models
+  //    a true offline first run (a valid cache would win over the snapshot).
+  try { rmSync(join(dataDir, 'cache', 'vapecode-models.json'), { force: true }) } catch { /* ignore */ }
   process.env.VAPECODE_MODELS_OFFLINE = '1'
   resetCatalogState()
   const offlineCatalog = getCatalog()
@@ -622,6 +626,22 @@ try {
   assert(Object.keys(getOpenCodeModels()).length > 0, 'bundled snapshot must carry opencode models offline')
   assert(getOpenCodeFreeModels().includes('deepseek-v4.1-flash-free'))
   assert.equal(getOpenCodeCatalogModel('deepseek-v4.1-flash-free')?.id, 'deepseek-v4.1-flash-free')
+  // Regression: snapshot models must resolve for non-OpenCode providers
+  // too (a trim that dropped `apis` crashed resolveApiBaseURL offline),
+  // and pricing must come from the runtime normalizer (paid models are
+  // not $0 offline).
+  const { resolveOpenCodeModel } = await import('../../src/services/provider/config.ts')
+  for (const model of [
+    'anthropic/claude-haiku-4-5',
+    'deepseek/deepseek-chat',
+    'google/gemini-2.5-flash',
+    'openai/gpt-4.1',
+  ]) {
+    const resolved = resolveOpenCodeModel(model)
+    assert.ok(resolved.baseURL.length > 0, `${model} must resolve offline`)
+  }
+  const haiku = getProviderCatalogModel('anthropic', 'claude-haiku-4-5')
+  assert.equal(haiku?.zeroCost, false, 'paid models must not price at $0 offline')
 
   console.log('PASS catalog refresh, cache TTL/ETag, v1 conversion, offline bundled snapshot')
 } finally {

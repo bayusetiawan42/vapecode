@@ -734,7 +734,7 @@ export function normalizeCatalog(
   return providers
 }
 
-function decodeCatalogJson(text: string, source?: string): Record<string, any> {
+export function decodeCatalogJson(text: string, source?: string): Record<string, any> {
   const parsed = JSON.parse(text)
   if (!isRecord(parsed)) throw new Error('Model catalog response is not a JSON object')
   if (isV1Catalog(parsed)) return convertV1Catalog(parsed)
@@ -750,7 +750,7 @@ function decodeCatalogJson(text: string, source?: string): Record<string, any> {
  * OpenCode bundled catalogs are richer), so fallback sources only fill in
  * providers/models that are missing or have no metadata yet.
  */
-function mergeCatalog(
+export function mergeCatalog(
   target: Record<string, CatalogProviderInfo>,
   incoming: Record<string, CatalogProviderInfo>,
 ): void {
@@ -899,6 +899,12 @@ interface BundledSnapshotFile {
 function readBundledSnapshotSync(): boolean {
   const file = bundledSnapshot as BundledSnapshotFile
   if (!isRecord(file.providers) || Object.keys(file.providers).length === 0) return false
+  // Defensive: a malformed or stale-shape snapshot must degrade to an
+  // empty catalog, never crash resolution. Deprecated models are dropped
+  // here too, so a snapshot regenerated without the runtime filter still
+  // loads cleanly.
+  const providers = filterAvailableModels(file.providers as Record<string, CatalogProviderInfo>)
+  if (Object.keys(providers).length === 0) return false
   const updatedAt = file.generatedAt ? Date.parse(file.generatedAt) : NaN
   memoryMeta = {
     version: CACHE_VERSION,
@@ -906,23 +912,23 @@ function readBundledSnapshotSync(): boolean {
     source: 'bundled-snapshot',
     digest: createHash('sha256').update(JSON.stringify(file.providers)).digest('hex'),
   }
-  memoryCatalog = buildSnapshot(file.providers, memoryMeta)
+  memoryCatalog = buildSnapshot(providers, memoryMeta)
   return true
 }
 
 function ensureLoaded(): void {
   if (memoryLoaded) return
   memoryLoaded = true
-  // Bundled snapshot first: offline/air-gapped first-run must still offer
-  // models. Local path and disk cache have fresher knowledge and win below.
-  const seeded = readBundledSnapshotSync()
-  if (isOffline()) return
+  // Precedence: local path > disk cache > bundled snapshot. The snapshot
+  // seeds first so reads always have models even offline; a valid disk
+  // cache (from a previous online sync) then replaces it, and the local
+  // path replaces both. A fresher shipped snapshot does not clobber an
+  // existing cache: the cache is the user's last-known-good catalog and
+  // the background refresh revalidates it against the feeds.
+  readBundledSnapshotSync()
   const localPath = getLocalPath()
-  if (localPath) {
-    if (readLocalPathSync(localPath)) return
-  }
+  if (localPath && readLocalPathSync(localPath)) return
   readCacheSync()
-  void seeded
 }
 
 async function writeCache(
