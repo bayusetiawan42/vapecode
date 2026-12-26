@@ -12,6 +12,8 @@ scripts/release/extract-release-notes.mjs for GitHub release notes.
 
 ## Unreleased
 
+## 0.5.21
+
 - feat(openhop): Tor now installs itself on first use, like the reference OpenHop — when a Tor hop is needed and no Tor is running, Vapecode downloads the pinned Tor Expert Bundle (SHA256-verified, multi-mirror), extracts it under the install root, and spawns it detached on 127.0.0.1:9050; rotation falls back NEWNYM → automatic managed Tor → Tor Browser → owned restart, and a Tor you already run is never killed or reconfigured (disable with `VAPECODE_SKIP_TOR=1`)
 - fix(render): streaming thinking block no longer lingers after end_turn — it duplicated the final message's thinking block at the bottom of the transcript and its visibility was memoized on a state object that never changes again once the model goes idle
 
