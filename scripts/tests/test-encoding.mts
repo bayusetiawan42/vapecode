@@ -83,14 +83,12 @@ await check('decision: kill switches win over zen default', () => {
   }
 })
 
-await check('decision: zstd literal accepted but falls back plain', async () => {
+await check('decision: zstd literal means explicit plain, even on Zen hosts', async () => {
   const resolved = zenResolved({ provider: { options: { encoding: 'zstd' } } })
-  assert.equal(shouldGzipRequest(resolved, 'https://opencode.ai/inference/openai/v1/chat/completions'), true)
-  // shouldGzipRequest returns true for the zen default path when no explicit
-  // gzip/none is set; zstd is treated as unset, so the zen host still
-  // gzips. The transport never emits a zstd header.
-  const encoded = await encodeRequestBody(resolved, 'https://api.example.com/v1/chat/completions', payload)
+  assert.equal(shouldGzipRequest(resolved, 'https://opencode.ai/inference/openai/v1/chat/completions'), false)
+  const encoded = await encodeRequestBody(resolved, 'https://opencode.ai/inference/openai/v1/chat/completions', payload)
   assert.equal(encoded.encoding, undefined)
+  assert.equal(encoded.body, payload)
 })
 
 // --- Transport round-trip: protocol path + passthrough ----------------------

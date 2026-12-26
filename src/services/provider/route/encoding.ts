@@ -72,10 +72,10 @@ function configuredEncoding(
   const normalized = raw.trim().toLowerCase()
   if (normalized === 'gzip') return 'gzip'
   if (normalized === 'none') return 'none'
-  // 'zstd' is a declared-but-unimplemented value on this phase: it is
-  // accepted as a valid literal at parse time but falls back to plain
-  // (no header) at the transport, exactly like an unsupported encoding.
-  if (normalized === 'zstd') return undefined
+  // 'zstd' is a declared-but-unimplemented value: the user explicitly
+  // asked for an encoding we do not send, so honor the intent as plain
+  // (never silently gzip a host the user configured for something else).
+  if (normalized === 'zstd') return 'none'
   return undefined
 }
 

@@ -10,8 +10,31 @@ import type { ProviderDefinition } from './types.js'
 export const opencodeGo: ProviderDefinition = {
   id: 'opencode-go',
   name: 'OpenCode Go',
-  baseURL: 'https://opencode.ai/inference/go/openai/v1',
+  // Root only, like `opencode`: per-API routes append their own path.
+  // Declaring the chat path here made Messages/Interactions resolve to
+  // `.../go/openai/v1/messages` whenever no catalog base URL was present
+  // (offline snapshot, user-configured base), which 404s.
+  baseURL: 'https://opencode.ai/inference/go',
   auth: { env: ['OPENCODE_API_KEY'], header: 'authorization' },
   apis: ['chat-completions', 'messages', 'responses', 'interactions'],
   catalogProviderId: 'opencode-go',
+  apiRoutes: {
+    'chat-completions': { path: '/openai/v1' },
+    messages: {
+      path: '/anthropic/v1',
+      auth: { header: 'x-api-key' },
+      metadataKey: 'anthropic',
+    },
+    interactions: {
+      path: '/google/v1beta',
+      auth: { header: 'x-goog-api-key' },
+      metadataKey: 'google',
+    },
+    'generate-content': {
+      path: '/google/v1beta',
+      auth: { header: 'x-goog-api-key' },
+      metadataKey: 'google',
+    },
+    responses: { metadataKey: 'openai' },
+  },
 }

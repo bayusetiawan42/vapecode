@@ -33,7 +33,7 @@ jobs:
       # committed snapshot (src/services/provider/catalog/snapshot.json)
       # is used unchanged and the release proceeds.
       - name: Sync bundled catalog snapshot (best-effort)
-        run: bun scripts/release/sync-catalog.mjs || echo "::warning::catalog sync failed; using committed snapshot"
+        run: bun scripts/release/sync-catalog.mjs || (git checkout -- src/services/provider/catalog/snapshot.json; echo "::warning::catalog sync failed; using committed snapshot")
 
       - name: Build standalone bundle
         run: bun run build:standalone
@@ -260,6 +260,10 @@ jobs:
       - name: Build portable Bun bundle
         run: |
           set -euo pipefail
+          # Same snapshot the native binaries ship: sync here too (the
+          # build job syncs its own checkout), restoring the committed
+          # snapshot on failure so both artifacts match.
+          bun scripts/release/sync-catalog.mjs || (git checkout -- src/services/provider/catalog/snapshot.json; echo "::warning::catalog sync failed; using committed snapshot")
           bun run build:standalone
           bun scripts/release/compress-release.mjs gzip dist/vapecode.mjs
           cp dist/vapecode.mjs.gz artifacts/vapecode.mjs.gz
