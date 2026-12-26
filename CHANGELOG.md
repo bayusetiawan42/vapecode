@@ -13,6 +13,7 @@ scripts/release/extract-release-notes.mjs for GitHub release notes.
 ## Unreleased
 
 - fix(diff): restore syntax highlighting in diffs (color-diff read hljs 10's `emitter` instead of hljs 11's `_emitter`, crashing into the plain fallback)
+- feat(input): Ctrl+L is now a built-in app-owned clear (`app:clearScreen` — jumps the fullscreen transcript to the live tail and repaints from Ink state, no terminal `ESC[2J` dependency on the main screen)
 
 ## 0.5.20
 

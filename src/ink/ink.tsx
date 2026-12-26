@@ -815,17 +815,27 @@ export default class Ink {
   }
 
   /**
-   * Clear the physical terminal and force a full redraw.
+   * Force a full redraw from Ink's own frame state.
    *
-   * The traditional readline ctrl+l — clears the visible screen and
-   * redraws the current content. Also the recovery path when the terminal
-   * was cleared externally (macOS Cmd+K) and Ink's diff engine thinks
-   * unchanged cells don't need repainting. Scrollback is preserved.
+   * The traditional readline ctrl+l. Also the recovery path when the
+   * terminal was cleared externally (macOS Cmd+K) and Ink's diff engine
+   * thinks unchanged cells don't need repainting.
+   *
+   * App-owned clear — deliberately does NOT depend on terminal clear
+   * semantics in either mode:
+   * - Alt-screen (fullscreen): the buffer is ours, so ERASE_SCREEN +
+   *   CURSOR_HOME is safe and contained; frames reset to blank and the
+   *   next render repaints everything.
+   * - Main screen: no ERASE_SCREEN. We only reset the internal frame
+   *   buffers (repaint) and flag the previous frame contaminated, so
+   *   the next onRender emits a full-damage diff from state. Terminals
+   *   that ignore/ mishandle 2J (or are mid-repaint themselves) can no
+   *   longer leave stale cells behind; scrollback is preserved.
    */
   forceRedraw(): void {
     if (!this.options.stdout.isTTY || this.isUnmounted || this.isPaused) return;
-    this.options.stdout.write(ERASE_SCREEN + CURSOR_HOME);
     if (this.altScreenActive) {
+      this.options.stdout.write(ERASE_SCREEN + CURSOR_HOME);
       this.resetFramesForAltScreen();
     } else {
       this.repaint();

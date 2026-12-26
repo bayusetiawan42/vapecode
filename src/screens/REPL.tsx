@@ -4418,7 +4418,11 @@ export function REPL({
     // doesn't stopPropagation, so without this gate transcript:exit
     // would fire on the same Esc that cancels the bar (child registers
     // first, fires first, bubbles).
-    searchBarOpen: searchOpen
+    searchBarOpen: searchOpen,
+    // Ctrl+L app-owned clear: jump the fullscreen transcript back to the
+    // live tail before forceRedraw repaints. Undefined outside the
+    // virtual-scroll layout (handler no-ops the scroll part).
+    scrollRef: virtualScrollActive ? scrollRef : undefined
   };
 
   // Frozen by default (slice to entry lengths); live when Ctrl+B is on
