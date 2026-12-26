@@ -35,11 +35,16 @@ export const PROVIDER_REGISTRY: Readonly<Record<string, ProviderDefinition>> = P
  */
 export const PREFERRED_PROVIDER_ORDER: string[] = [
   'opencode',
+  'opencode-go',
   'anthropic',
   'openai',
   'google',
   'deepseek',
   'openrouter',
+  'kilo',
+  'zenmux',
+  'orcarouter',
+  'tokenrouter',
 ]
 
 export function authStyleForHeader(header: ProviderAuthHeader): 'x-api-key' | 'bearer' | 'x-goog-api-key' {

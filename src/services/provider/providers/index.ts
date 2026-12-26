@@ -2,10 +2,15 @@ import { anthropicCompatible } from './anthropic-compatible.js'
 import { anthropic } from './anthropic.js'
 import { deepseek } from './deepseek.js'
 import { google } from './google.js'
+import { kilo } from './kilo.js'
 import { openaiCompatible } from './openai-compatible.js'
 import { openai } from './openai.js'
 import { opencode } from './opencode.js'
+import { opencodeGo } from './opencode-go.js'
 import { openrouter } from './openrouter.js'
+import { orcarouter } from './orcarouter.js'
+import { tokenrouter } from './tokenrouter.js'
+import { zenmux } from './zenmux.js'
 import type { ProviderDefinition } from './types.js'
 
 export type {
@@ -21,20 +26,30 @@ export {
   anthropicCompatible,
   deepseek,
   google,
+  kilo,
   openai,
   openaiCompatible,
   opencode,
+  opencodeGo,
   openrouter,
+  orcarouter,
+  tokenrouter,
+  zenmux,
 }
 
 /** All declaratively registered providers, keyed by provider id. */
 export const PROVIDER_DEFINITIONS: ProviderDefinition[] = [
   opencode,
+  opencodeGo,
   anthropic,
   openai,
   google,
   openrouter,
   deepseek,
+  kilo,
+  zenmux,
+  orcarouter,
+  tokenrouter,
   openaiCompatible,
   anthropicCompatible,
 ]
