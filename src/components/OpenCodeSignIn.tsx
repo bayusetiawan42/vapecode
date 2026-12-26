@@ -200,7 +200,7 @@ export function OpenCodeSignIn({
         <Box flexDirection="column">
           <Text bold>Sign in to OpenCode</Text>
           <Text dimColor>
-            Sign in to unlock paid and $0 models. Free models work without signing in through the OpenHop gateway.
+            Sign in once: free models via your account (OpenHop rotation still applies), plus paid and $0 models on a paid plan. Skipping keeps the anonymous free lane while it lasts.
           </Text>
         </Box>
         <Box flexDirection="row" gap={1}>
@@ -227,7 +227,7 @@ export function OpenCodeSignIn({
       <Box flexDirection="column">
         <Text bold>Sign in to OpenCode</Text>
         <Text dimColor>
-          Sign in to unlock paid and $0 models. Free models work without signing in through the OpenHop gateway.
+          Sign in once: free models via your account (OpenHop rotation still applies), plus paid and $0 models on a paid plan. Skipping keeps the anonymous free lane while it lasts.
         </Text>
       </Box>
       <Box flexDirection="column">

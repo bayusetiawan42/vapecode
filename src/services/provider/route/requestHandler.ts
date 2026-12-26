@@ -47,7 +47,22 @@ import { handleMistralRequest } from '../protocols/mistral-chat.js'
 
 function freeModelAuthMode(): 'public' | 'oauth' {
   const raw = process.env.VAPECODE_OPENCODE_FREE_AUTH?.trim().toLowerCase()
-  return raw === 'oauth' ? 'oauth' : 'public'
+  if (raw === 'oauth' || raw === 'public') return raw
+  return 'public'
+}
+
+/**
+ * Effective free-model auth mode for a resolved credential: explicit env
+ * wins; otherwise a `/connect` account credential promotes to `oauth` so
+ * the free quota follows the account (the durable lane if upstream moves
+ * off per-IP accounting) instead of being silently replaced by `public`.
+ * Anonymous `public` remains the default only when there is no account
+ * credential at all.
+ */
+export function effectiveFreeModelAuthMode(credentialSource: string): 'public' | 'oauth' {
+  const raw = process.env.VAPECODE_OPENCODE_FREE_AUTH?.trim().toLowerCase()
+  if (raw === 'oauth' || raw === 'public') return raw
+  return credentialSource === 'vapecode:connect' ? 'oauth' : freeModelAuthMode()
 }
 
 // The free gateway rejects NON-streaming requests outright with a
@@ -616,7 +631,7 @@ async function resolveResolvedAndToken(
   if (
     resolved.providerID === 'opencode' &&
     resolved.free &&
-    freeModelAuthMode() === 'public' &&
+    effectiveFreeModelAuthMode(credential.source) === 'public' &&
     !credential.source.startsWith('env:') &&
     credential.source !== 'config'
   ) {

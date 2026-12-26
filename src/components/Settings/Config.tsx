@@ -528,6 +528,18 @@ export function Config({
     type: 'boolean',
     onChange: onChangeOpenHopTurboMode
   }, {
+    id: 'providerApiKeys',
+    label: 'Provider API keys (BYOK)',
+    searchText: 'Provider API keys BYOK env config opencode.json',
+    value: true,
+    type: 'boolean' as const,
+    onChange() {
+      // Informational: keys are read from provider env vars (e.g.
+      // OPENAI_API_KEY) or from opencode.json "providers" apiKey by
+      // resolveOpenCodeCredential; env wins over config. No credential
+      // material is stored by this panel.
+    }
+  }, {
     id: 'terminalProgressBarEnabled',
     label: 'Terminal progress bar',
     value: globalConfig.terminalProgressBarEnabled,
