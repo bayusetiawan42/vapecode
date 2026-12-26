@@ -388,15 +388,41 @@ const MessagesImpl = ({
   // from a resumed session's first render; flips on the first human turn).
   const hideAnnouncements = useMemo(() => hasHumanMessage(normalizedMessages), [normalizedMessages]);
 
-  // Check if streaming thinking should be visible (streaming or within 30s timeout)
-  const isStreamingThinkingVisible = useMemo(() => {
+  // Check if streaming thinking should be visible (streaming or within 30s timeout).
+  // Deliberately NOT memoized on the streamingThinking object: after end_turn
+  // that object never changes again, so a memoized Date.now() check would keep
+  // returning the stale "visible" answer while the model sits idle. Compute it
+  // fresh on every render instead; the REPL timer still nulls the state at 30s.
+  const isStreamingThinkingVisible = (() => {
     if (!streamingThinking) return false;
     if (streamingThinking.isStreaming) return true;
     if (streamingThinking.streamingEndedAt) {
       return Date.now() - streamingThinking.streamingEndedAt < 30000;
     }
     return false;
-  }, [streamingThinking]);
+  })();
+
+  // Dedupe against the final message: handleMessageFromStream seeds
+  // streamingThinking from the completed thinking block of the final
+  // assistant message, which is also rendered as a MessageRow. Rendering
+  // the streaming copy after all rows would show the same thinking twice,
+  // at the bottom instead of in place. Once the final block is in
+  // normalizedMessages, the streaming copy has nothing left to add.
+  const finalThinkingAlreadyRendered = (() => {
+    if (!streamingThinking || streamingThinking.isStreaming) return false;
+    for (let i = normalizedMessages.length - 1; i >= 0; i--) {
+      const msg = normalizedMessages[i];
+      if (msg?.type !== 'assistant') continue;
+      for (let j = msg.message.content.length - 1; j >= 0; j--) {
+        const block = msg.message.content[j];
+        if (block?.type === 'thinking') {
+          return (block as { thinking?: string }).thinking === streamingThinking.thinking;
+        }
+      }
+      return false;
+    }
+    return false;
+  })();
 
   // Find the last thinking block (message UUID + content index) for hiding past thinking in transcript mode
   // When streaming thinking is visible, use a special ID that won't match any completed thinking block
@@ -723,7 +749,7 @@ const MessagesImpl = ({
           </Box>
         </Box>}
 
-      {isStreamingThinkingVisible && streamingThinking && !isBriefOnly && !hideThinkingBlocks && <Box marginTop={1}>
+      {isStreamingThinkingVisible && !finalThinkingAlreadyRendered && streamingThinking && !isBriefOnly && !hideThinkingBlocks && <Box marginTop={1}>
           <AssistantThinkingMessage param={{
         type: 'thinking',
         thinking: streamingThinking.thinking

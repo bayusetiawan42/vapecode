@@ -12,6 +12,8 @@ scripts/release/extract-release-notes.mjs for GitHub release notes.
 
 ## Unreleased
 
+- fix(render): streaming thinking block no longer lingers after end_turn — it duplicated the final message's thinking block at the bottom of the transcript and its visibility was memoized on a state object that never changes again once the model goes idle
+
 - fix(render): meta+h hide now takes effect on finished thinking rows too (MessageRow memo comparator ignored the toggle, so a thinking block rendered before the flip — e.g. at end_turn — stayed visible)
 
 - fix(spinner): thinking label now switches to "still thinking" after 8s of the thinking phase itself (it compared against the global animation clock, so every phase after the app's first 8s read "still thinking" immediately)
