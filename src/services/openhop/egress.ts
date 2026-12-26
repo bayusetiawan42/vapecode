@@ -2202,7 +2202,15 @@ function awaitSharedRotation(
 
 function torSafetyCanActivate(): boolean {
   if (!safetyNetEligible()) return false
-  if (!torControlConfigured()) return false
+  // Automatic managed Tor (torManager) provides the control channel
+  // itself when none is configured, so an explicit control env is no
+  // longer required; only an explicit opt-out (VAPECODE_SKIP_TOR)
+  // disables the safety net. Checked inline to avoid an egress→manager
+  // import cycle at module init (pool.ts has the same constraint).
+  const skipTor =
+    (process.env.VAPECODE_SKIP_TOR ?? process.env.VAPECODE_TOR_SKIP)?.trim().toLowerCase()
+  const torSkipped = skipTor === '1' || skipTor === 'true' || skipTor === 'yes' || skipTor === 'on'
+  if (torSkipped && !torControlConfigured()) return false
   if (isOpenHopDisabled()) return false
   return true
 }

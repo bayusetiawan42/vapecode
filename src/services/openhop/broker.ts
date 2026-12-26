@@ -1002,7 +1002,7 @@ async function createBrokerClient(): Promise<OpenHopBrokerClient> {
 // Rotation lease (single owner for every path that hops the shared tunnel)
 // ---------------------------------------------------------------------------
 
-export type LeasePurpose = 'rotate' | 'pool-refill' | 'warp-repair'
+export type LeasePurpose = 'rotate' | 'pool-refill' | 'warp-repair' | 'tor-restart'
 
 export interface BrokerLeaseHandle {
   broker: OpenHopBrokerClient

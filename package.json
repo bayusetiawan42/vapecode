@@ -20,6 +20,7 @@
     "test:bridge": "bun scripts/tests/test-bridge.mts",
     "test:connect": "bun scripts/tests/test-connect.mts",
     "test:openhop": "bun scripts/tests/test-openhop.mts",
+    "test:tor-auto": "bun scripts/tests/test-tor-auto.mts",
     "test:openhop-sandbox": "bun scripts/tests/test-openhop-sandbox.mts",
     "test:quota": "bun scripts/tests/test-free-quota.mts",
     "test:e2e": "bun scripts/tests/test-cli-mock.mjs",

@@ -660,7 +660,19 @@ async function hopOnce(): Promise<{ ok: boolean; output: string }> {
       if (port === 9050 || port === 9150) mode = 'tor'
     }
   }
-  return mode === 'tor' ? await hopTorOnce() : await hopWarpOnce()
+  if (mode !== 'tor') return hopWarpOnce()
+  // Tor hops may download/restart the managed Tor (torManager), moving
+  // host-global paths other sessions share. Run under the rotation
+  // lease; contention skips the hop (fail-open to current pool entries).
+  // refillPool already holds pool-refill, in which case this acquires
+  // tor-restart nested-or-contended harmlessly (broker is per-holder).
+  const leased = await withBrokerLease(
+    'tor-restart',
+    120_000,
+    async () => hopTorOnce(),
+    async () => ({ ok: false, output: 'tor hop skipped: a peer holds the rotation lease' }),
+  )
+  return leased ?? { ok: false, output: 'tor hop skipped: rotation lease unavailable' }
 }
 
 /**
