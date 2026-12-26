@@ -50,6 +50,10 @@ import {
   type OverageDisabledReason,
 } from '../claudeAiLimits.js'
 import { shouldProcessRateLimits } from '../rateLimitMocking.js' // Used for /mock-limits command
+import {
+  classifyProviderFailure,
+  type ProviderFailureClassification,
+} from '../provider/route/classify.js'
 import { extractConnectionErrorDetails, formatAPIError } from './errorUtils.js'
 
 export const API_ERROR_MESSAGE_PREFIX = 'API Error'
@@ -175,13 +179,65 @@ export function getPromptTooLongTokenGap(
  * isMediaSizeError(errorDetails) is tautologically true for that path. API
  * wording drift causes graceful degradation (errorDetails stays undefined,
  * caller short-circuits), not a false negative.
+ *
+ * The shared provider classifier is consulted as a superset check: its
+ * media-limit class covers count-shaped rejections ("too many images",
+ * "at most 20 images") that the legacy substrings above miss, and the
+ * class is checked before context overflow so a gateway that wraps a
+ * media cap in length wording strips media instead of compacting.
  */
+function isMediaLimitText(raw: string): boolean {
+  try {
+    return classifyProviderFailure({ message: raw }).kind === 'media-limit'
+  } catch {
+    return false
+  }
+}
+
 export function isMediaSizeError(raw: string): boolean {
   return (
     (raw.includes('image exceeds') && raw.includes('maximum')) ||
     (raw.includes('image dimensions exceed') && raw.includes('many-image')) ||
-    /maximum of \d+ PDF pages/.test(raw)
+    /maximum of \d+ PDF pages/.test(raw) ||
+    isMediaLimitText(raw)
   )
+}
+
+/**
+ * Shared classifier view of an SDK error. The bridge already translated
+ * the wire error into an Anthropic-shaped body, so error.message carries
+ * the provider's wording plus any "status" prefix the SDK prepended.
+ * Subscriber and extra-usage branches in getAssistantMessageFromError stay
+ * authoritative above this; the classifier only supplies the class for
+ * analytics and the retry consultation, never a divergent user message.
+ */
+export function classifySdkError(error: unknown): ProviderFailureClassification {
+  if (error instanceof APIError) {
+    // The SDK stringifies the error body into message ("403 {...}"), so
+    // providerCodes cannot JSON.parse it directly. Pass the parsed body
+    // through `data` when available, and also hand the classifier the
+    // raw stringified body so code-shaped substrings are still found.
+    const body = typeof error.error === 'string' ? error.error : undefined
+    let data: unknown
+    if (body) {
+      try {
+        data = JSON.parse(body)
+      } catch {
+        data = undefined
+      }
+    }
+    return classifyProviderFailure({
+      status: error.status,
+      message: error.message,
+      rawBody: body,
+      data,
+      headers: error.headers ?? undefined,
+    })
+  }
+  if (error instanceof Error) {
+    return classifyProviderFailure({ message: error.message })
+  }
+  return classifyProviderFailure({ message: String(error ?? '') })
 }
 
 /**
@@ -726,6 +782,37 @@ export function getAssistantMessageFromError(
     })
   }
 
+  // Shared classifier classes with no dedicated legacy branch above.
+  // Content-filter rejections are a terminal policy refusal, not a server
+  // error: resending the same prompt will not help and must not retry.
+  // Quota exhaustion is its own class so a 403 carrying a quota code is
+  // never mislabeled as a credentials problem, and an invalid thinking
+  // signature is classified distinctly from a generic invalid request.
+  if (error instanceof Error) {
+    const failure = classifySdkError(error)
+    if (failure.kind === 'content-filter') {
+      return createAssistantAPIErrorMessage({
+        content: `${API_ERROR_MESSAGE_PREFIX}: The provider rejected this request under its content policy. Rephrase the request or try a different approach.`,
+        error: 'invalid_request',
+        errorDetails: error.message,
+      })
+    }
+    if (failure.kind === 'quota-exceeded') {
+      return createAssistantAPIErrorMessage({
+        content: `${API_ERROR_MESSAGE_PREFIX}: ${CREDIT_BALANCE_TOO_LOW_ERROR_MESSAGE} (provider quota exceeded). Top up the provider account or switch models.`,
+        error: 'billing_error',
+        errorDetails: error.message,
+      })
+    }
+    if (failure.kind === 'invalid-reasoning') {
+      return createAssistantAPIErrorMessage({
+        content: `${API_ERROR_MESSAGE_PREFIX}: ${error.message}`,
+        error: 'invalid_request',
+        errorDetails: error.message,
+      })
+    }
+  }
+
   // Check for tool_use/tool_result concurrency error
   if (
     error instanceof APIError &&
@@ -1069,6 +1156,22 @@ export function classifyAPIError(error: unknown): string {
     return 'capacity_off_switch'
   }
 
+  // Shared classifier classes that must win over the legacy status-only
+  // buckets below (a 403 carrying a quota code is quota, not auth; a
+  // content-filter rejection is not a server error). Placed after the
+  // legacy message-specific tags above (timeout, 529, prompt-too-long,
+  // PDF/image, tool_use, invalid model, credit balance, x-api-key,
+  // token-revoked) so those exact tags never change.
+  if (error instanceof Error) {
+    const failure = classifySdkError(error)
+    if (failure.kind === 'content-filter') return 'content_filter'
+    if (failure.kind === 'quota-exceeded') return 'quota_exceeded'
+    if (failure.kind === 'invalid-reasoning') return 'invalid_reasoning'
+    if (failure.kind === 'media-limit') return 'image_too_large'
+    if (failure.kind === 'payload-too-large') return 'request_too_large'
+    if (failure.kind === 'context-overflow') return 'prompt_too_long'
+  }
+
   // Rate limiting
   if (error instanceof APIError && error.status === 429) {
     return 'rate_limit'
@@ -1237,6 +1340,26 @@ export function classifyAPIError(error: unknown): string {
 export function categorizeRetryableAPIError(
   error: APIError,
 ): SDKAssistantMessageError {
+  // Shared classifier first for the classes with a distinct outcome:
+  // content-filter and quota must not fall through to server_error or
+  // authentication_failed based on status alone. The header rule below
+  // (x-should-retry false honored except >=500) is unchanged.
+  const failure = classifySdkError(error)
+  if (failure.kind === 'quota-exceeded') {
+    return 'billing_error'
+  }
+  if (failure.kind === 'content-filter' || failure.kind === 'invalid-reasoning') {
+    return 'invalid_request'
+  }
+  if (!failure.isRetryable && failure.kind !== 'provider-unknown') {
+    if (error.status === 401 || error.status === 403) {
+      return 'authentication_failed'
+    }
+    if (error.status !== undefined && error.status >= 500) {
+      return 'server_error'
+    }
+    return 'invalid_request'
+  }
   if (
     error.status === 529 ||
     error.message?.includes('"type":"overloaded_error"')

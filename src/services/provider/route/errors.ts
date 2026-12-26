@@ -2,6 +2,7 @@ import {
   isContextLengthErrorMessage,
   PROMPT_TOO_LONG_ERROR_MESSAGE,
 } from '../../api/errors.js'
+import { classifyProviderFailure } from './classify.js'
 import { setDiscoveredOpenCodeUserAgent } from '../constants.js'
 
 type Json = Record<string, any>
@@ -301,6 +302,19 @@ export async function translateUpstreamError(response: Response): Promise<Respon
   const rotationIneffective = response.headers.get('x-openhop-giveup') === 'rotation-ineffective'
   const freeTierGate = isFreeTierGateError(response.status, text, parsed, error)
   const goActive = isGoActiveRefusalError(text, parsed, error)
+  // Shared provider-failure classifier. The priority order is load-bearing
+  // and copied from the reference: media limits and byte-size payloads are
+  // checked BEFORE context overflow, so a gateway that wraps a body cap in
+  // context-length wording trims media instead of compacting the
+  // conversation, and quota is checked before authentication so a 403
+  // carrying a quota code is never mislabeled as a credentials problem.
+  const failure = classifyProviderFailure({
+    status: response.status,
+    message,
+    rawBody: text,
+    data: parsed,
+    headers: response.headers,
+  })
   if (rotationIneffective) {
     message +=
       ' Vapecode rotated egress several times and the free limit persisted on every network address, so the free quota now appears to follow your account instead of your IP: run /connect for free models via your account, wait for the daily reset, or configure your own API key for a provider.'
@@ -327,10 +341,22 @@ export async function translateUpstreamError(response: Response): Promise<Respon
   ) {
     message +=
       ' The free-model quota is per network egress and resets daily around 01:05 UTC; wait and retry, switch models, or run /connect with a paid OpenCode plan for higher limits.'
+  } else if (failure.kind === 'quota-exceeded' && !message.includes('quota')) {
+    message +=
+      ' The provider reported the account quota or balance is exhausted: top up or check the billing settings for this provider, or switch to another model or provider.'
+  } else if (
+    failure.kind === 'authentication' &&
+    !isFreeTierGateError(response.status, text, parsed, error) &&
+    /permission_denied|api_key_invalid/.test(failure.codes.join(' '))
+  ) {
+    message +=
+      ' The provider rejected the configured credentials. Check the API key for this provider, or run /connect again.'
   }
   const type = contextLengthError
     ? 'invalid_request_error'
-    : mapErrorType(response.status, error?.type)
+    : failure.kind === 'content-filter'
+      ? 'invalid_request_error'
+      : mapErrorType(response.status, error?.type)
   const preserved = new Headers()
   for (const name of ['x-should-retry', 'retry-after']) {
     const value = response.headers.get(name)

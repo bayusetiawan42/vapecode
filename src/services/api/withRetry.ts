@@ -44,7 +44,7 @@ import {
   checkMockRateLimitError,
   isMockRateLimitError,
 } from '../rateLimitMocking.js'
-import { REPEATED_529_ERROR_MESSAGE } from './errors.js'
+import { classifySdkError, REPEATED_529_ERROR_MESSAGE } from './errors.js'
 import { extractConnectionErrorDetails } from './errorUtils.js'
 
 const abortError = () => new APIUserAbortError()
@@ -813,6 +813,24 @@ function shouldRetry(error: APIError): boolean {
 
   // Retry internal errors.
   if (error.status && error.status >= 500) return true
+
+  // Shared classifier as a last consultation inside the existing gate:
+  // media-limit, payload-too-large, context-overflow, content-filter,
+  // quota-exceeded, invalid-reasoning, and coded invalid-request stay
+  // non-retryable; an unrecognized shape still falls through to false so
+  // the historical default for unknown errors is unchanged.
+  const failure = classifySdkError(error)
+  if (
+    failure.kind === 'media-limit' ||
+    failure.kind === 'payload-too-large' ||
+    failure.kind === 'context-overflow' ||
+    failure.kind === 'content-filter' ||
+    failure.kind === 'quota-exceeded' ||
+    failure.kind === 'invalid-reasoning' ||
+    failure.kind === 'invalid-request'
+  ) {
+    return false
+  }
 
   return false
 }
