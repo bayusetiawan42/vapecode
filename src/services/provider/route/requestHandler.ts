@@ -24,6 +24,7 @@ import {
   readUpstreamError,
   translateUpstreamError,
 } from './errors.js'
+import { encodeRequestBody } from './encoding.js'
 import { openHopFetchFor, readRequestBody } from './transport.js'
 import {
   collapseAnthropicStream,
@@ -732,13 +733,26 @@ export async function handleMessagesRequest(
       ...(resolved.provider?.body ?? {}),
       model: resolved.wireModelID,
     })
-    try {
-      let upstream = await openHopFetchFor(resolved, resolved.baseURL, {
+    // Zen gzip per attempt: each retry rebuilds the body, so compression
+    // and the content-encoding header are recomputed together and never
+    // carried stale into a plain fallback (or vice versa).
+    const postUpstream = async (source: Json): Promise<Response> => {
+      const encoded = await encodeRequestBody(
+        resolved,
+        resolved.baseURL,
+        JSON.stringify(buildUpstreamBody(source)),
+      )
+      if (encoded.encoding === 'gzip') headers.set('content-encoding', 'gzip')
+      else headers.delete('content-encoding')
+      return openHopFetchFor(resolved, resolved.baseURL, {
         method: 'POST',
         headers,
-        body: JSON.stringify(buildUpstreamBody(requestSource)),
+        body: encoded.body,
         signal,
       })
+    }
+    try {
+      let upstream = await postUpstream(requestSource)
       // Strip-and-retry / lower-and-retry / gateway-rewrite resend (2.1.276/
       // 280/295/304/305/310 + 2.1.314 + 2.1.334): gateways reject betas or
       // fields the Anthropic API accepts and fail every request. Resend a
@@ -768,12 +782,7 @@ export async function handleMessagesRequest(
           const strippedBeta = stripBetaHeader(getHeader(incomingHeaders, 'anthropic-beta'), offending)
           if (strippedBeta) headers.set('anthropic-beta', strippedBeta)
           else headers.delete('anthropic-beta')
-          upstream = await openHopFetchFor(resolved, resolved.baseURL, {
-            method: 'POST',
-            headers,
-            body: JSON.stringify(buildUpstreamBody(currentSource)),
-            signal,
-          })
+          upstream = await postUpstream(currentSource)
           continue
         }
 
@@ -785,12 +794,7 @@ export async function handleMessagesRequest(
           const nextSource: Json = JSON.parse(JSON.stringify(currentSource))
           if (lowerBodyEffort(nextSource)) {
             currentSource = nextSource
-            upstream = await openHopFetchFor(resolved, resolved.baseURL, {
-              method: 'POST',
-              headers,
-              body: JSON.stringify(buildUpstreamBody(currentSource)),
-              signal,
-            })
+            upstream = await postUpstream(currentSource)
             continue
           }
           break
@@ -801,12 +805,7 @@ export async function handleMessagesRequest(
           const nextSource: Json = JSON.parse(JSON.stringify(currentSource))
           if (gatewayResends === 2) stripThinkingFields(nextSource)
           currentSource = nextSource
-          upstream = await openHopFetchFor(resolved, resolved.baseURL, {
-            method: 'POST',
-            headers,
-            body: JSON.stringify(buildUpstreamBody(currentSource)),
-            signal,
-          })
+          upstream = await postUpstream(currentSource)
           continue
         }
 

@@ -1,5 +1,6 @@
 import type { ResolvedOpenCodeModel } from '../config.js'
 import { openHopFetch, type OpenHopFetchInit } from '../../openhop/egress.js'
+import { encodeRequestBody } from './encoding.js'
 import { buildProtocolHeaders, setOpenCodeSessionHeaders } from './headers.js'
 import { anthropicErrorResponse } from './errors.js'
 
@@ -25,11 +26,20 @@ export async function postProtocolRequest(
   endpointOverride?: string,
 ): Promise<Response> {
   const headers = buildProtocolHeaders(undefined, resolved, token)
+  const endpoint = endpointOverride ?? resolved.baseURL
+  // Zen gzip: compress before the OpenHop branch so the decision is
+  // independent of free/freeEligible; the compressed Buffer stays
+  // replayable across egress rotations. The encoding header is set
+  // only when compression actually happened; an explicit user header
+  // never survives a plain fallback.
+  const encoded = await encodeRequestBody(resolved, endpoint, JSON.stringify(payload))
+  if (encoded.encoding === 'gzip') headers.set('content-encoding', 'gzip')
+  else headers.delete('content-encoding')
   try {
-    return await openHopFetchFor(resolved, endpointOverride ?? resolved.baseURL, {
+    return await openHopFetchFor(resolved, endpoint, {
       method: 'POST',
       headers,
-      body: JSON.stringify(payload),
+      body: encoded.body,
       signal,
     })
   } catch (error: any) {

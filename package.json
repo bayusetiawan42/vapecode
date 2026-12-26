@@ -19,6 +19,7 @@
     "install:sea:build": "bun scripts/dev/install-local.mjs sea --build",
     "test:bridge": "bun scripts/tests/test-bridge.mts",
     "test:classifier": "bun scripts/tests/test-classifier.mts",
+    "test:encoding": "bun scripts/tests/test-encoding.mts",
     "test:connect": "bun scripts/tests/test-connect.mts",
     "test:openhop": "bun scripts/tests/test-openhop.mts",
     "test:tor-auto": "bun scripts/tests/test-tor-auto.mts",
