@@ -1,8 +1,10 @@
-// /connect panel: provider list -> manage -> method -> form -> prompt,
-// modeled on OpenCode's DialogIntegration flow (dialog-integration.tsx)
-// but on Ink primitives. The auth logic itself stays in
-// src/services/provider/connect.ts; this panel is presentation plus step
-// orchestration only.
+// /connect panel, following DESIGN.md slash-command conventions:
+// one <Pane> frame, bold claude title, grouped sections, Byline footer
+// hints. Modeled on OpenCode's DialogIntegration flow (provider list ->
+// manage -> method -> form -> prompt) but rendered with Vapecode's
+// Pane/Dialog primitives: exactly one frame at any time. The auth logic
+// itself stays in src/services/provider/connect.ts; this panel is
+// presentation plus step orchestration only.
 //
 // Steps:
 //   list    searchable provider list with connection status
@@ -20,16 +22,19 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { mkdirSync, readFileSync, existsSync, writeFileSync, renameSync } from 'node:fs';
-import { join, dirname } from 'node:path';
+import { join } from 'node:path';
 import { Box, Link, Text, useInput } from '../../ink.js';
 import { setClipboard } from '../../ink/termio/osc.js';
-import { Dialog } from '../design-system/Dialog.js';
+import { Pane } from '../design-system/Pane.js';
+import { Byline } from '../design-system/Byline.js';
+import { KeyboardShortcutHint } from '../design-system/KeyboardShortcutHint.js';
 import { FuzzyPicker } from '../design-system/FuzzyPicker.js';
 import { Select } from '../CustomSelect/select.js';
 import TextInput from '../TextInput.js';
 import { LoadingState } from '../design-system/LoadingState.js';
-import { FormRunner, askForm, type FormField } from '../design-system/Form.js';
 import { useTerminalSize } from '../../hooks/useTerminalSize.js';
+import { useExitOnCtrlCDWithKeybindings } from '../../hooks/useExitOnCtrlCDWithKeybindings.js';
+import { useKeybinding } from '../../keybindings/useKeybinding.js';
 import {
   getOpenCodeConnectStatus,
   readOpenCodeConnectCredential,
@@ -131,14 +136,14 @@ export function writeProviderApiKeyToConfig(providerID: string, apiKey: string):
       root = {};
     }
   }
-  const providers = (root.provider ?? root.providers ?? {}) as Record<string, any>;
+  const providers = (root.providers ?? root.provider ?? {}) as Record<string, any>;
   const existing = providers[providerID] ?? {};
   providers[providerID] = {
     ...existing,
     options: { ...(existing.options ?? {}), apiKey },
   };
-  root.provider = providers;
-  delete root.providers;
+  root.providers = providers;
+  delete root.provider;
   const tmp = `${path}.${process.pid}.tmp`;
   writeFileSync(tmp, `${JSON.stringify(root, null, 2)}\n`, 'utf8');
   renameSync(tmp, path);
@@ -160,6 +165,9 @@ export function ConnectPanel({
   const [error, setError] = useState<string | undefined>(undefined);
   const finished = useRef(false);
 
+  const exitState = useExitOnCtrlCDWithKeybindings();
+  const isTextStep = step === 'key';
+
   const finish = useCallback(
     (message: string) => {
       if (finished.current) return;
@@ -172,6 +180,12 @@ export function ConnectPanel({
   const cancel = useCallback(() => {
     finish('OpenCode connect cancelled.');
   }, [finish]);
+
+  // Standard screen wiring (DESIGN.md): Esc closes, Ctrl-C/D double-press
+  // exits. Deactivated while the masked key field owns the keyboard so
+  // typing a key never triggers an accidental exit (KeyPromptStep handles
+  // its own Esc-to-back).
+  useKeybinding('confirm:no', cancel, { context: 'Confirmation', isActive: !isTextStep });
 
   const providers = useMemo(discoverProviders, []);
 
@@ -187,33 +201,23 @@ export function ConnectPanel({
         setStep('method');
       } else {
         setMethod('key');
-        setStep('form');
+        setStep('key');
       }
     },
     [providers],
   );
 
-  return (
-    <Dialog
-      title="Connect a provider"
-      subtitle="Sign in, or paste an API key. Esc cancels."
-      onCancel={cancel}
-      hideBorder={hideBorder}
-      hideInputGuide
-    >
+  const content = (
+    <Box flexDirection="column" gap={1}>
       {step === 'list' && (
-        <ProviderList
-          providers={providers}
-          onSelect={openProvider}
-          onCancel={cancel}
-        />
+        <ProviderList providers={providers} onSelect={openProvider} onCancel={cancel} />
       )}
       {step === 'manage' && (
         <ManageStep
           providerID={providerID}
           onAdd={() => {
             setMethod(providerID === 'opencode' ? 'oauth' : 'key');
-            setStep(providerID === 'opencode' ? 'method' : 'form');
+            setStep(providerID === 'opencode' ? 'method' : 'key');
           }}
           onDisconnected={() => setStep('list')}
           onBack={() => setStep('list')}
@@ -225,25 +229,13 @@ export function ConnectPanel({
           onSelect={next => {
             setMethod(next);
             setError(undefined);
-            setStep('form');
+            // OpenCode asks method fields (hidden server default) then
+            // runs the method. Vapecode's only extra fields are the
+            // OAuth target/browser choice, asked inline in OAuthStep's
+            // predecessor; go straight to the method prompt.
+            setStep(next === 'oauth' ? 'oauth' : 'key');
           }}
           onBack={() => setStep('list')}
-        />
-      )}
-      {step === 'form' && (
-        <FormStep
-          providerID={providerID}
-          method={method}
-          skipBrowser={skipBrowser}
-          target={target}
-          onKeyReady={() => setStep('key')}
-          onOAuthReady={(nextTarget, nextSkipBrowser) => {
-            setOauthTarget(nextTarget);
-            setOauthSkipBrowser(nextSkipBrowser);
-            setStep('oauth');
-          }}
-          onCancelled={() => setStep(providerID === 'opencode' ? 'method' : 'list')}
-          onError={setError}
         />
       )}
       {step === 'key' && (
@@ -259,7 +251,7 @@ export function ConnectPanel({
             );
           }}
           onError={setError}
-          onBack={() => setStep('form')}
+          onBack={() => setStep(providerID === 'opencode' ? 'method' : 'list')}
         />
       )}
       {step === 'oauth' && (
@@ -285,8 +277,43 @@ export function ConnectPanel({
           <Text color="error">{error}</Text>
         </Box>
       ) : null}
-      <FormRunner hideBorder />
-    </Dialog>
+      <Box paddingLeft={2} marginTop={1}>
+        <Text dimColor>
+          <Byline>
+            {exitState.pending ? (
+              <Text>Press {exitState.keyName} again to exit</Text>
+            ) : (
+              <>
+                <KeyboardShortcutHint shortcut="Esc" action="cancel" />
+                <KeyboardShortcutHint shortcut="Ctrl-C" action="exit" />
+              </>
+            )}
+          </Byline>
+        </Text>
+      </Box>
+    </Box>
+  );
+
+  if (hideBorder) return content;
+  return <Pane color="claude">{content}</Pane>;
+}
+
+function PanelTitle({ title, subtitle }: { title: string; subtitle?: string }): React.ReactNode {
+  return (
+    <Box flexDirection="column">
+      <Text bold color="claude">
+        {title}
+      </Text>
+      {subtitle ? <Text dimColor>{subtitle}</Text> : null}
+    </Box>
+  );
+}
+
+function SectionHeading({ children }: { children: string }): React.ReactNode {
+  return (
+    <Box marginTop={1}>
+      <Text bold>{children}</Text>
+    </Box>
   );
 }
 
@@ -300,7 +327,9 @@ function ProviderList({
   onCancel: () => void;
 }): React.ReactNode {
   // FuzzyPicker's caller owns filtering: keep the query here and pass a
-  // filtered list plus the required onQueryChange callback.
+  // filtered list plus the required onQueryChange callback. The picker
+  // renders its own Pane frame internally, so the panel title lives in
+  // the picker title and this step adds no second frame.
   const [query, setQuery] = useState('');
   const needle = query.trim().toLowerCase();
   const items = providers
@@ -321,24 +350,27 @@ function ProviderList({
     }));
 
   return (
-    <FuzzyPicker
-      title="Connect a provider"
-      placeholder="Search providers…"
-      items={items}
-      onQueryChange={setQuery}
-      getKey={item => item.key}
-      renderItem={(item, isFocused) => (
-        <Text bold={isFocused}>
-          {item.title}
-          <Text dimColor>{`  ${item.description}`}</Text>
-        </Text>
-      )}
-      visibleCount={8}
-      onSelect={item => onSelect(item.key)}
-      onCancel={onCancel}
-      emptyMessage="No matching providers."
-      matchLabel="providers"
-    />
+    <Box flexDirection="column">
+      <PanelTitle title="Connect a provider" subtitle="Sign in, or paste an API key." />
+      <FuzzyPicker
+        title="Providers"
+        placeholder="Search providers…"
+        items={items}
+        onQueryChange={setQuery}
+        getKey={item => item.key}
+        renderItem={(item, isFocused) => (
+          <Text bold={isFocused}>
+            {item.title}
+            <Text dimColor>{`  ${item.description}`}</Text>
+          </Text>
+        )}
+        visibleCount={8}
+        onSelect={item => onSelect(item.key)}
+        onCancel={onCancel}
+        emptyMessage="No matching providers."
+        matchLabel="providers"
+      />
+    </Box>
   );
 }
 
@@ -392,9 +424,8 @@ function ManageStep({
 
   return (
     <Box flexDirection="column">
-      <Text>
-        {providerID}: <Text bold>{label}</Text>
-      </Text>
+      <PanelTitle title="Manage connection" subtitle={`${providerID}: ${label}`} />
+      <SectionHeading>Actions</SectionHeading>
       <Text dimColor>
         {busy
           ? 'Disconnecting…'
@@ -417,7 +448,8 @@ function MethodStep({
 }): React.ReactNode {
   return (
     <Box flexDirection="column">
-      <Text dimColor>Connect {providerID}</Text>
+      <PanelTitle title={`Connect ${providerID}`} />
+      <SectionHeading>How do you want to connect?</SectionHeading>
       <Select
         options={[
           { label: 'OpenCode account (device OAuth)', value: 'oauth' },
@@ -428,80 +460,6 @@ function MethodStep({
       />
     </Box>
   );
-}
-
-function FormStep({
-  providerID,
-  method,
-  skipBrowser,
-  target,
-  onKeyReady,
-  onOAuthReady,
-  onCancelled,
-  onError,
-}: {
-  providerID: string;
-  method: Method;
-  skipBrowser: boolean;
-  target: OpenCodeConnectTarget;
-  onKeyReady: () => void;
-  onOAuthReady: (target: OpenCodeConnectTarget, skipBrowser: boolean) => void;
-  onCancelled: () => void;
-  onError: (message: string | undefined) => void;
-}): React.ReactNode {
-  const ran = useRef(false);
-
-  useEffect(() => {
-    if (ran.current) return;
-    ran.current = true;
-    void (async () => {
-      try {
-        const fields: FormField[] =
-          method === 'oauth'
-            ? [
-                {
-                  key: 'target',
-                  label: 'OpenCode target',
-                  type: 'select',
-                  options: [
-                    { label: 'Console', value: 'console' },
-                    { label: 'Zen', value: 'zen' },
-                    { label: 'Go (paid plan)', value: 'go' },
-                  ],
-                  default: target,
-                },
-                {
-                  key: 'openBrowser',
-                  label: 'Open verification URL in browser automatically?',
-                  type: 'boolean',
-                  default: !skipBrowser,
-                },
-              ]
-            : [];
-        const answers = fields.length > 0 ? await askForm(fields) : {};
-        if (answers === null) {
-          onCancelled();
-          return;
-        }
-        if (method === 'oauth') {
-          const chosenTarget = answers.target;
-          const chosenSkipBrowser =
-            typeof answers.openBrowser === 'boolean' ? !answers.openBrowser : skipBrowser;
-          onOAuthReady(
-            (chosenTarget === 'zen' || chosenTarget === 'go' || chosenTarget === 'console'
-              ? chosenTarget
-              : target) as OpenCodeConnectTarget,
-            chosenSkipBrowser,
-          );
-        } else onKeyReady();
-      } catch (caught: any) {
-        onError(caught?.message ?? String(caught));
-        onCancelled();
-      }
-    })();
-  }, [method, onCancelled, onError, onKeyReady, onOAuthReady, skipBrowser, target]);
-
-  return <LoadingState message="Preparing…" />;
 }
 
 function KeyPromptStep({
@@ -548,9 +506,13 @@ function KeyPromptStep({
 
   return (
     <Box flexDirection="column">
-      <Text>API key for {providerID}</Text>
+      <PanelTitle
+        title={`API key for ${providerID}`}
+        subtitle="Stored in your config. The env var also works and wins."
+      />
+      <SectionHeading>Key</SectionHeading>
       <Text dimColor>
-        Stored in your config (env var {envHint} also works and wins). Esc goes back.
+        Env var <Text bold>{envHint}</Text> is honored first. Paste is taken whole, shown masked.
       </Text>
       <TextInput
         value={value}
@@ -632,13 +594,28 @@ function OAuthStep({
   );
 
   if (state.status === 'starting') {
-    return <LoadingState message="Starting OpenCode sign-in…" />;
+    return (
+      <Box flexDirection="column">
+        <PanelTitle title="Sign in to OpenCode" />
+        <LoadingState message="Starting OpenCode sign-in…" />
+      </Box>
+    );
   }
   if (state.status === 'error') {
-    return <Text color="error">OpenCode connect failed: {state.error}</Text>;
+    return (
+      <Box flexDirection="column">
+        <PanelTitle title="Sign in to OpenCode" />
+        <Text color="error">OpenCode connect failed: {state.error}</Text>
+      </Box>
+    );
   }
   if (state.status === 'success') {
-    return <Text color="success">Connected to OpenCode as {state.identity}.</Text>;
+    return (
+      <Box flexDirection="column">
+        <PanelTitle title="Sign in to OpenCode" />
+        <Text color="success">Connected to OpenCode as {state.identity}.</Text>
+      </Box>
+    );
   }
 
   const { session } = state;
@@ -648,8 +625,9 @@ function OAuthStep({
 
   return (
     <Box flexDirection="column">
-      <Text bold>Connect OpenCode ({target})</Text>
-      <Text>Open this URL in your browser:</Text>
+      <PanelTitle title="Sign in to OpenCode" subtitle={`Target: ${target}`} />
+      <SectionHeading>Authorize in your browser</SectionHeading>
+      <Text>Open this URL:</Text>
       <Link url={session.verificationUrl}>
         <Text color="suggestion">{session.verificationUrl}</Text>
       </Link>
@@ -658,7 +636,7 @@ function OAuthStep({
         <Text dimColor>{countdown}</Text>
       </Text>
       <Text dimColor>
-        Waiting for authorization… (c copy code · o open browser · Esc cancel)
+        (c copy code · o open browser · Esc cancel)
         {copied ? ' Copied.' : ''}
       </Text>
     </Box>
