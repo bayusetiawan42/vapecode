@@ -2,6 +2,7 @@ import {
   isContextLengthErrorMessage,
   PROMPT_TOO_LONG_ERROR_MESSAGE,
 } from '../../api/errors.js'
+import { setDiscoveredOpenCodeUserAgent } from '../constants.js'
 
 type Json = Record<string, any>
 
@@ -304,6 +305,13 @@ export async function translateUpstreamError(response: Response): Promise<Respon
     message +=
       ' Vapecode rotated egress several times and the free limit persisted on every network address, so the free quota now appears to follow your account instead of your IP: run /connect for free models via your account, wait for the daily reset, or configure your own API key for a provider.'
   } else if (freeTierGate) {
+    if (response.status === 426) {
+      // Learn the gateway's minimum client version from its own wording
+      // ("OpenCode 1.18.0 or newer is required...") so the next request
+      // already satisfies it instead of failing the same way forever.
+      const minimum = message.match(/(\d+\.\d+\.\d+)\s*(?:or newer|\+)/i)?.[1]
+      if (minimum) setDiscoveredOpenCodeUserAgent(minimum)
+    }
     message +=
       response.status === 426
         ? ' The OpenCode gateway requires a newer client version for the free tier: update Vapecode, or run /connect to use free models via your account.'

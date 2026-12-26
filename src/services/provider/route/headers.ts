@@ -10,6 +10,33 @@ let lastOpenCodeTimestamp = 0
 let openCodeIdCounter = 0
 let cachedOpenCodeSession: { source: string; epoch: number; id: string } | undefined
 let cachedOpenCodeProject: { cwd: string; id: string } | undefined
+// Trace context (W3C traceparent + B3), mirroring the official client's
+// AI-SDK/telemetry headers the v2 gateway gate weighs. The trace-id is
+// stable per CLI session + egress epoch (like the session id above); the
+// span-id rotates per request.
+let cachedOpenCodeTrace: { source: string; epoch: number; traceId: string } | undefined
+
+function randomHex(byteCount: number): string {
+  return Array.from(randomBytes(byteCount), (byte) => byte.toString(16).padStart(2, '0')).join('')
+}
+
+/**
+ * Current trace context for outbound requests. `traceparent` =
+ * `00-<trace-id>-<span-id>-01`; `b3` = `<trace-id>-<span-id>-1`.
+ * The trace-id is cached per session source + egress rotation epoch so a
+ * rotated egress starts a fresh trace, exactly like the session id.
+ */
+export function openCodeTraceContext(): { traceId: string; spanId: string } {
+  const source = getSessionId()
+  const epoch = getEgressRotationEpoch()
+  if (
+    cachedOpenCodeTrace?.source !== source ||
+    cachedOpenCodeTrace.epoch !== epoch
+  ) {
+    cachedOpenCodeTrace = { source, epoch, traceId: randomHex(16) }
+  }
+  return { traceId: cachedOpenCodeTrace.traceId, spanId: randomHex(8) }
+}
 
 export function createOpenCodeSessionId(): string {
   const timestamp = Date.now()
@@ -75,6 +102,13 @@ function freshSessionPerRequest(): boolean {
   return normalized === '1' || normalized === 'true' || normalized === 'yes'
 }
 
+/** Set W3C/B3 trace headers from the current trace context. */
+export function setOpenCodeTraceHeaders(headers: Headers): void {
+  const { traceId, spanId } = openCodeTraceContext()
+  headers.set('traceparent', `00-${traceId}-${spanId}-01`)
+  headers.set('b3', `${traceId}-${spanId}-1`)
+}
+
 export function setOpenCodeSessionHeaders(headers: Headers): void {
   // The free tier accounts a made-up session id separately from a real chat's
   // session, and that made-up counter does not come back with a new address —
@@ -88,6 +122,7 @@ export function setOpenCodeSessionHeaders(headers: Headers): void {
   headers.set('x-opencode-session', session)
   headers.set('x-opencode-client', 'cli')
   headers.set('x-opencode-project', openCodeProjectId())
+  setOpenCodeTraceHeaders(headers)
 }
 
 export function setAuthHeader(headers: Headers, resolved: ResolvedOpenCodeModel, token: string | undefined): void {
