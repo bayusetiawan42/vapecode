@@ -68,6 +68,9 @@ export type SpinnerAnimationRowProps = {
 
   // Thinking (state owned by parent, mode-dependent)
   thinkingStatus: 'thinking' | number | null;
+  /** Wall-clock start of the current thinking phase (Date.now()).
+   *  Drives the thinking → still thinking label switch; null between phases. */
+  thinkingStartTimeRef: React.RefObject<number | null>;
   effortSuffix: string;
 };
 
@@ -101,6 +104,7 @@ export function SpinnerAnimationRow({
   foregroundedTeammate,
   leaderIsIdle = false,
   thinkingStatus,
+  thinkingStartTimeRef,
   effortSuffix
 }: SpinnerAnimationRowProps): React.ReactNode {
   const [viewportRef, time] = useAnimationFrame(reducedMotion ? null : 50);
@@ -172,10 +176,14 @@ export function SpinnerAnimationRow({
   const tokensWidth = stringWidth(tokensText);
 
   // === Thinking text (may shrink to fit) ===
-  // `time` is the 50ms animation clock (ms since mount); after 8s the label
-  // becomes "still thinking". The completion text (thought for Ns) and the
-  // effort suffix keep their existing forms.
-  let thinkingText = thinkingStatus === 'thinking' ? `${time < THINKING_STILL_AFTER_MS ? 'thinking' : 'still thinking'}${effortSuffix}` : typeof thinkingStatus === 'number' ? `thought for ${Math.max(1, Math.round(thinkingStatus / 1000))}s` : null;
+  // The label switch is driven by the thinking phase's own wall-clock
+  // start (thinkingStartTimeRef, owned by the parent) — NOT by `time`,
+  // which is the global animation clock (ms since app start) and would
+  // flip every fresh thinking phase straight to "still thinking" once
+  // the app has been alive for 8s. The completion text (thought for Ns)
+  // and the effort suffix keep their existing forms.
+  const thinkingElapsedMs = thinkingStartTimeRef.current !== null ? now - thinkingStartTimeRef.current : 0;
+  let thinkingText = thinkingStatus === 'thinking' ? `${thinkingElapsedMs < THINKING_STILL_AFTER_MS ? 'thinking' : 'still thinking'}${effortSuffix}` : typeof thinkingStatus === 'number' ? `thought for ${Math.max(1, Math.round(thinkingStatus / 1000))}s` : null;
   let thinkingWidthValue = thinkingText ? stringWidth(thinkingText) : 0;
 
   // === Progressive width gating ===

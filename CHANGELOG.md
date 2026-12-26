@@ -12,6 +12,8 @@ scripts/release/extract-release-notes.mjs for GitHub release notes.
 
 ## Unreleased
 
+- fix(spinner): thinking label now switches to "still thinking" after 8s of the thinking phase itself (it compared against the global animation clock, so every phase after the app's first 8s read "still thinking" immediately)
+
 - fix(diff): restore syntax highlighting in diffs (color-diff read hljs 10's `emitter` instead of hljs 11's `_emitter`, crashing into the plain fallback)
 - feat(input): meta+h hides/shows thinking blocks (display only) with a "meta+h to hide thinking" hint on the Thinking label and a persisted Hide thinking blocks toggle in /config
 
