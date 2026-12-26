@@ -46,7 +46,6 @@ export const DEFAULT_BINDINGS: KeybindingBlock[] = [
       'ctrl+c': 'app:interrupt',
       'ctrl+d': 'app:exit',
       'ctrl+l': 'app:redraw',
-      'ctrl+shift+l': 'app:clearScreen',
       'ctrl+t': 'app:toggleTodos',
       'ctrl+o': 'app:toggleTranscript',
       'ctrl+shift+z': 'app:toggleZenMode',

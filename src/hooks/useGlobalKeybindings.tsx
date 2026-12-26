@@ -7,7 +7,6 @@
 import { feature } from 'bun:bundle';
 import { useCallback } from 'react';
 import instances from '../ink/instances.js';
-import type { ScrollBoxHandle } from '../ink/components/ScrollBox.js';
 import { useKeybinding } from '../keybindings/useKeybinding.js';
 import type { Screen } from '../screens/REPL.js';
 import { getFeatureValue_CACHED_MAY_BE_STALE } from '../services/analytics/growthbook.js';
@@ -28,9 +27,6 @@ type Props = {
   transcriptLiveStream?: boolean;
   virtualScrollActive?: boolean;
   searchBarOpen?: boolean;
-  /** Fullscreen transcript ScrollBox, when mounted. Ctrl+L uses it to
-   *  jump back to the live tail before repainting (app-owned clear). */
-  scrollRef?: React.RefObject<ScrollBoxHandle | null>;
 };
 
 /**
@@ -51,8 +47,7 @@ export function GlobalKeybindingHandlers({
   onToggleTranscriptLiveStream,
   transcriptLiveStream = false,
   virtualScrollActive,
-  searchBarOpen = false,
-  scrollRef
+  searchBarOpen = false
 }: Props): null {
   const expandedView = useAppState(s => s.expandedView);
   const setAppState = useSetAppState();
@@ -283,23 +278,6 @@ export function GlobalKeybindingHandlers({
     instances.get(process.stdout)?.forceRedraw();
   }, []);
   useKeybinding('app:redraw', handleRedraw, {
-    context: 'Global'
-  });
-
-  // Built-in app-owned screen clear (ctrl+shift+l default):
-  // - Fullscreen/virtual-scroll: jump the transcript ScrollBox back to
-  //   the live tail first (scrollToBottom pins sticky), then forceRedraw
-  //   repaints from Ink's frame state. Scrollback (virtual list) is
-  //   untouched — scrolling up still reaches older messages.
-  // - Main screen: forceRedraw alone — erase+home the visible screen,
-  //   reset internal frames, and emit a full-damage diff. The content
-  //   comes from Ink state; only the canvas reset uses a terminal
-  //   sequence (see Ink.forceRedraw).
-  const handleClearScreen = useCallback(() => {
-    scrollRef?.current?.scrollToBottom();
-    instances.get(process.stdout)?.forceRedraw();
-  }, [scrollRef]);
-  useKeybinding('app:clearScreen', handleClearScreen, {
     context: 'Global'
   });
 
