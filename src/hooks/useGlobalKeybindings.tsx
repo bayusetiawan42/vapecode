@@ -286,16 +286,15 @@ export function GlobalKeybindingHandlers({
     context: 'Global'
   });
 
-  // Built-in app-owned screen clear (ctrl+shift+l default). Does not depend on
-  // the terminal honouring a clear sequence:
+  // Built-in app-owned screen clear (ctrl+shift+l default):
   // - Fullscreen/virtual-scroll: jump the transcript ScrollBox back to
   //   the live tail first (scrollToBottom pins sticky), then forceRedraw
-  //   repaints from Ink's frame state. The visible result is the same
-  //   fresh screen a terminal clear would give, produced entirely by
-  //   the app. Scrollback (virtual list) is untouched — scrolling up
-  //   still reaches older messages.
-  // - Main screen: forceRedraw alone — reset internal frames and emit a
-  //   full-damage diff (see Ink.forceRedraw; no ERASE_SCREEN on main).
+  //   repaints from Ink's frame state. Scrollback (virtual list) is
+  //   untouched — scrolling up still reaches older messages.
+  // - Main screen: forceRedraw alone — erase+home the visible screen,
+  //   reset internal frames, and emit a full-damage diff. The content
+  //   comes from Ink state; only the canvas reset uses a terminal
+  //   sequence (see Ink.forceRedraw).
   const handleClearScreen = useCallback(() => {
     scrollRef?.current?.scrollToBottom();
     instances.get(process.stdout)?.forceRedraw();

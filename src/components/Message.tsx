@@ -5,7 +5,7 @@ import type { ImageBlockParam, TextBlockParam, ThinkingBlockParam, ToolResultBlo
 import * as React from 'react';
 import type { Command } from '../commands.js';
 import { useTerminalSize } from '../hooks/useTerminalSize.js';
-import { useAppStateMaybeOutsideOfProvider } from '../state/AppState.js';
+import { useAppState } from '../state/AppState.js';
 import { Box } from '../ink.js';
 import type { Tools } from '../tools/Tool.js';
 import { type ConnectorTextBlock, isConnectorTextBlock } from '../types/connectorText.js';
@@ -372,9 +372,6 @@ function UserMessage(t0) {
   const {
     columns
   } = useTerminalSize();
-  // meta+h display toggle (AppState.hideThinkingBlocks, persisted in
-  // settings). Outside a provider (headless renders) this is undefined.
-  const hideThinkingBlocks = useAppStateMaybeOutsideOfProvider(s => s.hideThinkingBlocks) ?? false;
   switch (param.type) {
     case "text":
       {
@@ -455,6 +452,9 @@ function AssistantMessageBlock(t0) {
     lastThinkingBlockId,
     advisorModel
   } = t0;
+  // meta+h display toggle (AppState.hideThinkingBlocks, persisted in
+  // settings). Pulling it here keeps every thinking block reactive.
+  const hideThinkingBlocks = useAppState(s => s.hideThinkingBlocks);
   if (feature("CONNECTOR_TEXT")) {
     if (isConnectorTextBlock(param)) {
       let t1;

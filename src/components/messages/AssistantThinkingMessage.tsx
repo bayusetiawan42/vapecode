@@ -19,7 +19,7 @@ type Props = {
   hideInTranscript?: boolean;
 };
 export function AssistantThinkingMessage(t0) {
-  const $ = _c(9);
+  const $ = _c(10);
   const {
     param: t1,
     addMargin: t2,
@@ -32,6 +32,8 @@ export function AssistantThinkingMessage(t0) {
   } = t1;
   const addMargin = t2 === undefined ? false : t2;
   const hideInTranscript = t3 === undefined ? false : t3;
+  // Hooks must run unconditionally — before the early returns below.
+  const hideThinkingShortcut = useShortcutDisplay("chat:hideThinking", "Chat", "meta+h");
   if (!thinking) {
     return null;
   }
@@ -39,7 +41,6 @@ export function AssistantThinkingMessage(t0) {
     return null;
   }
   const shouldShowFullThinking = isTranscriptMode || verbose;
-  const hideThinkingShortcut = useShortcutDisplay("chat:hideThinking", "Chat", "meta+h");
   if (!shouldShowFullThinking) {
     const t4 = addMargin ? 1 : 0;
     let t5;
@@ -64,25 +65,26 @@ export function AssistantThinkingMessage(t0) {
   if ($[3] !== hideThinkingShortcut) {
     t5 = <Text dimColor={true} italic={true}>{"\u2234 Thinking"}… <Text dimColor={true}><KeyboardShortcutHint shortcut={hideThinkingShortcut} action="hide thinking" /></Text></Text>;
     $[3] = hideThinkingShortcut;
+    $[4] = t5;
   } else {
-    t5 = $[3];
+    t5 = $[4];
   }
   let t6;
-  if ($[4] !== thinking) {
+  if ($[5] !== thinking) {
     t6 = <Box paddingLeft={2}><Markdown dimColor={true}>{thinking}</Markdown></Box>;
-    $[4] = thinking;
-    $[5] = t6;
+    $[5] = thinking;
+    $[6] = t6;
   } else {
-    t6 = $[5];
+    t6 = $[6];
   }
   let t7;
-  if ($[6] !== t4 || $[7] !== t6) {
+  if ($[7] !== t4 || $[8] !== t6) {
     t7 = <Box flexDirection="column" gap={1} marginTop={t4} width="100%">{t5}{t6}</Box>;
-    $[6] = t4;
-    $[7] = t6;
-    $[8] = t7;
+    $[7] = t4;
+    $[8] = t6;
+    $[9] = t7;
   } else {
-    t7 = $[8];
+    t7 = $[9];
   }
   return t7;
 }

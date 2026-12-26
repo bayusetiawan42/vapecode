@@ -815,27 +815,27 @@ export default class Ink {
   }
 
   /**
-   * Force a full redraw from Ink's own frame state.
+   * Clear the visible screen and force a full redraw from Ink's own
+   * frame state.
    *
    * The traditional readline ctrl+l. Also the recovery path when the
    * terminal was cleared externally (macOS Cmd+K) and Ink's diff engine
-   * thinks unchanged cells don't need repainting.
+   * thinks unchanged cells don't need repainting. Scrollback is
+   * preserved (ERASE_SCREEN is CSI 2J — visible screen only).
    *
-   * App-owned clear — deliberately does NOT depend on terminal clear
-   * semantics in either mode:
-   * - Alt-screen (fullscreen): the buffer is ours, so ERASE_SCREEN +
-   *   CURSOR_HOME is safe and contained; frames reset to blank and the
-   *   next render repaints everything.
-   * - Main screen: no ERASE_SCREEN. We only reset the internal frame
-   *   buffers (repaint) and flag the previous frame contaminated, so
-   *   the next onRender emits a full-damage diff from state. Terminals
-   *   that ignore/ mishandle 2J (or are mid-repaint themselves) can no
-   *   longer leave stale cells behind; scrollback is preserved.
+   * The physical erase+home is load-bearing in BOTH modes: repaint()
+   * resets the virtual frames to 0×0 and the next onRender writes from
+   * (0,0), but the terminal cursor sits wherever the previous frame
+   * parked it. Without CURSOR_HOME the frame lands at that stale
+   * position and every Ctrl+L stacks another copy below the last.
+   * ERASE_SCREEN additionally gives a clean slate so no stale cells
+   * survive where the new frame is blank. The repainted content
+   * itself comes entirely from Ink state — 2J only resets the canvas.
    */
   forceRedraw(): void {
     if (!this.options.stdout.isTTY || this.isUnmounted || this.isPaused) return;
+    this.options.stdout.write(ERASE_SCREEN + CURSOR_HOME);
     if (this.altScreenActive) {
-      this.options.stdout.write(ERASE_SCREEN + CURSOR_HOME);
       this.resetFramesForAltScreen();
     } else {
       this.repaint();

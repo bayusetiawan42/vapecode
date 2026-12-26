@@ -13,7 +13,7 @@ scripts/release/extract-release-notes.mjs for GitHub release notes.
 ## Unreleased
 
 - fix(diff): restore syntax highlighting in diffs (color-diff read hljs 10's `emitter` instead of hljs 11's `_emitter`, crashing into the plain fallback)
-- feat(input): built-in app-owned screen clear on Ctrl+Shift+L (`app:clearScreen` — jumps the fullscreen transcript to the live tail and repaints from Ink state, no terminal `ESC[2J` dependency on the main screen; Ctrl+L stays `app:redraw`)
+- feat(input): built-in app-owned screen clear on Ctrl+Shift+L (`app:clearScreen` — jumps the fullscreen transcript to the live tail and repaints from Ink state; Ctrl+L stays `app:redraw`)
 - feat(input): meta+h hides/shows thinking blocks (display only) with a "meta+h to hide thinking" hint on the Thinking label and a persisted Hide thinking blocks toggle in /config
 
 ## 0.5.20

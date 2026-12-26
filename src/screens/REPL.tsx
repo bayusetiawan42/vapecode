@@ -4419,8 +4419,8 @@ export function REPL({
     // would fire on the same Esc that cancels the bar (child registers
     // first, fires first, bubbles).
     searchBarOpen: searchOpen,
-    // Ctrl+L app-owned clear: jump the fullscreen transcript back to the
-    // live tail before forceRedraw repaints. Undefined outside the
+    // Ctrl+Shift+L app-owned clear: jump the fullscreen transcript back to
+    // the live tail before forceRedraw repaints. Undefined outside the
     // virtual-scroll layout (handler no-ops the scroll part).
     scrollRef: virtualScrollActive ? scrollRef : undefined
   };
