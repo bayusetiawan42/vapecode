@@ -12,6 +12,8 @@ scripts/release/extract-release-notes.mjs for GitHub release notes.
 
 ## Unreleased
 
+- fix(diff): restore syntax highlighting in diffs (color-diff read hljs 10's `emitter` instead of hljs 11's `_emitter`, crashing into the plain fallback)
+
 ## 0.5.20
 
 - fix(compact): /compact no longer dead-ends on an over-limit history — context-length rejections from OpenAI-compatible gateways ("more tokens than this model's maximum context length", previously forwarded verbatim and missed by every "prompt is too long" check) are now normalized to the canonical prompt-too-long form (with token counts preserved when present), and compact's prompt-too-long retry truncates the oldest groups to fit the model's effective window instead of a fixed 20%, so a single /compact recovers instead of reporting the upstream 400 and asking for compaction

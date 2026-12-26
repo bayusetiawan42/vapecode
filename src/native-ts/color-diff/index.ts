@@ -483,20 +483,25 @@ function flattenHljs(
   }
 }
 
-// result.emitter is in the public HighlightResult type, but rootNode is
-// internal to TokenTreeEmitter. Type guard validates the shape once so we
-// fail loudly (via logError) instead of a silent try/catch swallow — the
-// prior `as unknown as` cast hid a version mismatch (_emitter vs emitter,
-// scope vs kind) behind a silent gray fallback.
-function hasRootNode(emitter: unknown): emitter is { rootNode: HljsNode } {
-  return (
-    typeof emitter === 'object' &&
-    emitter !== null &&
-    'rootNode' in emitter &&
-    typeof emitter.rootNode === 'object' &&
-    emitter.rootNode !== null &&
-    'children' in emitter.rootNode
-  )
+// hljs 11's HighlightResult carries the token tree on `_emitter` (internal
+// TokenTreeEmitter); hljs 10 used `emitter`. Accept either, validated by the
+// type guard, so a future rename fails loudly (logError below) instead of
+// crashing on Object.keys(undefined) or silently rendering gray.
+function getEmitterRootNode(result: unknown): HljsNode | null {
+  if (typeof result !== 'object' || result === null) return null
+  const emitter = (result as { _emitter?: unknown; emitter?: unknown })._emitter
+    ?? (result as { emitter?: unknown }).emitter
+  if (typeof emitter !== 'object' || emitter === null) return null
+  const rootNode = (emitter as { rootNode?: unknown }).rootNode
+  if (
+    typeof rootNode !== 'object' ||
+    rootNode === null ||
+    !('children' in rootNode) ||
+    !Array.isArray((rootNode as HljsNode).children)
+  ) {
+    return null
+  }
+  return rootNode as HljsNode
 }
 
 let loggedEmitterShapeError = false
@@ -521,19 +526,20 @@ function highlightLine(
     // hljs throws on unknown language despite ignoreIllegals
     return [[defaultStyle(theme), code]]
   }
-  if (!hasRootNode(result.emitter)) {
+  const rootNode = getEmitterRootNode(result)
+  if (!rootNode) {
     if (!loggedEmitterShapeError) {
       loggedEmitterShapeError = true
       logError(
         new Error(
-          `color-diff: hljs emitter shape mismatch (keys: ${Object.keys(result.emitter).join(',')}). Syntax highlighting disabled.`,
+          `color-diff: hljs emitter shape mismatch (result keys: ${Object.keys(result ?? {}).join(',')}). Syntax highlighting disabled.`,
         ),
       )
     }
     return [[defaultStyle(theme), code]]
   }
   const blocks: Block[] = []
-  flattenHljs(result.emitter.rootNode, theme, undefined, blocks)
+  flattenHljs(rootNode, theme, undefined, blocks)
   return blocks
 }
 
