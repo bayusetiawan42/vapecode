@@ -12,6 +12,8 @@ scripts/release/extract-release-notes.mjs for GitHub release notes.
 
 ## Unreleased
 
+## 0.5.22
+
 - feat(provider): free-gateway requests now look like the official client — session/project headers plus W3C/B3 trace headers that rotate with egress, a User-Agent version the gateway's own 426 minimum teaches (learned at request time, never downgraded), and honest `403`/`426` explanations with the `/connect` remedy instead of terse gateway wording
 - feat(provider): after `/connect`, free models use your account token by default instead of the anonymous lane (quota then follows the account; `VAPECODE_OPENCODE_FREE_AUTH=public|oauth` overrides, and explicit env/config keys still win)
 - feat(connect): the credential store now holds multiple OpenCode accounts in one v2 file (lazy migration from the old single-account format on first write) — sign in again to add an account instead of replacing the first, switch/rename/remove accounts from the `/connect` manage step, and refresh or invalid-token cleanup only ever touches the account it belongs to; `/disconnect` still clears everything
