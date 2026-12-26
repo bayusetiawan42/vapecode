@@ -212,32 +212,71 @@ export function isMediaSizeError(raw: string): boolean {
  * analytics and the retry consultation, never a divergent user message.
  */
 export function classifySdkError(error: unknown): ProviderFailureClassification {
-  if (error instanceof APIError) {
-    // The SDK stringifies the error body into message ("403 {...}"), so
-    // providerCodes cannot JSON.parse it directly. Pass the parsed body
-    // through `data` when available, and also hand the classifier the
-    // raw stringified body so code-shaped substrings are still found.
-    const body = typeof error.error === 'string' ? error.error : undefined
-    let data: unknown
-    if (body) {
-      try {
-        data = JSON.parse(body)
-      } catch {
-        data = undefined
+  try {
+    if (error instanceof APIError) {
+      // The SDK client parses the error body and stores the OBJECT on
+      // error.error (message becomes "403 quota exhausted (type:
+      // insufficient_quota)"); hand-constructed errors may carry a raw
+      // string body instead. Feed both shapes to the classifier: object
+      // -> data, string -> rawBody (+ parsed data), plus the SDK's own
+      // type/errorCode fields so quota-vs-auth survives end to end.
+      const rawError = (error as { error?: unknown }).error
+      let data: unknown
+      let rawBody: string | undefined
+      if (typeof rawError === 'string') {
+        rawBody = rawError
+        try {
+          data = JSON.parse(rawError)
+        } catch {
+          data = undefined
+        }
+      } else if (rawError && typeof rawError === 'object') {
+        data = rawError
       }
+      const sdkType = (error as { type?: unknown }).type
+      const sdkErrorCode = (error as { errorCode?: unknown }).errorCode
+      const messageCodes: string[] = []
+      const suffix = error.message?.match(/\((?:error_code|type):\s*([A-Za-z0-9_.-]+)\)/)
+      if (suffix?.[1]) messageCodes.push(suffix[1])
+      return classifyProviderFailure({
+        status: error.status,
+        message: error.message,
+        rawBody,
+        data: {
+          ...(isRecordLike(data) ? data : {}),
+          ...(typeof sdkType === 'string' && sdkType ? { code: sdkType } : {}),
+          ...(typeof sdkErrorCode === 'string' && sdkErrorCode
+            ? { error: { ...(isRecordLike(data) && isRecordLike(data.error) ? data.error : {}), code: sdkErrorCode } }
+            : {}),
+        },
+        headers: error.headers ?? undefined,
+      })
+    }
+    if (error instanceof Error) {
+      return classifyProviderFailure({ message: error.message })
     }
     return classifyProviderFailure({
-      status: error.status,
-      message: error.message,
-      rawBody: body,
-      data,
-      headers: error.headers ?? undefined,
+      message: safeString(error),
     })
+  } catch {
+    return classifyProviderFailure({ message: 'unknown error' })
   }
-  if (error instanceof Error) {
-    return classifyProviderFailure({ message: error.message })
+}
+
+function isRecordLike(value: unknown): value is Record<string, any> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function safeString(value: unknown): string {
+  try {
+    return String(value ?? '')
+  } catch {
+    try {
+      return Object.prototype.toString.call(value)
+    } catch {
+      return ''
+    }
   }
-  return classifyProviderFailure({ message: String(error ?? '') })
 }
 
 /**
@@ -797,12 +836,31 @@ export function getAssistantMessageFromError(
         errorDetails: error.message,
       })
     }
-    if (failure.kind === 'quota-exceeded') {
+    if (failure.kind === 'media-limit') {
+      // Mirror the image-size branches: errorDetails carries the raw
+      // text so isMediaSizeErrorMessage / reactive compact can strip
+      // media and retry instead of compacting the conversation.
       return createAssistantAPIErrorMessage({
-        content: `${API_ERROR_MESSAGE_PREFIX}: ${CREDIT_BALANCE_TOO_LOW_ERROR_MESSAGE} (provider quota exceeded). Top up the provider account or switch models.`,
-        error: 'billing_error',
+        content: getImageTooLargeErrorMessage(),
+        error: 'invalid_request',
         errorDetails: error.message,
       })
+    }
+    if (failure.kind === 'quota-exceeded') {
+      // A 429 that already carries bridge guidance (free-limit egress
+      // hint, rotation-ineffective hint) must keep that text: the
+      // generic handler below surfaces it verbatim with the actionable
+      // reset/connect advice. Only shorthand quota that arrived without
+      // guidance (402 / code-only shapes).
+      const alreadyGuided =
+        /01:05 UTC|rotated egress|free limit persisted/i.test(error.message)
+      if (!alreadyGuided) {
+        return createAssistantAPIErrorMessage({
+          content: `${API_ERROR_MESSAGE_PREFIX}: ${CREDIT_BALANCE_TOO_LOW_ERROR_MESSAGE} (provider quota exceeded). Top up the provider account or switch models.`,
+          error: 'billing_error',
+          errorDetails: error.message,
+        })
+      }
     }
     if (failure.kind === 'invalid-reasoning') {
       return createAssistantAPIErrorMessage({
@@ -1351,6 +1409,12 @@ export function categorizeRetryableAPIError(
   if (failure.kind === 'content-filter' || failure.kind === 'invalid-reasoning') {
     return 'invalid_request'
   }
+  // Rate-limit and provider-internal keep their legacy categories even
+  // when a header marks them non-retryable (the OpenHop give-up signal
+  // arrives exactly that way): SDK consumers key retry countdowns on
+  // 'rate_limit', so an exhausted 429 must not become invalid_request.
+  if (failure.kind === 'rate-limit') return 'rate_limit'
+  if (failure.kind === 'provider-internal') return 'server_error'
   if (!failure.isRetryable && failure.kind !== 'provider-unknown') {
     if (error.status === 401 || error.status === 403) {
       return 'authentication_failed'

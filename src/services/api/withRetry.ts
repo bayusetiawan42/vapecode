@@ -759,6 +759,24 @@ function shouldRetry(error: APIError): boolean {
     return true
   }
 
+  // Terminal classifier kinds never retry, even when the server says
+  // x-should-retry: true — resending the same prompt cannot fix a policy
+  // refusal, an exhausted quota, or an over-limit payload. The bridge
+  // preserves upstream headers, so an upstream "true" must not override
+  // a class the reference semantics mark non-retryable. Persistent and
+  // CCR bypasses above already ran; subscriber 429 handling below is
+  // unaffected (rate-limit is not a terminal kind).
+  const failure = classifySdkError(error)
+  if (
+    failure.kind === 'content-filter' ||
+    failure.kind === 'quota-exceeded' ||
+    failure.kind === 'media-limit' ||
+    failure.kind === 'payload-too-large' ||
+    failure.kind === 'invalid-reasoning'
+  ) {
+    return false
+  }
+
   // Note this is not a standard header.
   const shouldRetryHeader = error.headers?.get('x-should-retry')
 
@@ -813,24 +831,6 @@ function shouldRetry(error: APIError): boolean {
 
   // Retry internal errors.
   if (error.status && error.status >= 500) return true
-
-  // Shared classifier as a last consultation inside the existing gate:
-  // media-limit, payload-too-large, context-overflow, content-filter,
-  // quota-exceeded, invalid-reasoning, and coded invalid-request stay
-  // non-retryable; an unrecognized shape still falls through to false so
-  // the historical default for unknown errors is unchanged.
-  const failure = classifySdkError(error)
-  if (
-    failure.kind === 'media-limit' ||
-    failure.kind === 'payload-too-large' ||
-    failure.kind === 'context-overflow' ||
-    failure.kind === 'content-filter' ||
-    failure.kind === 'quota-exceeded' ||
-    failure.kind === 'invalid-reasoning' ||
-    failure.kind === 'invalid-request'
-  ) {
-    return false
-  }
 
   return false
 }

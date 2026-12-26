@@ -194,8 +194,7 @@ const CONTEXT_OVERFLOW_EXCLUSIONS: RegExp[] = [
 
 export const isContextOverflowMessage = (message: string): boolean =>
   !CONTEXT_OVERFLOW_EXCLUSIONS.some(pattern => pattern.test(message)) &&
-  (CONTEXT_OVERFLOW_PATTERNS.some(pattern => pattern.test(message)) ||
-    /^4(?:00|13)\s*(status code)?\s*\(no body\)/i.test(message))
+  CONTEXT_OVERFLOW_PATTERNS.some(pattern => pattern.test(message))
 
 const isPayloadTooLargeText = (message: string): boolean =>
   PAYLOAD_PATTERNS.some(pattern => pattern.test(message))
@@ -214,7 +213,7 @@ const QUOTA_CODES = new Set([
   'creditlimitexceeded',
 ])
 
-const AUTH_CODES = new Set(['authentication_error', 'permission_error', 'permission_denied', 'api_key_invalid'])
+const AUTH_CODES = new Set(['authentication_error', 'permission_error', 'permission_denied', 'api_key_invalid', 'invalid_api_key'])
 
 const SERVER_CODES = new Set([
   'api_error',
@@ -343,12 +342,12 @@ export function classifyProviderFailure(
   } else if (
     clientScoped &&
     status !== 429 &&
-    THINKING_SIGNATURE_TEXT.test(input.message)
+    THINKING_SIGNATURE_TEXT.test(text)
   ) {
     kind = 'invalid-reasoning'
   } else if (
     codes.some(code => CONTENT_POLICY_CODES.has(code)) ||
-    (clientScoped && CONTENT_POLICY_TEXT.test(input.message))
+    (clientScoped && CONTENT_POLICY_TEXT.test(text))
   ) {
     kind = 'content-filter'
   } else if (
@@ -397,7 +396,13 @@ export function classifyProviderFailure(
     if (status !== undefined && status >= 400 && (hint === 'true' || hint === 'false')) {
       isRetryable = hint === 'true'
     }
-    if (body.includes('FreeLimitGoActiveError')) isRetryable = false
+    if (
+      body.includes('FreeLimitGoActiveError') ||
+      input.message.includes('FreeLimitGoActiveError') ||
+      codes.includes('freelimitgoactiveerror')
+    ) {
+      isRetryable = false
+    }
     return { kind: finalKind, codes, isRetryable }
   }
 

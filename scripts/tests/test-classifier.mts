@@ -55,10 +55,11 @@ check('payload: request body too large beats context wording', () => {
 check('payload: entity too large', () => {
   assert.equal(kind({ status: 413, message: 'request entity too large' }), 'payload-too-large')
 })
-check('payload: throttle is not payload', () => {
+check('payload: throttle is not payload (isolated at 400 with throttling code)', () => {
   const r = classifyProviderFailure({
-    status: 429,
-    message: 'ThrottlingException: rate limit exceeded, too many tokens',
+    status: 400,
+    message: 'request entity too large',
+    data: { error: { code: 'ThrottlingException' } },
   })
   assert.notEqual(r.kind, 'payload-too-large')
 })
@@ -70,8 +71,8 @@ check('context: prompt is too long', () => {
 check('context: token limit exceeded', () => {
   assert.equal(kind({ status: 400, message: 'token limit exceeded' }), 'context-overflow')
 })
-check('context: rate limit text excluded', () => {
-  assert.notEqual(kind({ status: 429, message: 'rate limit: too many tokens' }), 'context-overflow')
+check('context: rate limit text excluded (isolated at 400)', () => {
+  assert.notEqual(kind({ status: 400, message: 'rate limit: too many tokens' }), 'context-overflow')
 })
 
 // --- Invalid reasoning ------------------------------------------------------
@@ -181,7 +182,14 @@ check('codes: vertex wrapped array', () => {
 })
 
 // --- SDK consultation -------------------------------------------------------
-check('sdk: classifySdkError maps codes from message', () => {
+// Real SDK errors carry the parsed body OBJECT on error.error (the client
+// safe-decodes the response), not a raw JSON string. Tests below use that
+// shape; a string-body construction is kept separately as a legacy check.
+check('sdk: classifySdkError maps codes from object body', () => {
+  const err = new APIError(400, { error: { code: 'content_policy_violation' } }, 'content_policy_violation', undefined)
+  assert.equal(classifySdkError(err).kind, 'content-filter')
+})
+check('sdk: classifySdkError maps codes from string body (legacy shape)', () => {
   const err = new APIError(400, '{"error":{"code":"content_policy_violation"}}', 'content_policy_violation', undefined)
   assert.equal(classifySdkError(err).kind, 'content-filter')
 })
@@ -189,15 +197,14 @@ check('sdk: classifyAPIError content_filter tag', () => {
   const err = new APIError(400, 'blocked by content filtering policy', 'blocked', undefined)
   assert.equal(classifyAPIError(err), 'content_filter')
 })
-check('sdk: classifyAPIError quota tag beats auth status', () => {
-  // The SDK receives the bridge's Anthropic-shaped body; the error type
-  // travels inside the JSON message, which providerCodes parses.
-  const body = JSON.stringify({ type: 'error', error: { type: 'insufficient_quota', message: 'quota exhausted' } })
+check('sdk: classifyAPIError quota tag beats auth status (object body)', () => {
+  const body = { type: 'error', error: { type: 'insufficient_quota', message: 'quota exhausted' } }
   const err = new APIError(403, body, 'quota exhausted', undefined)
   assert.equal(classifyAPIError(err), 'quota_exceeded')
+  assert.equal(classifySdkError(err).kind, 'quota-exceeded')
 })
-check('sdk: categorize quota is billing_error, not auth', () => {
-  const body = JSON.stringify({ type: 'error', error: { type: 'insufficient_quota', message: 'quota exhausted' } })
+check('sdk: categorize quota is billing_error, not auth (object body)', () => {
+  const body = { type: 'error', error: { type: 'insufficient_quota', message: 'quota exhausted' } }
   const err = new APIError(403, body, 'quota exhausted', undefined)
   assert.equal(categorizeRetryableAPIError(err), 'billing_error')
 })
@@ -205,11 +212,36 @@ check('sdk: categorize content filter is invalid_request, not server_error', () 
   const err = new APIError(400, 'blocked by content filtering policy', 'blocked', undefined)
   assert.equal(categorizeRetryableAPIError(err), 'invalid_request')
 })
+check('sdk: categorize exhausted 429 stays rate_limit (not invalid_request)', () => {
+  const headers = new Headers({ 'x-should-retry': 'false' })
+  const err = new APIError(429, 'Rate limit exceeded', 'Rate limit exceeded', headers)
+  assert.equal(categorizeRetryableAPIError(err), 'rate_limit')
+})
+check('sdk: bridge-guided free-limit 429 keeps bridge text (not credit-balance shorthand)', () => {
+  const body = {
+    error: {
+      type: 'rate_limit_error',
+      message:
+        'Free usage limit reached. The free-model quota is per network egress and resets daily around 01:05 UTC; wait and retry, switch models, or run /connect with a paid OpenCode plan for higher limits.',
+    },
+  }
+  const err = new APIError(429, body, body.error.message, new Headers())
+  const msg = getAssistantMessageFromError(err, 'opencode/deepseek-v4.1-flash-free')
+  const text = (msg.message.content as any[])[0].text
+  assert.doesNotMatch(text, /Credit balance is too low/)
+  assert.match(text, /01:05 UTC/)
+})
 check('sdk: assistant message for content filter is invalid_request', () => {
   const err = new APIError(400, 'blocked by content filtering policy', 'blocked', undefined)
   const msg = getAssistantMessageFromError(err, 'opencode/deepseek-v4.1-flash-free')
   assert.equal((msg as any).error, 'invalid_request')
   assert.match((msg.message.content as any[])[0].text, /content policy/)
+})
+check('sdk: media-limit assistant message carries errorDetails for stripping', () => {
+  const err = new APIError(400, 'too many images in request', 'too many images in request', undefined)
+  const msg = getAssistantMessageFromError(err, 'opencode/deepseek-v4.1-flash-free')
+  assert.equal((msg as any).error, 'invalid_request')
+  assert.ok((msg as any).errorDetails?.includes('too many images'))
 })
 check('sdk: media count text satisfies isMediaSizeError superset', () => {
   assert.ok(isMediaSizeError('too many images in request'))
