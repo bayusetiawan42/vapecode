@@ -4,6 +4,7 @@ import { dirname, join, resolve, sep } from 'node:path'
 import { parse as parseJsonc } from 'jsonc-parser'
 import { DatabaseSync } from '../../utils/sqlite.js'
 import { OPENCODE_CONNECT_FILE } from './constants.js'
+import { hasPendingConnectCredentialSync } from './connect.js'
 import {
   getOpenCodeCatalogModel,
   getOpenCodeFreeModels,
@@ -289,6 +290,9 @@ export function isLocalOpenCodeUrl(url: string): boolean {
 
 export function hasOpenCodeConnectAccessSync(): boolean {
   try {
+    // Pending (unsaved after a failed disk write) credentials count too:
+    // the resolver honors the same overlay, so gating must not disagree.
+    if (hasPendingConnectCredentialSync()) return true
     const file = join(getOpenCodeDataDir(), OPENCODE_CONNECT_FILE)
     if (!existsSync(file)) return false
     const parsed = JSON.parse(readFileSync(file, 'utf8'))

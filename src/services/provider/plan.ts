@@ -365,7 +365,10 @@ export async function getOpenCodePlanStatus(options: {
       if (cached) return cached.status
     }
 
-    const existing = inflightPlanProbes.get(accessHash)
+    // Keyed by account + token hash: two accounts sharing an access
+    // string must never coalesce into one probe promise.
+    const probeKey = `${activeCredential.id ?? ''}\n${accessHash}`
+    const existing = inflightPlanProbes.get(probeKey)
     if (existing) return existing
 
     const promise = (async (): Promise<OpenCodePlanStatus> => {
@@ -383,12 +386,12 @@ export async function getOpenCodePlanStatus(options: {
       }
     })()
 
-    inflightPlanProbes.set(accessHash, promise)
+    inflightPlanProbes.set(probeKey, promise)
     try {
       return await promise
     } finally {
-      if (inflightPlanProbes.get(accessHash) === promise) {
-        inflightPlanProbes.delete(accessHash)
+      if (inflightPlanProbes.get(probeKey) === promise) {
+        inflightPlanProbes.delete(probeKey)
       }
     }
   } catch {

@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import {
   closeSync,
   constants as fsConstants,
@@ -135,11 +135,29 @@ export function getOpenCodeConnectPath(): string {
   return connectFilePath()
 }
 
+/**
+ * Deterministic id for id-less (v1) entries, stable across reads until
+ * the first mutation writes a real id. Without this, every read mints a
+ * fresh random id: refresh persists the rotated token into a phantom
+ * second entry while the active entry keeps the consumed token,
+ * remove/activate no-op against ids that never match a re-read, and the
+ * plan cache (bound to credentialID) can never hit on a v1 file.
+ */
+function deterministicEntryId(raw: any): string {
+  const identity = [
+    typeof raw.server === 'string' ? raw.server : '',
+    typeof raw.accountID === 'string' ? raw.accountID : '',
+    typeof raw.email === 'string' ? raw.email : '',
+    typeof raw.access === 'string' ? raw.access : '',
+  ].join('\n')
+  return createHash('sha256').update(identity).digest('hex').slice(0, 32)
+}
+
 function normalizeCredentialEntry(raw: any): (OpenCodeConnectCredential & { id: string; label: string }) | undefined {
   if (!raw || typeof raw !== 'object' || typeof raw.access !== 'string' || !raw.access) {
     return undefined
   }
-  const id = typeof raw.id === 'string' && raw.id ? raw.id : randomUUID()
+  const id = typeof raw.id === 'string' && raw.id ? raw.id : deterministicEntryId(raw)
   const credential: OpenCodeConnectCredential = {
     version: 1,
     providerID: 'opencode',
@@ -176,9 +194,14 @@ function readConnectStore(): ConnectStoreFile {
     try {
       const parsed = JSON.parse(readFileSync(path, 'utf8'))
       if (parsed && typeof parsed === 'object' && parsed.version === 2 && Array.isArray(parsed.credentials)) {
+        const seenIds = new Set<string>()
         const entries = parsed.credentials
           .map((entry: any) => normalizeCredentialEntry(entry))
-          .filter((entry: any): entry is NonNullable<typeof entry> => Boolean(entry))
+          .filter((entry: any): entry is NonNullable<typeof entry> => {
+            if (!entry || seenIds.has(entry.id)) return false
+            seenIds.add(entry.id)
+            return true
+          })
         const activeId =
           typeof parsed.activeId === 'string' && entries.some((e: any) => e.id === parsed.activeId)
             ? parsed.activeId
@@ -327,6 +350,13 @@ export function readOpenCodeConnectCredential(): OpenCodeConnectCredential | und
   return getActiveOpenCodeConnectCredential()
 }
 
+/** Sync pending-aware presence check for gating code that cannot afford
+ * the store reader (picker visibility). Mirrors read semantics. */
+export function hasPendingConnectCredentialSync(): boolean {
+  const pending = pendingConnectCredentials.get(connectFilePath())
+  return Boolean(pending && pending.size > 0)
+}
+
 /**
  * Append a credential and make it active (unless `activate: false` and an
  * account is already active). A credential for the same account identity
@@ -346,18 +376,29 @@ export function createOpenCodeConnectCredential(
   let created: OpenCodeConnectCredential | undefined
   withStoreLock(() => {
     const store = readConnectStore()
+    // Settle keys, strongest first: exact token equality, then account
+    // identity. The org-only branch additionally requires the candidate
+    // to carry no accountID/email of its own, so two different people in
+    // one org never collapse into one entry.
     const sameIdentity = (candidate: OpenCodeConnectCredential) =>
+      (credential.access && candidate.access === credential.access) ||
+      (credential.refresh && candidate.refresh === credential.refresh) ||
       (credential.accountID && candidate.accountID === credential.accountID) ||
       (credential.email && candidate.email === credential.email) ||
-      (credential.orgID && candidate.orgID === credential.orgID && credential.accountID === undefined && credential.email === undefined)
+      (credential.orgID &&
+        candidate.orgID === credential.orgID &&
+        credential.accountID === undefined &&
+        credential.email === undefined &&
+        candidate.accountID === undefined &&
+        candidate.email === undefined)
     const existingIndex = store.credentials.findIndex(
       (e) => e.id === entry.id || sameIdentity(e),
     )
     if (existingIndex >= 0) {
       const existing = store.credentials[existingIndex]!
       entry.id = existing.id
-      entry.label = existing.label
-      if (!credential.label && existing.label) entry.label = existing.label
+      // A caller-provided label wins; otherwise inherit the existing one.
+      entry.label = credential.label?.trim() || existing.label
       store.credentials[existingIndex] = entry
     } else {
       store.credentials.push(entry)
@@ -509,16 +550,23 @@ function closeFdSync(fd: number): void {
 export function clearOpenCodeConnectCredential(): void {
   pendingConnectCredentials.delete(connectFilePath())
   clearOpenCodePlanCache()
+  // Take the store lock so a concurrent refresh in another process
+  // cannot resurrect the file after the delete, and never delete a
+  // lock file owned by another process (that would unlock its holder).
   try {
-    rmSync(connectFilePath(), { force: true })
+    withStoreLock(() => {
+      try {
+        rmSync(connectFilePath(), { force: true })
+      } catch {
+        // A missing or locked file is equivalent to disconnected.
+      }
+    })
   } catch {
-    // A missing or locked file is equivalent to disconnected for this run.
-  }
-  try {
-    rmSync(`${connectFilePath()}.lock`, { force: true })
-  } catch {
-    // Best-effort lock cleanup. When called from inside withStoreLock the
-    // outer holder removes it again; removing twice is harmless.
+    try {
+      rmSync(connectFilePath(), { force: true })
+    } catch {
+      // Best effort: missing/locked file reads as disconnected.
+    }
   }
 }
 

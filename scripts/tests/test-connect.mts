@@ -990,13 +990,16 @@ try {
   assert.equal(configRequestCount, cacheRequestsBefore + 1)
   assert.equal(await plan.getOpenCodePlanStatus({ force: true }), 'free')
   assert.equal(configRequestCount, cacheRequestsBefore + 2)
-  process.env.VAPECODE_OPENCODE_PLAN_TTL_MS = '20'
+  // TTL window must comfortably exceed the probe-to-read gap on slow
+  // hosts: 20ms raced the very next assertion. 250ms still proves expiry
+  // after the sleep below without timing luck.
+  process.env.VAPECODE_OPENCODE_PLAN_TTL_MS = '250'
   removePlanCacheFile()
   paidPlan = true
   assert.equal(await plan.getOpenCodePlanStatus({ force: true }), 'paid')
   assert.equal(plan.getCachedOpenCodePlanStatusSync(), 'paid')
   const beforeExpiryRequests = configRequestCount
-  await new Promise(resolve => setTimeout(resolve, 40))
+  await new Promise(resolve => setTimeout(resolve, 300))
   paidPlan = false
   assert.equal(await plan.getOpenCodePlanStatus(), 'free')
   assert.equal(configRequestCount, beforeExpiryRequests + 1)
@@ -1321,6 +1324,31 @@ try {
   assert.equal(migrated.activeId, secondAccount.id)
   assert.equal(connect.readOpenCodeConnectCredential()?.access, 'access-second')
   console.log('PASS v1 file migrates lazily on first mutation without losing the session')
+
+  // Regression: refreshing a still-v1 (never mutated) credential must
+  // persist the rotated token into the SAME active entry. With per-read
+  // random ids the rotated token landed in a phantom inactive entry and
+  // the active entry kept the consumed single-use refresh token.
+  connect.clearOpenCodeConnectCredential()
+  writeFileSync(v1Path, JSON.stringify({
+    ...v1Payload,
+    access: 'access-v1-refresh',
+    refresh: 'refresh-v1-refresh',
+    expires: Date.now() - 1000,
+    connectedAt: Date.now(),
+  }, null, 2))
+  const v1Cred = connect.readOpenCodeConnectCredential()!
+  assert.ok(v1Cred.id)
+  const refreshedV1 = await connect.refreshOpenCodeConnectCredential(v1Cred)
+  assert.ok(refreshedV1.access.length > 0)
+  assert.notEqual(refreshedV1.access, 'access-v1-refresh')
+  const afterRefresh = JSON.parse(readFileSync(v1Path, 'utf8'))
+  assert.equal(afterRefresh.version, 2)
+  assert.equal(afterRefresh.credentials.length, 1, 'refresh must not duplicate the v1 entry')
+  assert.equal(afterRefresh.credentials[0].id, afterRefresh.activeId)
+  assert.equal(afterRefresh.credentials[0].access, refreshedV1.access)
+  assert.equal(connect.readOpenCodeConnectCredential()?.access, refreshedV1.access)
+  console.log('PASS v1 refresh persists the rotated token into the active entry')
 
   // Switch back to the migrated first account; rename it.
   const firstAccount = connect.listOpenCodeConnectAccounts().find((a: any) => a.email === 'first@example.com')!
