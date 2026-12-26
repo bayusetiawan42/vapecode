@@ -293,22 +293,33 @@ function ProviderList({
   onSelect: (id: string) => void;
   onCancel: () => void;
 }): React.ReactNode {
-  const items = providers.map(provider => ({
-    key: provider.id,
-    title: provider.name,
-    description:
-      provider.status === 'connected'
-        ? `Connected${provider.detail ? ` — ${provider.detail}` : ''}`
-        : provider.status === 'signin'
-          ? 'Sign in required'
-          : `Env only (${provider.envHint})`,
-  }));
+  // FuzzyPicker's caller owns filtering: keep the query here and pass a
+  // filtered list plus the required onQueryChange callback.
+  const [query, setQuery] = useState('');
+  const needle = query.trim().toLowerCase();
+  const items = providers
+    .filter(provider =>
+      !needle ||
+      provider.name.toLowerCase().includes(needle) ||
+      provider.id.toLowerCase().includes(needle),
+    )
+    .map(provider => ({
+      key: provider.id,
+      title: provider.name,
+      description:
+        provider.status === 'connected'
+          ? `Connected${provider.detail ? ` — ${provider.detail}` : ''}`
+          : provider.status === 'signin'
+            ? 'Sign in required'
+            : `Env only (${provider.envHint})`,
+    }));
 
   return (
     <FuzzyPicker
       title="Connect a provider"
       placeholder="Search providers…"
       items={items}
+      onQueryChange={setQuery}
       getKey={item => item.key}
       renderItem={(item, isFocused) => (
         <Text bold={isFocused}>
