@@ -26,7 +26,7 @@ import { setClipboard } from '../../ink/termio/osc.js';
 import { Dialog } from '../design-system/Dialog.js';
 import { FuzzyPicker } from '../design-system/FuzzyPicker.js';
 import { Select } from '../CustomSelect/select.js';
-import { TextInput } from '../TextInput.js';
+import TextInput from '../TextInput.js';
 import { LoadingState } from '../design-system/LoadingState.js';
 import { FormRunner, askForm, type FormField } from '../design-system/Form.js';
 import { useTerminalSize } from '../../hooks/useTerminalSize.js';
@@ -41,8 +41,8 @@ import { useOpenCodeDeviceAuth } from '../OpenCodeSignIn.js';
 import { resolveProviderDefinition } from '../../services/provider/registry.js';
 import {
   getOpenCodeConfigDir,
+  hasOpenCodeModelAccessSync,
   loadOpenCodeConfig,
-  resolveOpenCodeCredentialSourceSync,
 } from '../../services/provider/config.js';
 
 export type ConnectPanelProps = {
@@ -97,13 +97,15 @@ function discoverProviders(): ProviderRow[] {
 
   for (const id of BYOK_PROVIDERS) {
     const definition = resolveProviderDefinition(id);
-    const source = resolveOpenCodeCredentialSourceSync(id, config.providers[id]);
-    const connected = source !== undefined && source !== 'opencode:public';
+    const connected = hasOpenCodeModelAccessSync({
+      providerID: id,
+      provider: config.providers[id],
+    });
     rows.push({
       id,
       name: definition.name,
       status: connected ? 'connected' : 'env-only',
-      detail: connected ? `via ${source}` : definition.auth.env[0] ?? `${id.toUpperCase()}_API_KEY`,
+      detail: connected ? 'credential found' : definition.auth.env[0] ?? `${id.toUpperCase()}_API_KEY`,
       hasOAuth: false,
       envHint: definition.auth.env[0] ?? `${id.toUpperCase()}_API_KEY`,
     });
