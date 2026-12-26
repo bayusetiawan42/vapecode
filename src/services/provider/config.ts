@@ -292,7 +292,15 @@ export function hasOpenCodeConnectAccessSync(): boolean {
     const file = join(getOpenCodeDataDir(), OPENCODE_CONNECT_FILE)
     if (!existsSync(file)) return false
     const parsed = JSON.parse(readFileSync(file, 'utf8'))
-    return Boolean(typeof parsed?.access === 'string' && parsed.access)
+    // v1 shape: top-level access. v2 shape: the active credential's access.
+    if (typeof parsed?.access === 'string' && parsed.access) return true
+    if (parsed?.version === 2 && Array.isArray(parsed.credentials)) {
+      const active = parsed.credentials.find(
+        (entry: any) => entry && entry.id === parsed.activeId,
+      ) ?? parsed.credentials[0]
+      return Boolean(active && typeof active.access === 'string' && active.access)
+    }
+    return false
   } catch {
     return false
   }

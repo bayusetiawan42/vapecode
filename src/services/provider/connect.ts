@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import {
   closeSync,
   constants as fsConstants,
@@ -39,6 +40,10 @@ export interface OpenCodeConnectCredential {
   orgID?: string
   orgName?: string
   connectedAt: number
+  /** Store entry id (v2 wrapper). Absent on a freshly built credential. */
+  id?: string
+  /** User-visible account label (v2 wrapper). */
+  label?: string
 }
 
 export interface OpenCodeDeviceSession {
@@ -59,6 +64,34 @@ export interface OpenCodeConnectStatus {
   target?: OpenCodeConnectTarget
   expires?: number
   server?: string
+  /** Active store entry id, when the store holds accounts. */
+  credentialID?: string
+  label?: string
+}
+
+export interface OpenCodeConnectAccount {
+  id: string
+  label: string
+  email?: string
+  orgName?: string
+  target: OpenCodeConnectTarget
+  expires: number
+  connectedAt: number
+  active: boolean
+}
+
+/**
+ * Multi-account store (v2): one file holds every signed-in OpenCode
+ * account plus which one is active. The per-entry payload is the v1
+ * credential shape unchanged; the wrapper adds only id/label. A v1 file
+ * (top-level `access`) parses as a single-entry store and is rewritten
+ * in v2 shape on the first mutation (lazy migration, never on read).
+ * Downgrade note: a pre-v2 binary reads a v2 file as "not connected".
+ */
+interface ConnectStoreFile {
+  version: 2
+  activeId: string | null
+  credentials: Array<OpenCodeConnectCredential & { id: string; label: string }>
 }
 
 const EXPIRY_MARGIN_MS = 5 * 60 * 1000
@@ -70,7 +103,9 @@ const MIN_POLL_INTERVAL_MS = 1_000
 const MAX_POLL_INTERVAL_MS = 60_000
 const MAX_DEVICE_EXPIRY_MS = 30 * 60 * 1000
 
-const pendingConnectCredentials = new Map<string, OpenCodeConnectCredential>()
+// Pending (unsaved) credentials keyed by store path, then by entry id, so
+// one account's failed disk write never shadows another account.
+const pendingConnectCredentials = new Map<string, Map<string, OpenCodeConnectCredential>>()
 
 export interface OpenCodeConnectRequestOptions {
   signal?: AbortSignal
@@ -100,54 +135,94 @@ export function getOpenCodeConnectPath(): string {
   return connectFilePath()
 }
 
-export function readOpenCodeConnectCredential(): OpenCodeConnectCredential | undefined {
-  const path = connectFilePath()
-  const pending = pendingConnectCredentials.get(path)
-  if (pending) return pending
-  if (!existsSync(path)) return undefined
-  try {
-    const parsed = JSON.parse(readFileSync(path, 'utf8'))
-    if (
-      !parsed ||
-      typeof parsed !== 'object' ||
-      typeof parsed.access !== 'string' ||
-      !parsed.access
-    ) {
-      return undefined
-    }
-    return {
-      version: 1,
-      providerID: 'opencode',
-      target:
-        parsed.target === 'zen' || parsed.target === 'go' ? parsed.target : 'console',
-      server:
-        typeof parsed.server === 'string' && parsed.server.trim()
-          ? parsed.server
-          : OPENCODE_CONSOLE_SERVER,
-      access: parsed.access,
-      refresh: typeof parsed.refresh === 'string' ? parsed.refresh : undefined,
-      expires: Number.isFinite(parsed.expires) ? Number(parsed.expires) : 0,
-      accountID: typeof parsed.accountID === 'string' ? parsed.accountID : undefined,
-      email: typeof parsed.email === 'string' ? parsed.email : undefined,
-      orgID: typeof parsed.orgID === 'string' ? parsed.orgID : undefined,
-      orgName: typeof parsed.orgName === 'string' ? parsed.orgName : undefined,
-      connectedAt: Number.isFinite(parsed.connectedAt) ? Number(parsed.connectedAt) : Date.now(),
-    }
-  } catch {
+function normalizeCredentialEntry(raw: any): (OpenCodeConnectCredential & { id: string; label: string }) | undefined {
+  if (!raw || typeof raw !== 'object' || typeof raw.access !== 'string' || !raw.access) {
     return undefined
   }
+  const id = typeof raw.id === 'string' && raw.id ? raw.id : randomUUID()
+  const credential: OpenCodeConnectCredential = {
+    version: 1,
+    providerID: 'opencode',
+    target: raw.target === 'zen' || raw.target === 'go' ? raw.target : 'console',
+    server:
+      typeof raw.server === 'string' && raw.server.trim()
+        ? raw.server
+        : OPENCODE_CONSOLE_SERVER,
+    access: raw.access,
+    refresh: typeof raw.refresh === 'string' ? raw.refresh : undefined,
+    expires: Number.isFinite(raw.expires) ? Number(raw.expires) : 0,
+    accountID: typeof raw.accountID === 'string' ? raw.accountID : undefined,
+    email: typeof raw.email === 'string' ? raw.email : undefined,
+    orgID: typeof raw.orgID === 'string' ? raw.orgID : undefined,
+    orgName: typeof raw.orgName === 'string' ? raw.orgName : undefined,
+    connectedAt: Number.isFinite(raw.connectedAt) ? Number(raw.connectedAt) : Date.now(),
+  }
+  const label =
+    typeof raw.label === 'string' && raw.label.trim()
+      ? raw.label
+      : (credential.orgName ?? credential.email ?? credential.accountID ?? 'OpenCode account')
+  return { ...credential, id, label }
 }
 
-export function writeOpenCodeConnectCredential(
-  credential: OpenCodeConnectCredential,
-): void {
+/**
+ * Parse the store file in either shape. A v1 file (top-level `access`)
+ * becomes a one-entry store in memory only; nothing is written back on
+ * read. Pending (unsaved) entries overlay the disk entries by id.
+ */
+function readConnectStore(): ConnectStoreFile {
+  const path = connectFilePath()
+  let store: ConnectStoreFile = { version: 2, activeId: null, credentials: [] }
+  if (existsSync(path)) {
+    try {
+      const parsed = JSON.parse(readFileSync(path, 'utf8'))
+      if (parsed && typeof parsed === 'object' && parsed.version === 2 && Array.isArray(parsed.credentials)) {
+        const entries = parsed.credentials
+          .map((entry: any) => normalizeCredentialEntry(entry))
+          .filter((entry: any): entry is NonNullable<typeof entry> => Boolean(entry))
+        const activeId =
+          typeof parsed.activeId === 'string' && entries.some((e: any) => e.id === parsed.activeId)
+            ? parsed.activeId
+            : (entries[0]?.id ?? null)
+        store = { version: 2, activeId, credentials: entries }
+      } else if (parsed && typeof parsed === 'object' && typeof parsed.access === 'string' && parsed.access) {
+        const single = normalizeCredentialEntry(parsed)
+        if (single) store = { version: 2, activeId: single.id, credentials: [single] }
+      }
+    } catch {
+      // Corrupt store reads as empty; the next mutation rewrites it.
+    }
+  }
+  const pending = pendingConnectCredentials.get(path)
+  if (pending && pending.size > 0) {
+    for (const pendingCredential of pending.values()) {
+      const entry = normalizeCredentialEntry(pendingCredential)
+      if (!entry) continue
+      const index = store.credentials.findIndex((e) => e.id === entry.id)
+      if (index >= 0) store.credentials[index] = entry
+      else store.credentials.push(entry)
+      if (store.activeId === null) store.activeId = entry.id
+    }
+    // A pending entry that is the active one wins for reads.
+    const activePending = pending.get(store.activeId ?? '')
+    if (activePending) {
+      const entry = normalizeCredentialEntry(activePending)
+      if (entry) {
+        const index = store.credentials.findIndex((e) => e.id === entry.id)
+        if (index >= 0) store.credentials[index] = entry
+      }
+    }
+  }
+  return store
+}
+
+function writeConnectStore(store: ConnectStoreFile): void {
   ensureDataDir()
   const path = connectFilePath()
   const temp = `${path}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2)}.tmp`
   let fd: number | undefined
   try {
     fd = openTempFileSync(temp)
-    writeFileSync(fd, JSON.stringify(credential, null, 2))
+    writeFileSync(fd, JSON.stringify(store, null, 2))
     closeFdSync(fd)
     fd = undefined
     renameSync(temp, path)
@@ -158,12 +233,259 @@ export function writeOpenCodeConnectCredential(
     } catch {
       // Best-effort cleanup of the temporary secret file.
     }
-    pendingConnectCredentials.set(path, credential)
+    throw error
+  }
+}
+
+/**
+ * One store lock for every read-modify-write writer (create, activate,
+ * update, remove, refresh persist). Reuses the refresh lock file so a
+ * refresh and a panel mutation can never interleave a lost update.
+ * The lock is synchronous: callers hold it only for the brief
+ * read-modify-write critical section, never across network awaits.
+ */
+let storeLockDepth = 0
+
+function withStoreLock<T>(fn: () => T): T {
+  // Already held by this process (refresh holds the lock across the
+  // network call and may need to remove a dead entry inside it).
+  if (storeLockDepth > 0) return fn()
+  ensureDataDir()
+  const lockPath = `${connectFilePath()}.lock`
+  const deadline = Date.now() + REFRESH_LOCK_TIMEOUT_MS
+  while (true) {
+    try {
+      const fd = openSync(
+        lockPath,
+        fsConstants.O_CREAT | fsConstants.O_EXCL | fsConstants.O_WRONLY,
+        0o600,
+      )
+      try {
+        writeFileSync(fd, JSON.stringify({ pid: process.pid, at: Date.now() }))
+      } finally {
+        closeFdSync(fd)
+      }
+      storeLockDepth++
+      try {
+        return fn()
+      } finally {
+        storeLockDepth--
+        try {
+          rmSync(lockPath, { force: true })
+        } catch {
+          // Best-effort unlock.
+        }
+      }
+    } catch (error: any) {
+      if (error?.code !== 'EEXIST') throw error
+      try {
+        const st = statSync(lockPath)
+        if (Date.now() - st.mtimeMs > REFRESH_LOCK_STALE_MS) {
+          rmSync(lockPath, { force: true })
+          continue
+        }
+      } catch {
+        continue
+      }
+      if (Date.now() >= deadline) {
+        throw new OpenCodeAuthError('Timed out waiting for the OpenCode credential store. Try again.')
+      }
+      // Brief spin: the critical section is synchronous and short.
+      const spinUntil = Date.now() + REFRESH_LOCK_POLL_MS
+      while (Date.now() < spinUntil) {
+        // busy-wait for the poll interval
+      }
+    }
+  }
+}
+
+function defaultLabel(credential: OpenCodeConnectCredential): string {
+  return credential.label?.trim() || credential.orgName || credential.email || credential.accountID || 'OpenCode account'
+}
+
+export function listOpenCodeConnectAccounts(): OpenCodeConnectAccount[] {
+  const store = readConnectStore()
+  return store.credentials.map((entry) => ({
+    id: entry.id,
+    label: entry.label,
+    email: entry.email,
+    orgName: entry.orgName,
+    target: entry.target,
+    expires: entry.expires,
+    connectedAt: entry.connectedAt,
+    active: entry.id === store.activeId,
+  }))
+}
+
+export function getActiveOpenCodeConnectCredential(): OpenCodeConnectCredential | undefined {
+  const store = readConnectStore()
+  const entry = store.credentials.find((e) => e.id === store.activeId) ?? store.credentials[0]
+  return entry ? { ...entry } : undefined
+}
+
+export function readOpenCodeConnectCredential(): OpenCodeConnectCredential | undefined {
+  return getActiveOpenCodeConnectCredential()
+}
+
+/**
+ * Append a credential and make it active (unless `activate: false` and an
+ * account is already active). A credential for the same account identity
+ * replaces its entry in place and inherits its label, mirroring the
+ * reference settle semantics: a re-sign-in refreshes that account
+ * instead of duplicating it, other accounts stay untouched.
+ */
+export function createOpenCodeConnectCredential(
+  credential: OpenCodeConnectCredential,
+  options: { activate?: boolean } = {},
+): OpenCodeConnectCredential {
+  const entry = normalizeCredentialEntry({
+    ...credential,
+    id: credential.id ?? randomUUID(),
+    label: credential.label ?? defaultLabel(credential),
+  })!
+  let created: OpenCodeConnectCredential | undefined
+  withStoreLock(() => {
+    const store = readConnectStore()
+    const sameIdentity = (candidate: OpenCodeConnectCredential) =>
+      (credential.accountID && candidate.accountID === credential.accountID) ||
+      (credential.email && candidate.email === credential.email) ||
+      (credential.orgID && candidate.orgID === credential.orgID && credential.accountID === undefined && credential.email === undefined)
+    const existingIndex = store.credentials.findIndex(
+      (e) => e.id === entry.id || sameIdentity(e),
+    )
+    if (existingIndex >= 0) {
+      const existing = store.credentials[existingIndex]!
+      entry.id = existing.id
+      entry.label = existing.label
+      if (!credential.label && existing.label) entry.label = existing.label
+      store.credentials[existingIndex] = entry
+    } else {
+      store.credentials.push(entry)
+    }
+    const shouldActivate = options.activate ?? true
+    if (shouldActivate || store.activeId === null) {
+      store.activeId = entry.id
+    }
+    writeConnectStore(store)
+    const pending = pendingConnectCredentials.get(connectFilePath())
+    pending?.delete(entry.id)
+    created = { ...entry }
+  })
+  clearOpenCodePlanCache()
+  return created!
+}
+
+export function activateOpenCodeConnectCredential(id: string): boolean {
+  let ok = false
+  withStoreLock(() => {
+    const store = readConnectStore()
+    if (!store.credentials.some((e) => e.id === id)) return
+    store.activeId = id
+    writeConnectStore(store)
+    ok = true
+  })
+  if (ok) clearOpenCodePlanCache()
+  return ok
+}
+
+export function updateOpenCodeConnectCredential(
+  id: string,
+  patch: { label?: string },
+): boolean {
+  if (patch.label !== undefined && !patch.label.trim()) return false
+  let ok = false
+  withStoreLock(() => {
+    const store = readConnectStore()
+    const entry = store.credentials.find((e) => e.id === id)
+    if (!entry) return
+    if (patch.label !== undefined) entry.label = patch.label.trim()
+    writeConnectStore(store)
+    ok = true
+  })
+  return ok
+}
+
+/**
+ * Remove one account. Removing the active account activates the newest
+ * remaining entry. Removing the last account deletes the store file, so
+ * "not connected" stays exactly the pre-store behavior.
+ */
+export function removeOpenCodeConnectCredential(id: string): boolean {
+  let ok = false
+  withStoreLock(() => {
+    const store = readConnectStore()
+    const index = store.credentials.findIndex((e) => e.id === id)
+    if (index < 0) return
+    const [removed] = store.credentials.splice(index, 1)
+    pendingConnectCredentials.get(connectFilePath())?.delete(removed.id)
+    if (store.credentials.length === 0) {
+      store.activeId = null
+      try {
+        rmSync(connectFilePath(), { force: true })
+      } catch {
+        // Missing/locked file is equivalent to disconnected.
+      }
+    } else {
+      if (store.activeId === removed.id) {
+        const newest = [...store.credentials].sort((a, b) => b.connectedAt - a.connectedAt)[0]!
+        store.activeId = newest.id
+      }
+      writeConnectStore(store)
+    }
+    ok = true
+  })
+  if (ok) clearOpenCodePlanCache()
+  return ok
+}
+
+/**
+ * Persist a refreshed credential into its own entry only. Called under
+ * the refresh lock; re-reads by id inside the store lock so another
+ * account's concurrent mutation is never clobbered.
+ */
+function persistRefreshedCredentialEntry(next: OpenCodeConnectCredential): void {
+  if (!next.id) {
+    createOpenCodeConnectCredential(next)
+    return
+  }
+  withStoreLock(() => {
+    const store = readConnectStore()
+    const index = store.credentials.findIndex((e) => e.id === next.id)
+    const entry = normalizeCredentialEntry({ ...next, label: next.label ?? defaultLabel(next) })!
+    entry.id = next.id
+    if (index >= 0) {
+      entry.label = next.label?.trim() || store.credentials[index]!.label
+      store.credentials[index] = entry
+    } else {
+      store.credentials.push(entry)
+      if (store.activeId === null) store.activeId = entry.id
+    }
+    writeConnectStore(store)
+    pendingConnectCredentials.get(connectFilePath())?.delete(entry.id)
+  })
+  clearOpenCodePlanCache()
+}
+
+export function writeOpenCodeConnectCredential(
+  credential: OpenCodeConnectCredential,
+): void {
+  // Back-compat entry point: upsert by identity and activate (the old
+  // single-object write semantics), now without discarding other accounts.
+  try {
+    createOpenCodeConnectCredential(credential)
+  } catch (error) {
+    const path = connectFilePath()
+    const id = credential.id ?? randomUUID()
+    const pendingCredential = { ...credential, id, label: credential.label ?? defaultLabel(credential) }
+    let byId = pendingConnectCredentials.get(path)
+    if (!byId) {
+      byId = new Map()
+      pendingConnectCredentials.set(path, byId)
+    }
+    byId.set(id, pendingCredential)
     clearOpenCodePlanCache()
     throw error
   }
-  pendingConnectCredentials.delete(path)
-  clearOpenCodePlanCache()
 }
 
 function openTempFileSync(path: string): number {
@@ -195,7 +517,8 @@ export function clearOpenCodeConnectCredential(): void {
   try {
     rmSync(`${connectFilePath()}.lock`, { force: true })
   } catch {
-    // Best-effort lock cleanup.
+    // Best-effort lock cleanup. When called from inside withStoreLock the
+    // outer holder removes it again; removing twice is harmless.
   }
 }
 
@@ -337,14 +660,18 @@ export async function clearDeadOpenCodeCredentials(
   },
   providerID = 'opencode',
 ): Promise<void> {
-  const credential = readOpenCodeConnectCredential()
-  if (credential && providerID === 'opencode') {
-    const matches =
+  if (providerID === 'opencode') {
+    // Remove only the account whose tokens died; other accounts stay.
+    // Full clear happens only when no token filter is given (global paths).
+    const store = readConnectStore()
+    const matches = (candidate: OpenCodeConnectCredential) =>
       !tokens ||
       (!tokens.access && !tokens.refresh) ||
-      (tokens.access && credential.access === tokens.access) ||
-      (tokens.refresh && credential.refresh === tokens.refresh)
-    if (matches) clearOpenCodeConnectCredential()
+      (tokens.access && candidate.access === tokens.access) ||
+      (tokens.refresh && candidate.refresh === tokens.refresh)
+    for (const entry of [...store.credentials]) {
+      if (matches(entry)) removeOpenCodeConnectCredential(entry.id)
+    }
   }
   await removeDbCredentialRows(providerID, tokens).catch(() => undefined)
   try {
@@ -405,6 +732,8 @@ export function getOpenCodeConnectStatus(): OpenCodeConnectStatus {
     target: credential.target,
     expires: credential.expires,
     server: credential.server,
+    credentialID: credential.id,
+    label: credential.label,
   }
 }
 
@@ -645,8 +974,10 @@ async function completeToken(
     connectedAt: Date.now(),
   }
   options.signal?.throwIfAborted()
-  writeOpenCodeConnectCredential(credential)
-  return credential
+  // Append + activate: a second sign-in adds an account instead of
+  // discarding the first; re-signing the same identity settles in place
+  // (label inherited) inside createOpenCodeConnectCredential.
+  return createOpenCodeConnectCredential(credential)
 }
 
 export async function pollOpenCodeDeviceAuth(
@@ -729,42 +1060,6 @@ export async function pollOpenCodeDeviceAuth(
 
 const inflightConnectRefresh = new Map<string, Promise<OpenCodeConnectCredential>>()
 
-function readConnectCredentialFromDisk(): OpenCodeConnectCredential | undefined {
-  const path = connectFilePath()
-  if (!existsSync(path)) return undefined
-  try {
-    const parsed = JSON.parse(readFileSync(path, 'utf8'))
-    if (
-      !parsed ||
-      typeof parsed !== 'object' ||
-      typeof parsed.access !== 'string' ||
-      !parsed.access
-    ) {
-      return undefined
-    }
-    return {
-      version: 1,
-      providerID: 'opencode',
-      target:
-        parsed.target === 'zen' || parsed.target === 'go' ? parsed.target : 'console',
-      server:
-        typeof parsed.server === 'string' && parsed.server.trim()
-          ? parsed.server
-          : OPENCODE_CONSOLE_SERVER,
-      access: parsed.access,
-      refresh: typeof parsed.refresh === 'string' ? parsed.refresh : undefined,
-      expires: Number.isFinite(parsed.expires) ? Number(parsed.expires) : 0,
-      accountID: typeof parsed.accountID === 'string' ? parsed.accountID : undefined,
-      email: typeof parsed.email === 'string' ? parsed.email : undefined,
-      orgID: typeof parsed.orgID === 'string' ? parsed.orgID : undefined,
-      orgName: typeof parsed.orgName === 'string' ? parsed.orgName : undefined,
-      connectedAt: Number.isFinite(parsed.connectedAt) ? Number(parsed.connectedAt) : Date.now(),
-    }
-  } catch {
-    return undefined
-  }
-}
-
 function refreshLockPath(): string {
   return `${connectFilePath()}.lock`
 }
@@ -788,7 +1083,9 @@ async function acquireRefreshLock(
       } finally {
         closeFdSync(fd)
       }
+      storeLockDepth++
       return () => {
+        storeLockDepth--
         try {
           rmSync(lockPath, { force: true })
         } catch {
@@ -821,13 +1118,23 @@ function persistRefreshedCredential(next: OpenCodeConnectCredential): void {
   let lastError: any
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
-      writeOpenCodeConnectCredential(next)
-      clearOpenCodePlanCache()
+      persistRefreshedCredentialEntry(next)
       return
     } catch (error) {
       lastError = error
     }
   }
+  // Keep the rotated token usable in this process (per-account pending),
+  // but surface the persistence failure to the caller.
+  const path = connectFilePath()
+  const id = next.id ?? randomUUID()
+  let byId = pendingConnectCredentials.get(path)
+  if (!byId) {
+    byId = new Map()
+    pendingConnectCredentials.set(path, byId)
+  }
+  byId.set(id, { ...next, id })
+  clearOpenCodePlanCache()
   throw Object.assign(
     new OpenCodeAuthError(
       `Refreshed OpenCode credentials could not be saved: ${lastError?.message ?? String(lastError)}. Run /connect or fix permissions for the data directory.`,
@@ -848,11 +1155,17 @@ export async function refreshOpenCodeConnectCredential(
   const promise = (async () => {
     const release = await acquireRefreshLock(options.signal)
     try {
-      // Re-read under the cross-process lock: another process may have already
-      // rotated the single-use refresh token. In-memory pending credentials
-      // (from a prior persistence failure) take priority over the stale disk
-      // copy.
-      const latest = readOpenCodeConnectCredential()
+      // Re-read this account's entry under the cross-process lock: another
+      // process may have already rotated its single-use refresh token.
+      // Pending (unsaved) entries overlay disk in readConnectStore, so a
+      // prior persistence failure still wins over the stale disk copy.
+      const store = readConnectStore()
+      const latest =
+        (credential.id
+          ? store.credentials.find((e) => e.id === credential.id)
+          : undefined) ??
+        store.credentials.find((e) => e.refresh === credential.refresh && e.access === credential.access) ??
+        readOpenCodeConnectCredential()
       let base = credential
       if (latest) {
         if (
@@ -948,6 +1261,50 @@ export async function refreshOpenCodeConnectCredential(
   } finally {
     inflightConnectRefresh.delete(key)
   }
+}
+
+async function revokeCredentialTokens(credential: OpenCodeConnectCredential): Promise<void> {
+  let server: string | undefined
+  try {
+    server = validateStoredServer(credential.server)
+  } catch {
+    server = undefined
+  }
+  if (!server) return
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), 5000)
+  try {
+    const tokens: Array<[string, string]> = []
+    if (credential.refresh) tokens.push([credential.refresh, 'refresh_token'])
+    if (credential.access) tokens.push([credential.access, 'access_token'])
+    for (const [token, hint] of tokens) {
+      await fetch(`${server}/auth/oauth/revoke`, {
+        method: 'POST',
+        headers: {
+          accept: 'application/json',
+          'content-type': 'application/x-www-form-urlencoded',
+          'user-agent': OPENCODE_USER_AGENT,
+        },
+        body: new URLSearchParams({
+          token,
+          token_type_hint: hint,
+          client_id: OPENCODE_CLIENT_ID,
+        }),
+        signal: controller.signal,
+      }).catch(() => undefined)
+    }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** Revoke and remove one account by id (panel manage step). */
+export async function revokeOpenCodeConnectCredentialById(id: string): Promise<boolean> {
+  const store = readConnectStore()
+  const credential = store.credentials.find((e) => e.id === id)
+  if (!credential) return false
+  await revokeCredentialTokens(credential)
+  return removeOpenCodeConnectCredential(id)
 }
 
 export async function revokeOpenCodeConnectCredential(): Promise<void> {

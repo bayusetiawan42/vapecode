@@ -1212,13 +1212,15 @@ try {
   assert.equal(await plan.refreshOpenCodePlanStatus(), 'paid')
   const connectPath = connect.getOpenCodeConnectPath()
   const storedCredential = JSON.parse(readFileSync(connectPath, 'utf8'))
-  storedCredential.access = 'access-bound-b'
+  // v2 store shape: mutate the active entry in place.
+  const activeEntry = storedCredential.credentials.find((e: any) => e.id === storedCredential.activeId)
+  activeEntry.access = 'access-bound-b'
   writeFileSync(connectPath, JSON.stringify(storedCredential, null, 2))
   assert.equal(plan.getCachedOpenCodePlanStatusSync(), 'unknown')
   assert.equal(plan.hasOpenCodePaidPlanSync(), false)
   assert.equal(await plan.getOpenCodePlanStatus(), 'paid')
   assert.equal(plan.getCachedOpenCodePlanStatusSync(), 'paid')
-  storedCredential.orgID = 'org-3'
+  activeEntry.orgID = 'org-3'
   writeFileSync(connectPath, JSON.stringify(storedCredential, null, 2))
   assert.equal(plan.getCachedOpenCodePlanStatusSync(), 'unknown')
   assert.equal(plan.hasOpenCodePaidPlanSync(), false)
@@ -1248,7 +1250,12 @@ try {
     expires: Date.now() - 1000,
   })
   assert.equal(await plan.needsOpenCodeSignIn(), true)
-  assert.equal(existsSync(connect.getOpenCodeConnectPath()), false)
+  // The dead account entry is removed by the refresh failure; any other
+  // stored accounts survive (multi-account store).
+  assert.equal(
+    connect.listOpenCodeConnectAccounts().some((a: any) => a.label === 'access-needs-dead' || a.email === 'dead@example.com'),
+    false,
+  )
   console.log('PASS needsOpenCodeSignIn reports dead refresh tokens')
 
   connect.clearOpenCodeConnectCredential()
@@ -1274,6 +1281,100 @@ try {
   delete process.env.VAPECODE_OPENCODE_PLAN_TTL_MS
   delete process.env.VAPECODE_OPENCODE_PLAN_TIMEOUT_MS
   delete process.env.VAPECODE_SKIP_AUTH
+
+  // --- Multi-account store v2 ---------------------------------------------
+  // Clean slate, then a hand-written v1 file: reads must not rewrite it,
+  // and the first mutation migrates it to v2 without losing the session.
+  connect.clearOpenCodeConnectCredential()
+  const v1Path = connect.getOpenCodeConnectPath()
+  const v1Payload = {
+    version: 1,
+    providerID: 'opencode',
+    target: 'console',
+    server: baseUrl,
+    access: 'access-v1',
+    refresh: 'refresh-v1',
+    expires: Date.now() + 3600_000,
+    email: 'first@example.com',
+    connectedAt: Date.now(),
+  }
+  writeFileSync(v1Path, JSON.stringify(v1Payload, null, 2))
+  const v1RawBefore = readFileSync(v1Path, 'utf8')
+  assert.equal(connect.readOpenCodeConnectCredential()?.access, 'access-v1')
+  assert.equal(readFileSync(v1Path, 'utf8'), v1RawBefore, 'reads never rewrite a v1 file')
+  assert.equal(config.hasOpenCodeConnectAccessSync(), true)
+
+  const secondAccount = connect.createOpenCodeConnectCredential({
+    version: 1,
+    providerID: 'opencode',
+    target: 'console',
+    server: baseUrl,
+    access: 'access-second',
+    refresh: 'refresh-second',
+    expires: Date.now() + 3600_000,
+    email: 'second@example.com',
+    connectedAt: Date.now() + 1000,
+  })
+  const migrated = JSON.parse(readFileSync(v1Path, 'utf8'))
+  assert.equal(migrated.version, 2)
+  assert.equal(migrated.credentials.length, 2)
+  assert.equal(migrated.activeId, secondAccount.id)
+  assert.equal(connect.readOpenCodeConnectCredential()?.access, 'access-second')
+  console.log('PASS v1 file migrates lazily on first mutation without losing the session')
+
+  // Switch back to the migrated first account; rename it.
+  const firstAccount = connect.listOpenCodeConnectAccounts().find((a: any) => a.email === 'first@example.com')!
+  assert.ok(firstAccount)
+  assert.equal(connect.activateOpenCodeConnectCredential(firstAccount.id), true)
+  assert.equal(connect.readOpenCodeConnectCredential()?.access, 'access-v1')
+  assert.equal(connect.updateOpenCodeConnectCredential(firstAccount.id, { label: 'Work account' }), true)
+  assert.equal(connect.listOpenCodeConnectAccounts().find((a: any) => a.id === firstAccount.id)?.label, 'Work account')
+  console.log('PASS switch and rename move the active account')
+
+  // Plan cache of one account must not satisfy another account.
+  removePlanCacheFile()
+  paidPlan = true
+  assert.equal(await plan.refreshOpenCodePlanStatus(), 'paid')
+  assert.equal(connect.activateOpenCodeConnectCredential(secondAccount.id), true)
+  assert.equal(plan.getCachedOpenCodePlanStatusSync(), 'unknown', 'other account cache must miss by credentialID')
+  console.log('PASS plan cache does not leak across accounts')
+
+  // Removing the active account activates the newest remaining entry.
+  assert.equal(connect.removeOpenCodeConnectCredential(secondAccount.id), true)
+  assert.equal(connect.readOpenCodeConnectCredential()?.access, 'access-v1')
+  assert.equal(connect.listOpenCodeConnectAccounts().length, 1)
+  console.log('PASS removing the active account activates the newest remaining')
+
+  // Refresh touches only its own entry; invalid_grant kills only its account.
+  const survivor = connect.readOpenCodeConnectCredential()!
+  const dead = connect.createOpenCodeConnectCredential({
+    version: 1,
+    providerID: 'opencode',
+    target: 'console',
+    server: baseUrl,
+    access: 'access-dead',
+    refresh: 'refresh-invalid-grant',
+    expires: Date.now() - 1000,
+    email: 'dead@example.com',
+    connectedAt: Date.now() + 2000,
+  })
+  const emailsBefore = connect.listOpenCodeConnectAccounts().map((a: any) => a.email)
+  await assert.rejects(
+    () => connect.refreshOpenCodeConnectCredential(dead),
+    /expired.*Run \/connect/i,
+  )
+  const emailsAfter = connect.listOpenCodeConnectAccounts().map((a: any) => a.email)
+  assert.ok(!emailsAfter.includes('dead@example.com'))
+  assert.ok(emailsAfter.includes('first@example.com'))
+  assert.equal(connect.readOpenCodeConnectCredential()?.access, survivor.access)
+  console.log('PASS invalid_grant removes only the dead account')
+
+  // Disconnect stays global: clear-all empties every source.
+  const cleanup = await connect.clearAllOpenCodeStoredCredentials()
+  assert.equal(cleanup.connectFile.removed, true)
+  assert.equal(connect.listOpenCodeConnectAccounts().length, 0)
+  assert.equal(existsSync(v1Path), false)
+  console.log('PASS clear-all disconnect removes the whole store')
 } finally {
   const closed = new Promise<void>(resolve => server.close(() => resolve()))
   server.closeAllConnections?.()

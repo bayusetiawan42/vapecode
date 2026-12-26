@@ -24,6 +24,8 @@ interface OpenCodePlanCacheEntry {
   server: string
   accountID?: string
   orgID?: string
+  /** Store entry id the entry was probed for (v2 stores). */
+  credentialID?: string
   accessHash: string
   status: 'paid' | 'free'
   checkedAt: number
@@ -120,6 +122,9 @@ function readValidCacheEntry(
       return undefined
     }
     if (parsed.server !== credential.server) return undefined
+    // Account binding: a different store entry (or a pre-v2 entry with no
+    // id) never reuses another account's probe result.
+    if (normalizeOptionalId(parsed.credentialID) !== normalizeOptionalId(credential.id)) return undefined
     if (parsed.accessHash !== hashAccess(credential.access)) return undefined
     if (normalizeOptionalId(parsed.accountID) !== normalizeOptionalId(credential.accountID)) {
       return undefined
@@ -145,6 +150,7 @@ function writePlanCache(
       server: credential.server,
       ...(credential.accountID !== undefined ? { accountID: credential.accountID } : {}),
       ...(credential.orgID !== undefined ? { orgID: credential.orgID } : {}),
+      ...(credential.id !== undefined ? { credentialID: credential.id } : {}),
       accessHash,
       status,
       checkedAt: now,

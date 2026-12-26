@@ -36,10 +36,13 @@ import { useTerminalSize } from '../../hooks/useTerminalSize.js';
 import { useExitOnCtrlCDWithKeybindings } from '../../hooks/useExitOnCtrlCDWithKeybindings.js';
 import { useKeybinding } from '../../keybindings/useKeybinding.js';
 import {
+  activateOpenCodeConnectCredential,
   getOpenCodeConnectStatus,
+  listOpenCodeConnectAccounts,
   readOpenCodeConnectCredential,
-  revokeOpenCodeConnectCredential,
-  clearAllOpenCodeStoredCredentials,
+  removeOpenCodeConnectCredential,
+  revokeOpenCodeConnectCredentialById,
+  updateOpenCodeConnectCredential,
   type OpenCodeConnectTarget,
 } from '../../services/provider/connect.js';
 import { useOpenCodeDeviceAuth } from '../OpenCodeSignIn.js';
@@ -459,18 +462,59 @@ function ManageStep({
   onDisconnected: () => void;
   onBack: () => void;
 }): React.ReactNode {
+  const [accountsVersion, setAccountsVersion] = useState(0);
+  const [selected, setSelected] = useState(0);
   const [armed, setArmed] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [renaming, setRenaming] = useState(false);
+  const [renameDraft, setRenameDraft] = useState('');
+  const [cursorOffset, setCursorOffset] = useState(0);
+
+  const accounts = providerID === 'opencode' ? listOpenCodeConnectAccounts() : [];
+  void accountsVersion;
+  const current = accounts[Math.min(selected, Math.max(0, accounts.length - 1))];
+
+  const refreshAccounts = useCallback(() => {
+    setAccountsVersion(v => v + 1);
+    setArmed(false);
+    setRenaming(false);
+  }, []);
 
   useInput(
     (input, key) => {
       if (busy) return;
       if (key.escape) {
+        if (renaming) {
+          setRenaming(false);
+          return;
+        }
         onBack();
+        return;
+      }
+      if (renaming) return; // TextInput owns the keyboard.
+      if (key.upArrow) {
+        setSelected(s => Math.max(0, s - 1));
+        setArmed(false);
+        return;
+      }
+      if (key.downArrow) {
+        setSelected(s => Math.min(Math.max(0, accounts.length - 1), s + 1));
+        setArmed(false);
         return;
       }
       if (input.toLowerCase() === 'a') {
         onAdd();
+        return;
+      }
+      if (!current) return;
+      if (input.toLowerCase() === 's' && !current.active) {
+        activateOpenCodeConnectCredential(current.id);
+        refreshAccounts();
+        return;
+      }
+      if (input.toLowerCase() === 'r') {
+        setRenameDraft(current.label);
+        setRenaming(true);
         return;
       }
       if (input.toLowerCase() === 'd') {
@@ -478,35 +522,90 @@ function ManageStep({
           setArmed(true);
           return;
         }
+        const target = current;
         setBusy(true);
         void (async () => {
           if (providerID === 'opencode') {
-            await revokeOpenCodeConnectCredential().catch(() => undefined);
-            await clearAllOpenCodeStoredCredentials().catch(() => undefined);
+            await revokeOpenCodeConnectCredentialById(target.id).catch(() => undefined);
+          } else {
+            removeOpenCodeConnectCredential(target.id);
           }
-          onDisconnected();
+          setBusy(false);
+          refreshAccounts();
+          setSelected(s => Math.min(s, Math.max(0, accounts.length - 2)));
+          if (listOpenCodeConnectAccounts().length === 0) onDisconnected();
         })();
       }
     },
-    { isActive: !busy },
+    { isActive: !busy && !renaming },
   );
 
   const identity = providerID === 'opencode' ? readOpenCodeConnectCredential() : undefined;
-  const label = identity
-    ? [identity.email, identity.orgName].filter(Boolean).join(' · ') || 'OpenCode account'
-    : 'credential stored';
+  const activeLabel =
+    identity && identity.email
+      ? identity.email
+      : identity?.label || 'credential stored';
+
+  if (renaming && current) {
+    return (
+      <Box flexDirection="column">
+        <PanelTitle title="Manage connection" subtitle={`${providerID}: rename account`} />
+        <SectionHeading>Account label</SectionHeading>
+        <TextInput
+          value={renameDraft}
+          onChange={setRenameDraft}
+          onSubmit={() => {
+            const label = renameDraft.trim();
+            if (label) updateOpenCodeConnectCredential(current.id, { label });
+            setRenaming(false);
+            refreshAccounts();
+          }}
+          focus={true}
+          multiline={false}
+          placeholder={current.label}
+          columns={Math.max(20, 40)}
+          cursorOffset={cursorOffset}
+          onChangeCursorOffset={setCursorOffset}
+          showCursor={true}
+        />
+        <Text dimColor>Enter to save. Esc cancels.</Text>
+      </Box>
+    );
+  }
 
   return (
     <Box flexDirection="column">
-      <PanelTitle title="Manage connection" subtitle={`${providerID}: ${label}`} />
-      <SectionHeading>Actions</SectionHeading>
-      <Text dimColor>
-        {busy
-          ? 'Disconnecting…'
-          : armed
-            ? 'Press d again to disconnect this account. Esc goes back.'
-            : 'a add another · d disconnect · Esc back'}
-      </Text>
+      <PanelTitle title="Manage connection" subtitle={`${providerID}: ${activeLabel}`} />
+      <SectionHeading>Accounts</SectionHeading>
+      {accounts.length === 0 ? (
+        <Text dimColor>No accounts stored for this provider.</Text>
+      ) : (
+        accounts.map((account, index) => (
+          <Text key={account.id}>
+            <Text color={index === selected ? 'suggestion' : undefined}>
+              {index === selected ? '❯ ' : '  '}
+            </Text>
+            <Text bold={account.active}>{account.label}</Text>
+            <Text dimColor>
+              {' '}
+              {account.active ? '(active)' : ''}
+              {account.email && account.email !== account.label ? ` · ${account.email}` : ''}
+              {account.orgName && account.orgName !== account.label ? ` · ${account.orgName}` : ''}
+            </Text>
+          </Text>
+        ))
+      )}
+      <Box marginTop={1}>
+        <Text dimColor>
+          {busy
+            ? 'Working…'
+            : armed
+              ? `Press d again to remove ${current?.label ?? 'this account'}. Esc goes back.`
+              : accounts.length > 0
+                ? '↑↓ select · s switch · r rename · d remove · a add · Esc back'
+                : 'a add · Esc back'}
+        </Text>
+      </Box>
     </Box>
   );
 }

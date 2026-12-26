@@ -22,11 +22,11 @@ import {
 } from './config.js'
 import {
   clearDeadOpenCodeCredentials,
-  clearOpenCodeConnectCredential,
   isConnectCredentialExpired,
   isConnectCredentialExpiring,
   readOpenCodeConnectCredential,
   refreshOpenCodeConnectCredential,
+  removeOpenCodeConnectCredential,
   validateOpenCodeConnectServer,
 } from './connect.js'
 import {
@@ -445,12 +445,33 @@ export async function resolveOpenCodeCredential(params: {
   if (configuredKey) return { token: configuredKey, source: 'config' }
 
   if (providerID === 'opencode') {
+    // Walk active-first: an expired account without a refresh token is
+    // removed alone and the next newest account takes over; only an empty
+    // store falls through to the DB/legacy sources below. Resolver order
+    // and source strings are unchanged.
     const connected = readOpenCodeConnectCredential()
     if (connected) {
       let value = connected
       const expired = isConnectCredentialExpired(value)
       if (expired && !value.refresh) {
-        clearOpenCodeConnectCredential()
+        if (value.id) removeOpenCodeConnectCredential(value.id)
+        const next = readOpenCodeConnectCredential()
+        if (next && !(isConnectCredentialExpired(next) && !next.refresh)) {
+          value = next
+          if (value.refresh && (isConnectCredentialExpired(value) || isConnectCredentialExpiring(value))) {
+            try {
+              value = await refreshOpenCodeConnectCredential(value)
+            } catch {
+              // Fall through to the token return below with the stored value.
+            }
+          }
+          return { token: value.access, source: 'vapecode:connect' }
+        }
+        if (next && value.id) {
+          // Successor is also expired without refresh: remove it too and
+          // continue down the resolver chain.
+          if (next.id && next.id !== value.id) removeOpenCodeConnectCredential(next.id)
+        }
       } else {
         if (value.refresh && (expired || isConnectCredentialExpiring(value))) {
           try {
