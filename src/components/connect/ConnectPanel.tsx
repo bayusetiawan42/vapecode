@@ -58,6 +58,7 @@ import { useOpenCodeDeviceAuth } from '../OpenCodeSignIn.js';
 import { resolveProviderDefinition } from '../../services/provider/registry.js';
 import {
   getOpenCodeConfigDir,
+  getProviderConnectionSync,
   hasOpenCodeModelAccessSync,
   loadOpenCodeConfig,
 } from '../../services/provider/config.js';
@@ -69,7 +70,21 @@ export type ConnectPanelProps = {
   /** Compact variant for onboarding: skip the list, go straight to OAuth. */
   oauthOnly?: boolean;
   hideBorder?: boolean;
+  /**
+   * Seed provider (deep link from the model picker or `/connect <id>`).
+   * The panel opens on that provider's landing step instead of the list.
+   */
+  providerID?: string;
 };
+
+/**
+ * Landing step for a freshly opened provider, shared by the list selection
+ * and the deep-link seed so both entry points behave identically.
+ */
+export function resolveInitialConnectStep(providerID: string, connected: boolean): Step {
+  if (connected) return 'manage';
+  return providerID === 'opencode' ? 'method' : 'key';
+}
 
 type Step = 'list' | 'manage' | 'method' | 'form' | 'key' | 'oauth' | 'done';
 type Method = 'oauth' | 'key';
@@ -123,13 +138,13 @@ function discoverProviders(): ProviderRow[] {
     envHint: 'OPENCODE_API_KEY',
   });
 
-  for (const id of BYOK_PROVIDERS) {
+  const byokRow = (id: string): ProviderRow => {
     const definition = resolveProviderDefinition(id);
     const connected = hasOpenCodeModelAccessSync({
       providerID: id,
       provider: config.providers[id],
     });
-    rows.push({
+    return {
       id,
       name: definition.name,
       status: connected ? 'connected' : 'env-only',
@@ -137,7 +152,17 @@ function discoverProviders(): ProviderRow[] {
       detail: undefined,
       hasOAuth: false,
       envHint: definition.auth.env[0] ?? `${id.toUpperCase()}_API_KEY`,
-    });
+    };
+  };
+
+  for (const id of BYOK_PROVIDERS) {
+    rows.push(byokRow(id));
+  }
+  // Providers from the user's own config that are not on the built-in list
+  // still get a row, so they can be connected (or managed) from this panel.
+  for (const id of Object.keys(config.providers)) {
+    if (id === 'opencode' || rows.some(row => row.id === id)) continue;
+    rows.push(byokRow(id));
   }
   return rows;
 }
@@ -186,9 +211,21 @@ export function ConnectPanel({
   skipBrowser = false,
   oauthOnly = false,
   hideBorder = false,
+  providerID: seedProviderID,
 }: ConnectPanelProps): React.ReactNode {
-  const [step, setStep] = useState<Step>(oauthOnly ? 'oauth' : 'list');
-  const [providerID, setProviderID] = useState<string>('opencode');
+  // Deep-link seed: open directly on the seeded provider's landing step
+  // (manage when connected, otherwise its connect prompt), same as picking
+  // the row in the list. `oauthOnly` keeps priority for onboarding.
+  const [initialStep] = useState<Step>(() => {
+    if (oauthOnly) return 'oauth';
+    if (!seedProviderID || seedProviderID === 'opencode') return 'list';
+    const row = discoverProviders().find(p => p.id === seedProviderID);
+    return row
+      ? resolveInitialConnectStep(seedProviderID, row.status === 'connected')
+      : 'list';
+  });
+  const [step, setStep] = useState<Step>(initialStep);
+  const [providerID, setProviderID] = useState<string>(seedProviderID ?? 'opencode');
   const [method, setMethod] = useState<Method>('oauth');
   const [oauthTarget, setOauthTarget] = useState<OpenCodeConnectTarget>(target);
   const [oauthSkipBrowser, setOauthSkipBrowser] = useState<boolean>(skipBrowser);
@@ -218,11 +255,16 @@ export function ConnectPanel({
     finish('OpenCode connect cancelled.');
   }, [finish]);
 
-  // Standard screen wiring (DESIGN.md): Esc closes, Ctrl-C/D double-press
-  // exits. Deactivated while a text field owns the keyboard so typing
+  // Standard screen wiring (DESIGN.md): Esc dismisses only at the root
+  // list. In sub-steps Esc means back, handled by the step itself, so the
+  // panel-level cancel stays gated to `list`. Ctrl-C/D double-press exits.
+  // Everything stays off while a text field owns the keyboard so typing
   // never triggers an accidental exit or cancel (the field handles its
   // own Esc-to-back).
-  useKeybinding('confirm:no', cancel, { context: 'Confirmation', isActive: !keyOrRenameActive });
+  useKeybinding('confirm:no', cancel, {
+    context: 'Confirmation',
+    isActive: step === 'list' && !keyOrRenameActive,
+  });
 
   const providers = useMemo(discoverProviders, []);
 
@@ -231,17 +273,35 @@ export function ConnectPanel({
       setProviderID(id);
       setError(undefined);
       const row = providers.find(p => p.id === id);
-      const alreadyConnected = row?.status === 'connected';
-      if (alreadyConnected) {
-        setStep('manage');
-      } else if (id === 'opencode') {
-        setStep('method');
-      } else {
-        setMethod('key');
-        setStep('key');
-      }
+      const landing = resolveInitialConnectStep(id, row?.status === 'connected');
+      if (landing !== 'manage' && id !== 'opencode') setMethod('key');
+      setStep(landing);
     },
     [providers],
+  );
+
+  // Back targets, shared by Esc and the left arrow in every sub-step.
+  const goBack = useCallback(() => {
+    if (step === 'key') {
+      setStep(providerID === 'opencode' ? 'method' : 'list');
+    } else if (step === 'oauth' || step === 'method' || step === 'manage') {
+      setStep(step === 'oauth' ? 'method' : 'list');
+    }
+  }, [providerID, step]);
+
+  // Left arrow means back in non-text sub-steps. In text steps (key prompt,
+  // rename field, provider search) it stays cursor movement, and at the
+  // root list there is nowhere to go back to. OAuthStep owns its own left
+  // arrow because back there must also abort the device-auth attempt.
+  useInput(
+    (_input, key, event) => {
+      if (!key.leftArrow || keyOrRenameActive) return;
+      if (step === 'method' || step === 'manage') {
+        event.stopImmediatePropagation();
+        goBack();
+      }
+    },
+    { isActive: step === 'method' || step === 'manage' },
   );
 
   const content = (
@@ -278,7 +338,7 @@ export function ConnectPanel({
             // predecessor; go straight to the method prompt.
             setStep(next === 'oauth' ? 'oauth' : 'key');
           }}
-          onBack={() => setStep('list')}
+          onBack={goBack}
         />
       )}
       {step === 'key' && (
@@ -294,7 +354,7 @@ export function ConnectPanel({
             );
           }}
           onError={setError}
-          onBack={() => setStep(providerID === 'opencode' ? 'method' : 'list')}
+          onBack={goBack}
         />
       )}
       {step === 'oauth' && (
@@ -311,7 +371,7 @@ export function ConnectPanel({
             setError(message);
             finish(`OpenCode connect failed: ${message}`);
           }}
-          onCancel={cancel}
+          onBack={goBack}
         />
       )}
       {step === 'done' && <Text color="success">Done.</Text>}
@@ -327,7 +387,10 @@ export function ConnectPanel({
               {exitState.pending ? (
                 <Text>Press {exitState.keyName} again to exit</Text>
               ) : (
-                <KeyboardShortcutHint shortcut="Esc" action="cancel" />
+                <>
+                  <KeyboardShortcutHint shortcut="←" action="back" />
+                  <KeyboardShortcutHint shortcut="Esc" action="back" />
+                </>
               )}
               {!exitState.pending && <KeyboardShortcutHint shortcut="Ctrl-C" action="exit" />}
             </Byline>
@@ -337,11 +400,18 @@ export function ConnectPanel({
     </Box>
   );
 
-  // The list step's FuzzyPicker renders its own Pane frame; returning it
-  // directly keeps exactly one frame on screen (DESIGN.md: one Pane per
-  // slash-command screen, no nested rules).
+  // The list step renders outside the shared content box in bordered mode;
+  // it must still report text ownership (search mode) so the panel-level
+  // Esc/Ctrl-C gating works on this path too.
   if (step === 'list' && !hideBorder) {
-    return <ProviderList providers={providers} onSelect={openProvider} onCancel={cancel} />;
+    return (
+      <ProviderList
+        providers={providers}
+        onSelect={openProvider}
+        onCancel={cancel}
+        onTextActiveChange={setTextActive}
+      />
+    );
   }
   if (hideBorder) return content;
   return <Pane color="permission">{content}</Pane>;
@@ -523,13 +593,14 @@ function ManageStep({
   }, [renaming, onTextActiveChange]);
 
   useInput(
-    (input, key) => {
+    (input, key, event) => {
       if (busy) return;
       if (key.escape) {
         if (renaming) {
           setRenaming(false);
           return;
         }
+        event.stopImmediatePropagation();
         onBack();
         return;
       }
@@ -697,8 +768,11 @@ function KeyPromptStep({
   const [cursorOffset, setCursorOffset] = useState(0);
 
   useInput(
-    (_input, key) => {
-      if (key.escape) onBack();
+    (_input, key, event) => {
+      if (key.escape) {
+        event.stopImmediatePropagation();
+        onBack();
+      }
     },
     { isActive: true },
   );
@@ -761,13 +835,13 @@ function OAuthStep({
   skipBrowser,
   onSuccess,
   onError,
-  onCancel,
+  onBack,
 }: {
   target: OpenCodeConnectTarget;
   skipBrowser: boolean;
   onSuccess: (identity: string) => void;
   onError: (message: string) => void;
-  onCancel: () => void;
+  onBack: () => void;
 }): React.ReactNode {
   const { state, cancel } = useOpenCodeDeviceAuth({ skipBrowser, target, enabled: true });
   const handedOff = useRef(false);
@@ -786,13 +860,13 @@ function OAuthStep({
 
   useInput(
     (input, key, event) => {
-      if (key.escape || (key.ctrl && input.toLowerCase() === 'c')) {
-        // Stop propagation so the panel-level exit/cancel handlers do not
-        // ALSO see this key (double Ctrl-C exit while only cancelling the
-        // OAuth attempt was the old behavior).
+      if (key.escape || key.leftArrow || (key.ctrl && input.toLowerCase() === 'c')) {
+        // Back from OAuth aborts the attempt and returns to the method
+        // step; it does not close the panel. Stop propagation so the
+        // panel-level exit handlers do not also see this key.
         event.stopImmediatePropagation();
         cancel();
-        onCancel();
+        onBack();
         return;
       }
       if (state.status !== 'waiting') return;
@@ -857,7 +931,7 @@ function OAuthStep({
         <Text dimColor>{countdown}</Text>
       </Text>
       <Text dimColor>
-        (c copy code · o open browser · Esc cancel)
+        (c copy code · o open browser · ← Esc back)
         {copied ? ' Copied.' : ''}
       </Text>
     </Box>
