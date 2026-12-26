@@ -3,7 +3,7 @@ import { realpathSync } from 'node:fs'
 import type { OpenCodeProviderConfig, ResolvedOpenCodeModel } from '../config.js'
 import { getEgressRotationEpoch } from '../../openhop/egress.js'
 import { getSessionId } from '../../../bootstrap/state.js'
-import { OPENCODE_USER_AGENT } from '../constants.js'
+import { resolveOpenCodeUserAgent } from '../constants.js'
 
 const OPENCODE_ID_CHARS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'
 let lastOpenCodeTimestamp = 0
@@ -141,7 +141,7 @@ export function buildProtocolHeaders(
   headers.set('content-type', 'application/json')
   mergeCustomHeaders(headers, resolved.provider)
   setAuthHeader(headers, resolved, token)
-  headers.set('user-agent', OPENCODE_USER_AGENT)
+  headers.set('user-agent', resolveOpenCodeUserAgent())
   setOpenCodeSessionHeaders(headers)
   return headers
 }

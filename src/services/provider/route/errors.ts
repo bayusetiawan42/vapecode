@@ -321,9 +321,17 @@ export async function translateUpstreamError(response: Response): Promise<Respon
   } else if (freeTierGate) {
     if (response.status === 426) {
       // Learn the gateway's minimum client version from its own wording
-      // ("OpenCode 1.18.0 or newer is required...") so the next request
-      // already satisfies it instead of failing the same way forever.
-      const minimum = message.match(/(\d+\.\d+\.\d+)\s*(?:or newer|\+)/i)?.[1]
+      // ("OpenCode 1.18.0 or newer is required...", ">= 1.18.0",
+      // "minimum version 1.18.0") so the next request already satisfies
+      // it instead of failing the same way forever. Patterns are tried
+      // in order and each is anchored to a requirement phrase, so the
+      // client's own version mentioned elsewhere in the sentence is
+      // never mistaken for the floor.
+      const minimum =
+        message.match(/>=\s*v?(\d+\.\d+\.\d+)/i)?.[1] ??
+        message.match(/(\d+\.\d+\.\d+)\s*(?:or\s+(?:newer|higher|later)|\+)/i)?.[1] ??
+        message.match(/minimum[^0-9]*(\d+\.\d+\.\d+)/i)?.[1] ??
+        message.match(/upgrade\s+to\s+v?(\d+\.\d+\.\d+)/i)?.[1]
       if (minimum) setDiscoveredOpenCodeUserAgent(minimum)
     }
     message +=

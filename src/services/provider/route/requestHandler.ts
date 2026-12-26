@@ -6,7 +6,7 @@ import {
 } from '../config.js'
 import { getCachedOpenCodePlanStatusSync } from '../plan.js'
 import { OpenCodeAuthError, resolveOpenCodeCredential } from '../auth.js'
-import { OPENCODE_USER_AGENT } from '../constants.js'
+import { resolveOpenCodeUserAgent } from '../constants.js'
 import {
   getHeader,
   mergeCustomHeaders,
@@ -718,7 +718,7 @@ export async function handleMessagesRequest(
     if (beta) headers.set('anthropic-beta', beta)
     mergeCustomHeaders(headers, resolved.provider)
     setAuthHeader(headers, resolved, token)
-    headers.set('user-agent', OPENCODE_USER_AGENT)
+    headers.set('user-agent', resolveOpenCodeUserAgent())
     setOpenCodeSessionHeaders(headers)
 
     // Free OpenCode models on the Messages API need the same request-shape
@@ -875,7 +875,7 @@ export async function handleMessagesRequest(
     'gemini-generate-content': handleGeminiRequest,
     'google-interactions': handleInteractionsRequest,
     'mistral-chat': handleMistralRequest,
-    'chat-completions': handleOpenAIChatRequest,
+    'openai-chat': handleOpenAIChatRequest,
   }
 
   const handler: ProtocolHandler = handlerByApi[resolved.api] ?? handleOpenAIChatRequest

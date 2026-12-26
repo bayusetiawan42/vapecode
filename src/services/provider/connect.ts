@@ -19,7 +19,7 @@ import {
   OPENCODE_CLIENT_ID,
   OPENCODE_CONNECT_FILE,
   OPENCODE_CONSOLE_SERVER,
-  OPENCODE_USER_AGENT,
+  resolveOpenCodeUserAgent,
 } from './constants.js'
 import { DatabaseSync } from '../../utils/sqlite.js'
 import { OpenCodeAuthError } from './errors.js'
@@ -813,7 +813,7 @@ export async function startOpenCodeDeviceAuth(
     headers: {
       accept: 'application/json',
       'content-type': 'application/json',
-      'user-agent': OPENCODE_USER_AGENT,
+      'user-agent': resolveOpenCodeUserAgent(),
     },
     body: JSON.stringify({
       client_id: OPENCODE_CLIENT_ID,
@@ -901,7 +901,7 @@ async function fetchAccount(
   const headers = {
     accept: 'application/json',
     authorization: `Bearer ${access}`,
-    'user-agent': OPENCODE_USER_AGENT,
+    'user-agent': resolveOpenCodeUserAgent(),
   }
   const [userResult, orgsResult] = await Promise.all([
     fetch(`${server}/api/user`, {
@@ -1002,7 +1002,7 @@ export async function pollOpenCodeDeviceAuth(
         headers: {
           accept: 'application/json',
           'content-type': 'application/json',
-          'user-agent': OPENCODE_USER_AGENT,
+          'user-agent': resolveOpenCodeUserAgent(),
         },
         body: JSON.stringify({
           grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
@@ -1193,7 +1193,7 @@ export async function refreshOpenCodeConnectCredential(
         headers: {
           accept: 'application/json',
           'content-type': 'application/x-www-form-urlencoded',
-          'user-agent': OPENCODE_USER_AGENT,
+          'user-agent': resolveOpenCodeUserAgent(),
         },
         body,
         signal: withRequestTimeout(options),
@@ -1283,7 +1283,7 @@ async function revokeCredentialTokens(credential: OpenCodeConnectCredential): Pr
         headers: {
           accept: 'application/json',
           'content-type': 'application/x-www-form-urlencoded',
-          'user-agent': OPENCODE_USER_AGENT,
+          'user-agent': resolveOpenCodeUserAgent(),
         },
         body: new URLSearchParams({
           token,
@@ -1329,7 +1329,7 @@ export async function revokeOpenCodeConnectCredential(): Promise<void> {
             headers: {
               accept: 'application/json',
               'content-type': 'application/x-www-form-urlencoded',
-              'user-agent': OPENCODE_USER_AGENT,
+              'user-agent': resolveOpenCodeUserAgent(),
             },
             body: new URLSearchParams({
               token,

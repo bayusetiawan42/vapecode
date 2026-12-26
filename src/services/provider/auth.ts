@@ -32,7 +32,7 @@ import {
 import {
   OPENCODE_CLIENT_ID,
   OPENCODE_CONSOLE_SERVER,
-  OPENCODE_USER_AGENT,
+  resolveOpenCodeUserAgent,
 } from './constants.js'
 import { DatabaseSync } from '../../utils/sqlite.js'
 import { OpenCodeAuthError } from './errors.js'
@@ -272,7 +272,7 @@ async function refreshOpenCodeOAuth(
       method: 'POST',
       headers: {
         'content-type': 'application/x-www-form-urlencoded',
-        'user-agent': OPENCODE_USER_AGENT,
+        'user-agent': resolveOpenCodeUserAgent(),
       },
       body,
       signal: AbortSignal.timeout(OAUTH_REQUEST_TIMEOUT_MS),
@@ -331,7 +331,7 @@ async function refreshLegacyOpenCodeOAuth(
       method: 'POST',
       headers: {
         'content-type': 'application/x-www-form-urlencoded',
-        'user-agent': OPENCODE_USER_AGENT,
+        'user-agent': resolveOpenCodeUserAgent(),
       },
       body,
       signal: AbortSignal.timeout(OAUTH_REQUEST_TIMEOUT_MS),
