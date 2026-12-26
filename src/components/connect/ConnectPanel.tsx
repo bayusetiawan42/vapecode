@@ -66,10 +66,20 @@ type ProviderRow = {
   id: string;
   name: string;
   status: 'connected' | 'signin' | 'env-only';
+  /** Structured status label. Env var names never reach the list rows. */
+  statusLabel: string;
   detail?: string;
   hasOAuth: boolean;
   envHint: string;
 };
+
+const STATUS_COLUMN_WIDTH = 18;
+
+function providerStatusLabel(row: ProviderRow): string {
+  if (row.status === 'connected') return 'Connected';
+  if (row.status === 'signin') return 'Sign in required';
+  return 'API key setup';
+}
 
 const BYOK_PROVIDERS = [
   'anthropic',
@@ -93,8 +103,9 @@ function discoverProviders(): ProviderRow[] {
     id: 'opencode',
     name: 'OpenCode',
     status: connectStatus.connected ? 'connected' : 'signin',
+    statusLabel: connectStatus.connected ? 'Connected' : 'Sign in required',
     detail: connectStatus.connected
-      ? [connectStatus.email, connectStatus.orgName].filter(Boolean).join(' · ') || 'account connected'
+      ? [connectStatus.email, connectStatus.orgName].filter(Boolean).join(' · ') || undefined
       : 'Console, Zen, and Go share one sign-in',
     hasOAuth: true,
     envHint: 'OPENCODE_API_KEY',
@@ -110,7 +121,8 @@ function discoverProviders(): ProviderRow[] {
       id,
       name: definition.name,
       status: connected ? 'connected' : 'env-only',
-      detail: connected ? 'credential found' : definition.auth.env[0] ?? `${id.toUpperCase()}_API_KEY`,
+      statusLabel: connected ? 'Connected' : 'API key setup',
+      detail: connected ? undefined : undefined,
       hasOAuth: false,
       envHint: definition.auth.env[0] ?? `${id.toUpperCase()}_API_KEY`,
     });
@@ -208,7 +220,7 @@ export function ConnectPanel({
   );
 
   const content = (
-    <Box flexDirection="column" gap={1}>
+    <Box flexDirection="column">
       {step === 'list' && (
         <ProviderList providers={providers} onSelect={openProvider} onCancel={cancel} />
       )}
@@ -277,31 +289,37 @@ export function ConnectPanel({
           <Text color="error">{error}</Text>
         </Box>
       ) : null}
-      <Box paddingLeft={2} marginTop={1}>
-        <Text dimColor>
-          <Byline>
-            {exitState.pending ? (
-              <Text>Press {exitState.keyName} again to exit</Text>
-            ) : (
-              <>
+      {step !== 'list' ? (
+        <Box paddingLeft={2} marginTop={1}>
+          <Text dimColor>
+            <Byline>
+              {exitState.pending ? (
+                <Text>Press {exitState.keyName} again to exit</Text>
+              ) : (
                 <KeyboardShortcutHint shortcut="Esc" action="cancel" />
-                <KeyboardShortcutHint shortcut="Ctrl-C" action="exit" />
-              </>
-            )}
-          </Byline>
-        </Text>
-      </Box>
+              )}
+              {!exitState.pending && <KeyboardShortcutHint shortcut="Ctrl-C" action="exit" />}
+            </Byline>
+          </Text>
+        </Box>
+      ) : null}
     </Box>
   );
 
+  // The list step's FuzzyPicker renders its own Pane frame; returning it
+  // directly keeps exactly one frame on screen (DESIGN.md: one Pane per
+  // slash-command screen, no nested rules).
+  if (step === 'list' && !hideBorder) {
+    return <ProviderList providers={providers} onSelect={openProvider} onCancel={cancel} />;
+  }
   if (hideBorder) return content;
-  return <Pane color="claude">{content}</Pane>;
+  return <Pane color="permission">{content}</Pane>;
 }
 
 function PanelTitle({ title, subtitle }: { title: string; subtitle?: string }): React.ReactNode {
   return (
     <Box flexDirection="column">
-      <Text bold color="claude">
+      <Text bold color="permission">
         {title}
       </Text>
       {subtitle ? <Text dimColor>{subtitle}</Text> : null}
@@ -326,51 +344,107 @@ function ProviderList({
   onSelect: (id: string) => void;
   onCancel: () => void;
 }): React.ReactNode {
-  // FuzzyPicker's caller owns filtering: keep the query here and pass a
-  // filtered list plus the required onQueryChange callback. The picker
-  // renders its own Pane frame internally, so the panel title lives in
-  // the picker title and this step adds no second frame.
+  // Plain Select keeps exactly one pointer (its own) and one frame (the
+  // surrounding Pane). Rows use a fixed-width status column so statuses
+  // align across providers of different name lengths. Env var names stay
+  // out of the list; they appear only in the key prompt where needed.
   const [query, setQuery] = useState('');
+  const [searching, setSearching] = useState(false);
   const needle = query.trim().toLowerCase();
-  const items = providers
-    .filter(provider =>
+  const visible = providers.filter(
+    provider =>
       !needle ||
       provider.name.toLowerCase().includes(needle) ||
       provider.id.toLowerCase().includes(needle),
-    )
-    .map(provider => ({
-      key: provider.id,
-      title: provider.name,
-      description:
-        provider.status === 'connected'
-          ? `Connected${provider.detail ? `: ${provider.detail}` : ''}`
-          : provider.status === 'signin'
-            ? 'Sign in required'
-            : `Env only (${provider.envHint})`,
-    }));
+  );
+
+  useInput(
+    (input, key) => {
+      if (key.escape) {
+        if (searching) {
+          setSearching(false);
+          setQuery('');
+        } else {
+          onCancel();
+        }
+        return;
+      }
+      if (!searching && input === '/') {
+        setSearching(true);
+      }
+    },
+    { isActive: true },
+  );
 
   return (
     <Box flexDirection="column">
       <PanelTitle title="Connect a provider" subtitle="Sign in, or paste an API key." />
-      <FuzzyPicker
-        title="Providers"
-        placeholder="Search providers…"
-        items={items}
-        onQueryChange={setQuery}
-        getKey={item => item.key}
-        renderItem={(item, isFocused) => (
-          <Text bold={isFocused}>
-            {item.title}
-            <Text dimColor>{`  ${item.description}`}</Text>
-          </Text>
-        )}
-        visibleCount={8}
-        onSelect={item => onSelect(item.key)}
-        onCancel={onCancel}
-        emptyMessage="No matching providers."
-        matchLabel="providers"
-      />
+      {searching ? (
+        <Box flexDirection="column" marginTop={1}>
+          <Text dimColor>Search providers (Esc clears)</Text>
+          <SearchLine value={query} onChange={setQuery} />
+        </Box>
+      ) : null}
+      {visible.length === 0 ? (
+        <Text dimColor>No matching providers.</Text>
+      ) : (
+        <Box marginTop={1}>
+          <Select
+            options={visible.map(provider => ({
+              label: (
+                <Text>
+                  <Text bold>{provider.name.padEnd(16)}</Text>
+                  <Text
+                    color={provider.status === 'connected' ? 'success' : undefined}
+                    dimColor={provider.status !== 'connected'}
+                  >
+                    {provider.statusLabel.padEnd(STATUS_COLUMN_WIDTH)}
+                  </Text>
+                  <Text dimColor>{provider.detail ?? ''}</Text>
+                </Text>
+              ),
+              value: provider.id,
+            }))}
+            onChange={value => onSelect(String(value))}
+            onCancel={onCancel}
+          />
+        </Box>
+      )}
+      <Box paddingLeft={2} marginTop={1}>
+        <Text dimColor>
+          <Byline>
+            <KeyboardShortcutHint shortcut="↑/↓" action="navigate" />
+            <KeyboardShortcutHint shortcut="Enter" action="select" />
+            <KeyboardShortcutHint shortcut="/" action="search" />
+            <KeyboardShortcutHint shortcut="Esc" action="cancel" />
+          </Byline>
+        </Text>
+      </Box>
     </Box>
+  );
+}
+
+function SearchLine({
+  value,
+  onChange,
+}: {
+  value: string;
+  onChange: (value: string) => void;
+}): React.ReactNode {
+  const terminalSize = useTerminalSize();
+  const [cursorOffset, setCursorOffset] = useState(value.length);
+  return (
+    <TextInput
+      value={value}
+      onChange={onChange}
+      focus={true}
+      multiline={false}
+      placeholder="Type to filter providers…"
+      columns={Math.max(20, terminalSize.columns - 12)}
+      cursorOffset={cursorOffset}
+      onChangeCursorOffset={setCursorOffset}
+      showCursor={true}
+    />
   );
 }
 
