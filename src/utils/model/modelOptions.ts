@@ -39,7 +39,7 @@ export function getDefaultOptionForUser(): ModelOption {
     label: paidAccess ? 'Default (recommended)' : 'Default (free models)',
     description: paidAccess
       ? `Use the selected OpenCode model (currently ${current})`
-      : `Free models work two ways (currently ${current}): anonymously through the OpenHop gateway with no sign-in, or via your account after /connect — which also unlocks paid and $0 models on a paid plan, and brings every other provider in with your own API key.`,
+      : `Free models work two ways (currently ${current}): anonymously through the OpenHop gateway with no sign-in, or via your account after /connect, which also unlocks paid and $0 models on a paid plan, and brings every other provider in with your own API key.`,
     descriptionForModel: `Default model (currently ${current})`,
   }
 }

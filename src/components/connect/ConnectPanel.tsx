@@ -21,7 +21,16 @@
 // leaving it orphaned.
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { mkdirSync, readFileSync, existsSync, writeFileSync, renameSync } from 'node:fs';
+import {
+  closeSync,
+  constants,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  existsSync,
+  writeFileSync,
+  renameSync,
+} from 'node:fs';
 import { join } from 'node:path';
 import { Box, Link, Text, useInput } from '../../ink.js';
 import { setClipboard } from '../../ink/termio/osc.js';
@@ -125,7 +134,7 @@ function discoverProviders(): ProviderRow[] {
       name: definition.name,
       status: connected ? 'connected' : 'env-only',
       statusLabel: connected ? 'Connected' : 'API key setup',
-      detail: connected ? undefined : undefined,
+      detail: undefined,
       hasOAuth: false,
       envHint: definition.auth.env[0] ?? `${id.toUpperCase()}_API_KEY`,
     });
@@ -137,7 +146,9 @@ function discoverProviders(): ProviderRow[] {
  * Persist a BYOK API key into the trusted user config
  * (providers.<id>.options.apiKey), the exact field
  * getConfiguredProviderApiKey reads. Read-merge-write, atomic via temp
- * file + rename, never touches project-discovered config.
+ * file + rename, never touches project-discovered config. A malformed
+ * existing config aborts the write instead of being silently replaced:
+ * overwriting it would discard every other provider and setting.
  */
 export function writeProviderApiKeyToConfig(providerID: string, apiKey: string): string {
   const dir = getOpenCodeConfigDir();
@@ -145,10 +156,9 @@ export function writeProviderApiKeyToConfig(providerID: string, apiKey: string):
   const path = join(dir, 'opencode.json');
   let root: Record<string, any> = {};
   if (existsSync(path)) {
-    try {
-      root = JSON.parse(readFileSync(path, 'utf8')) as Record<string, any>;
-    } catch {
-      root = {};
+    root = JSON.parse(readFileSync(path, 'utf8')) as Record<string, any>;
+    if (!root || typeof root !== 'object' || Array.isArray(root)) {
+      throw new Error(`Config at ${path} is not a JSON object; refusing to overwrite it.`);
     }
   }
   const providers = (root.providers ?? root.provider ?? {}) as Record<string, any>;
@@ -160,7 +170,12 @@ export function writeProviderApiKeyToConfig(providerID: string, apiKey: string):
   root.providers = providers;
   delete root.provider;
   const tmp = `${path}.${process.pid}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify(root, null, 2)}\n`, 'utf8');
+  const fd = openSync(tmp, constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY, 0o600);
+  try {
+    writeFileSync(fd, `${JSON.stringify(root, null, 2)}\n`, 'utf8');
+  } finally {
+    closeSync(fd);
+  }
   renameSync(tmp, path);
   return path;
 }
@@ -178,10 +193,17 @@ export function ConnectPanel({
   const [oauthTarget, setOauthTarget] = useState<OpenCodeConnectTarget>(target);
   const [oauthSkipBrowser, setOauthSkipBrowser] = useState<boolean>(skipBrowser);
   const [error, setError] = useState<string | undefined>(undefined);
+  const [textActive, setTextActive] = useState(false);
   const finished = useRef(false);
 
-  const exitState = useExitOnCtrlCDWithKeybindings();
-  const isTextStep = step === 'key';
+  // Text ownership: while any child text field is focused (masked key
+  // prompt, manage rename, provider search), the panel-level Esc/Ctrl-C
+  // handlers must stay out of the way. `confirm:no` also binds `n`, so
+  // an ungated panel handler would cancel the whole command when the
+  // user types the letter n into a rename label. Children report
+  // ownership via onTextActiveChange.
+  const keyOrRenameActive = step === 'key' || textActive;
+  const exitState = useExitOnCtrlCDWithKeybindings(undefined, undefined, !keyOrRenameActive);
 
   const finish = useCallback(
     (message: string) => {
@@ -197,10 +219,10 @@ export function ConnectPanel({
   }, [finish]);
 
   // Standard screen wiring (DESIGN.md): Esc closes, Ctrl-C/D double-press
-  // exits. Deactivated while the masked key field owns the keyboard so
-  // typing a key never triggers an accidental exit (KeyPromptStep handles
-  // its own Esc-to-back).
-  useKeybinding('confirm:no', cancel, { context: 'Confirmation', isActive: !isTextStep });
+  // exits. Deactivated while a text field owns the keyboard so typing
+  // never triggers an accidental exit or cancel (the field handles its
+  // own Esc-to-back).
+  useKeybinding('confirm:no', cancel, { context: 'Confirmation', isActive: !keyOrRenameActive });
 
   const providers = useMemo(discoverProviders, []);
 
@@ -225,7 +247,12 @@ export function ConnectPanel({
   const content = (
     <Box flexDirection="column">
       {step === 'list' && (
-        <ProviderList providers={providers} onSelect={openProvider} onCancel={cancel} />
+        <ProviderList
+          providers={providers}
+          onSelect={openProvider}
+          onCancel={cancel}
+          onTextActiveChange={setTextActive}
+        />
       )}
       {step === 'manage' && (
         <ManageStep
@@ -236,6 +263,7 @@ export function ConnectPanel({
           }}
           onDisconnected={() => setStep('list')}
           onBack={() => setStep('list')}
+          onTextActiveChange={setTextActive}
         />
       )}
       {step === 'method' && (
@@ -342,10 +370,12 @@ function ProviderList({
   providers,
   onSelect,
   onCancel,
+  onTextActiveChange,
 }: {
   providers: ProviderRow[];
   onSelect: (id: string) => void;
   onCancel: () => void;
+  onTextActiveChange?: (active: boolean) => void;
 }): React.ReactNode {
   // Plain Select keeps exactly one pointer (its own) and one frame (the
   // surrounding Pane). Rows use a fixed-width status column so statuses
@@ -361,18 +391,23 @@ function ProviderList({
       provider.id.toLowerCase().includes(needle),
   );
 
+  useEffect(() => {
+    onTextActiveChange?.(searching);
+  }, [searching, onTextActiveChange]);
+
+  // While searching, the search TextInput owns the keyboard: this handler
+  // only opens search (on `/`) and the Select below is disabled so digit
+  // jump, j/k and arrow navigation cannot fight the query text. Esc while
+  // searching clears the query (handled here); Esc otherwise cancels via
+  // Select's own cancel path.
   useInput(
     (input, key) => {
-      if (key.escape) {
-        if (searching) {
-          setSearching(false);
-          setQuery('');
-        } else {
-          onCancel();
-        }
+      if (key.escape && searching) {
+        setSearching(false);
+        setQuery('');
         return;
       }
-      if (!searching && input === '/') {
+      if (!key.escape && !searching && input === '/') {
         setSearching(true);
       }
     },
@@ -410,6 +445,7 @@ function ProviderList({
             }))}
             onChange={value => onSelect(String(value))}
             onCancel={onCancel}
+            isDisabled={searching}
           />
         </Box>
       )}
@@ -456,11 +492,13 @@ function ManageStep({
   onAdd,
   onDisconnected,
   onBack,
+  onTextActiveChange,
 }: {
   providerID: string;
   onAdd: () => void;
   onDisconnected: () => void;
   onBack: () => void;
+  onTextActiveChange?: (active: boolean) => void;
 }): React.ReactNode {
   const [accountsVersion, setAccountsVersion] = useState(0);
   const [selected, setSelected] = useState(0);
@@ -479,6 +517,10 @@ function ManageStep({
     setArmed(false);
     setRenaming(false);
   }, []);
+
+  useEffect(() => {
+    onTextActiveChange?.(renaming);
+  }, [renaming, onTextActiveChange]);
 
   useInput(
     (input, key) => {
@@ -514,6 +556,7 @@ function ManageStep({
       }
       if (input.toLowerCase() === 'r') {
         setRenameDraft(current.label);
+        setCursorOffset(current.label.length);
         setRenaming(true);
         return;
       }
@@ -531,9 +574,10 @@ function ManageStep({
             removeOpenCodeConnectCredential(target.id);
           }
           setBusy(false);
+          const fresh = providerID === 'opencode' ? listOpenCodeConnectAccounts() : [];
           refreshAccounts();
-          setSelected(s => Math.min(s, Math.max(0, accounts.length - 2)));
-          if (listOpenCodeConnectAccounts().length === 0) onDisconnected();
+          setSelected(s => Math.min(s, Math.max(0, fresh.length - 1)));
+          if (fresh.length === 0) onDisconnected();
         })();
       }
     },
@@ -741,8 +785,12 @@ function OAuthStep({
   }, [onError, onSuccess, state]);
 
   useInput(
-    (input, key) => {
+    (input, key, event) => {
       if (key.escape || (key.ctrl && input.toLowerCase() === 'c')) {
+        // Stop propagation so the panel-level exit/cancel handlers do not
+        // ALSO see this key (double Ctrl-C exit while only cancelling the
+        // OAuth attempt was the old behavior).
+        event.stopImmediatePropagation();
         cancel();
         onCancel();
         return;
@@ -755,7 +803,7 @@ function OAuthStep({
           setCopied(true);
           setTimeout(() => setCopied(false), 2000).unref?.();
         });
-      } else if (lower === 'o' || lower === 'enter') {
+      } else if (lower === 'o' || key.return) {
         // Browser opening is handled by the hook on start; Enter re-opens
         // via the same service entry used there.
         void import('../../services/provider/connect.js').then(mod =>

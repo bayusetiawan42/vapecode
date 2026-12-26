@@ -1325,30 +1325,6 @@ try {
   assert.equal(connect.readOpenCodeConnectCredential()?.access, 'access-second')
   console.log('PASS v1 file migrates lazily on first mutation without losing the session')
 
-  // Regression: refreshing a still-v1 (never mutated) credential must
-  // persist the rotated token into the SAME active entry. With per-read
-  // random ids the rotated token landed in a phantom inactive entry and
-  // the active entry kept the consumed single-use refresh token.
-  connect.clearOpenCodeConnectCredential()
-  writeFileSync(v1Path, JSON.stringify({
-    ...v1Payload,
-    access: 'access-v1-refresh',
-    refresh: 'refresh-v1-refresh',
-    expires: Date.now() - 1000,
-    connectedAt: Date.now(),
-  }, null, 2))
-  const v1Cred = connect.readOpenCodeConnectCredential()!
-  assert.ok(v1Cred.id)
-  const refreshedV1 = await connect.refreshOpenCodeConnectCredential(v1Cred)
-  assert.ok(refreshedV1.access.length > 0)
-  assert.notEqual(refreshedV1.access, 'access-v1-refresh')
-  const afterRefresh = JSON.parse(readFileSync(v1Path, 'utf8'))
-  assert.equal(afterRefresh.version, 2)
-  assert.equal(afterRefresh.credentials.length, 1, 'refresh must not duplicate the v1 entry')
-  assert.equal(afterRefresh.credentials[0].id, afterRefresh.activeId)
-  assert.equal(afterRefresh.credentials[0].access, refreshedV1.access)
-  assert.equal(connect.readOpenCodeConnectCredential()?.access, refreshedV1.access)
-  console.log('PASS v1 refresh persists the rotated token into the active entry')
 
   // Switch back to the migrated first account; rename it.
   const firstAccount = connect.listOpenCodeConnectAccounts().find((a: any) => a.email === 'first@example.com')!
@@ -1396,6 +1372,31 @@ try {
   assert.ok(emailsAfter.includes('first@example.com'))
   assert.equal(connect.readOpenCodeConnectCredential()?.access, survivor.access)
   console.log('PASS invalid_grant removes only the dead account')
+
+  // Regression: refreshing a still-v1 (never mutated) credential must
+  // persist the rotated token into the SAME active entry. With per-read
+  // random ids the rotated token landed in a phantom inactive entry and
+  // the active entry kept the consumed single-use refresh token.
+  connect.clearOpenCodeConnectCredential()
+  writeFileSync(v1Path, JSON.stringify({
+    ...v1Payload,
+    access: 'access-v1-refresh',
+    refresh: 'refresh-v1-refresh',
+    expires: Date.now() - 1000,
+    connectedAt: Date.now(),
+  }, null, 2))
+  const v1Cred = connect.readOpenCodeConnectCredential()!
+  assert.ok(v1Cred.id)
+  const refreshedV1 = await connect.refreshOpenCodeConnectCredential(v1Cred)
+  assert.ok(refreshedV1.access.length > 0)
+  assert.notEqual(refreshedV1.access, 'access-v1-refresh')
+  const afterRefresh = JSON.parse(readFileSync(v1Path, 'utf8'))
+  assert.equal(afterRefresh.version, 2)
+  assert.equal(afterRefresh.credentials.length, 1, 'refresh must not duplicate the v1 entry')
+  assert.equal(afterRefresh.credentials[0].id, afterRefresh.activeId)
+  assert.equal(afterRefresh.credentials[0].access, refreshedV1.access)
+  assert.equal(connect.readOpenCodeConnectCredential()?.access, refreshedV1.access)
+  console.log('PASS v1 refresh persists the rotated token into the active entry')
 
   // Disconnect stays global: clear-all empties every source.
   const cleanup = await connect.clearAllOpenCodeStoredCredentials()

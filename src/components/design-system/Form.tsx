@@ -139,6 +139,7 @@ export function askForm(
     // cancel (null) before the new request takes the slot.
     activeFormRequest?.resolve(null)
     activeFormRequest = { fields, initialAnswers, resolve }
+    notifyFormChange()
   })
 }
 
@@ -151,7 +152,27 @@ type FormRequest = {
 // Module-level slot for the in-flight request. The form UI is a singleton
 // (one dialog at a time in a TUI), so a single slot matches the reference
 // design; askForm replaces any previous request by resolving it with null.
+// Subscribers (FormRunner) are notified synchronously on every change so
+// an externally initiated askForm mounts its first field immediately.
 let activeFormRequest: FormRequest | undefined
+let formVersion = 0
+const formListeners = new Set<() => void>()
+
+function notifyFormChange(): void {
+  formVersion++
+  for (const listener of formListeners) listener()
+}
+
+function subscribeForm(listener: () => void): () => void {
+  formListeners.add(listener)
+  return () => {
+    formListeners.delete(listener)
+  }
+}
+
+function getFormVersion(): number {
+  return formVersion
+}
 
 function nextActiveIndex(
   fields: FormField[],
@@ -160,7 +181,14 @@ function nextActiveIndex(
 ): number {
   for (let i = from; i < fields.length; i++) {
     const field = fields[i]!
-    if (field.when && !field.when(answers)) continue
+    if (field.when && !field.when(answers)) {
+      // A skipped field still contributes its default so later `when`
+      // gates reading it see a value instead of undefined.
+      if (!(field.key in answers) && field.default !== undefined) {
+        answers[field.key] = field.default
+      }
+      continue
+    }
     return i
   }
   return -1
@@ -179,13 +207,13 @@ function seedHiddenAnswers(fields: FormField[], answers: FormAnswers): void {
  * with askForm(). When idle it renders nothing.
  */
 export function FormRunner({ title, hideBorder }: AskFormOptions = {}): React.ReactNode {
-  const [, forceTick] = useState(0)
+  React.useSyncExternalStore(subscribeForm, getFormVersion)
   const request = activeFormRequest
 
   const finish = useCallback((answers: FormAnswers | null) => {
     const current = activeFormRequest
     activeFormRequest = undefined
-    forceTick(n => n + 1)
+    notifyFormChange()
     current?.resolve(answers)
   }, [])
 
@@ -268,6 +296,7 @@ function FormSession({ request, title, hideBorder, onFinish }: FormSessionProps)
           initialValue={answers[field.key] ?? field.default}
           onCommit={advance}
           onError={setError}
+          onCancel={cancel}
         />
         {error ? (
           <Box marginTop={1}>
@@ -300,14 +329,15 @@ type FormFieldInputProps = {
   initialValue: FormValue
   onCommit: (value: FormValue) => void
   onError: (message: string | undefined) => void
+  onCancel?: () => void
 }
 
-function FormFieldInput({ field, initialValue, onCommit, onError }: FormFieldInputProps): React.ReactNode {
+function FormFieldInput({ field, initialValue, onCommit, onError, onCancel }: FormFieldInputProps): React.ReactNode {
   if (field.type === 'boolean' || field.type === 'select') {
-    return <SelectFieldInput field={field} initialValue={initialValue} onCommit={onCommit} onError={onError} />
+    return <SelectFieldInput field={field} initialValue={initialValue} onCommit={onCommit} onError={onError} onCancel={onCancel} />
   }
   if (field.type === 'multiselect') {
-    return <MultiSelectFieldInput field={field} initialValue={initialValue} onCommit={onCommit} onError={onError} />
+    return <MultiSelectFieldInput field={field} initialValue={initialValue} onCommit={onCommit} onError={onError} onCancel={onCancel} />
   }
   return <TextFieldInput field={field} initialValue={initialValue} onCommit={onCommit} onError={onError} />
 }
@@ -368,7 +398,7 @@ function TextFieldInput({ field, initialValue, onCommit, onError }: FormFieldInp
   )
 }
 
-function SelectFieldInput({ field, initialValue, onCommit, onError }: FormFieldInputProps): React.ReactNode {
+function SelectFieldInput({ field, initialValue, onCommit, onError, onCancel }: FormFieldInputProps): React.ReactNode {
   const options = field.options ?? (field.type === 'boolean'
     ? [
         { label: 'Yes', value: true },
@@ -403,12 +433,18 @@ function SelectFieldInput({ field, initialValue, onCommit, onError }: FormFieldI
       }))}
       defaultValue={defaultValue as string | number | boolean}
       onChange={handleChange}
-      onCancel={() => onError(undefined)}
+      onCancel={() => {
+        // Esc at a select field cancels the whole form (the Dialog-level
+        // handler never sees it: the child's select:cancel fires first
+        // and stops propagation). Clearing an error is not a cancel.
+        if (onCancel) onCancel()
+        else onError(undefined)
+      }}
     />
   )
 }
 
-function MultiSelectFieldInput({ field, initialValue, onCommit, onError }: FormFieldInputProps): React.ReactNode {
+function MultiSelectFieldInput({ field, initialValue, onCommit, onError, onCancel }: FormFieldInputProps): React.ReactNode {
   const options = field.options ?? []
   const initial = Array.isArray(initialValue)
     ? initialValue
@@ -438,7 +474,13 @@ function MultiSelectFieldInput({ field, initialValue, onCommit, onError }: FormF
       defaultValue={initial as Array<string | number | boolean>}
       submitButtonText="Continue"
       onSubmit={handleSubmit}
-      onCancel={() => onError(undefined)}
+      onCancel={() => {
+        // Esc at a select field cancels the whole form (the Dialog-level
+        // handler never sees it: the child's select:cancel fires first
+        // and stops propagation). Clearing an error is not a cancel.
+        if (onCancel) onCancel()
+        else onError(undefined)
+      }}
     />
   )
 }
