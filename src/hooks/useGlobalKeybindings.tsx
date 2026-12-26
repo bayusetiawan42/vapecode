@@ -286,7 +286,7 @@ export function GlobalKeybindingHandlers({
     context: 'Global'
   });
 
-  // Built-in app-owned screen clear (ctrl+l default). Does not depend on
+  // Built-in app-owned screen clear (ctrl+shift+l default). Does not depend on
   // the terminal honouring a clear sequence:
   // - Fullscreen/virtual-scroll: jump the transcript ScrollBox back to
   //   the live tail first (scrollToBottom pins sticky), then forceRedraw
