@@ -22,6 +22,7 @@ const bridge = await import('../../src/services/provider/bridge.ts')
 const registry = await import('../../src/services/provider/registry.ts')
 const ninerouter = await import('../../src/services/provider/ninerouter.ts')
 const modelOptions = await import('../../src/utils/model/modelOptions.ts')
+const context = await import('../../src/utils/model/context.ts')
 
 resetCatalogState()
 ninerouter.resetNineRouterState()
@@ -93,6 +94,21 @@ let modelsPayload: any = {
       owned_by: 'combo',
       context_length: 64000,
     },
+    {
+      id: 'z-zai/glm-5.3-free',
+      object: 'model',
+      owned_by: 'z-zai',
+      context_length: 1000000,
+      max_completion_tokens: 128000,
+      capabilities: {
+        contextWindow: 1000000,
+        maxOutput: 128000,
+        tools: true,
+        vision: true,
+        reasoning: true,
+      },
+      thinking_levels: ['none', 'low', 'medium', 'high'],
+    },
   ],
 }
 
@@ -142,10 +158,55 @@ try {
   // 2a. Probe discovers models without any API key or /connect.
   const discovered = await ninerouter.probeNineRouterModels({ force: true })
   assert.equal(discovered.status, 'running')
-  assert.equal(Object.keys(discovered.models).length, 2)
+  assert.equal(Object.keys(discovered.models).length, 3)
   assert.equal(discovered.models['cc/claude-sonnet-4.5'].context, 200000)
   assert.equal(discovered.models['cc/claude-sonnet-4.5'].output, 16000)
   assert.equal(discovered.modelOwners['my-combo'], 'combo')
+
+  // Rich 9Router metadata: 1M context, nested capabilities, thinking levels.
+  const glm = discovered.models['z-zai/glm-5.3-free']
+  assert.equal(glm.context, 1000000)
+  assert.equal(glm.output, 128000)
+  assert.equal(glm.reasoning, true)
+  assert.deepEqual(glm.reasoningEfforts, ['none', 'low', 'medium', 'high'])
+  assert.equal(glm.vision, true)
+  assert.equal(glm.tools, true)
+
+  // Context window resolution must use runtime 9Router metadata instead of
+  // falling back to the 200k default.
+  assert.equal(context.getContextWindowForModel('9router/z-zai/glm-5.3-free'), 1000000)
+  // Guard against drift: every discovered model's context must resolve through
+  // the app's context-window helper to the same value (when >= 100k).
+  for (const [id, model] of Object.entries(discovered.models)) {
+    if (model.context >= 100000) {
+      assert.equal(
+        context.getContextWindowForModel(`9router/${id}`),
+        model.context,
+        `context mismatch for 9router/${id}`,
+      )
+    }
+  }
+
+  // Capabilities-only shape (no top-level limits) is still parsed.
+  const capsOnly = ninerouter.parseNineRouterModelsResponse({
+    data: [
+      {
+        id: 'caps/only',
+        capabilities: {
+          contextWindow: 256000,
+          maxOutput: 32000,
+          reasoning: { supported: true },
+          tools: { supported: false },
+          temperature: false,
+        },
+      },
+    ],
+  })
+  assert.equal(capsOnly.models['caps/only'].context, 256000)
+  assert.equal(capsOnly.models['caps/only'].output, 32000)
+  assert.equal(capsOnly.models['caps/only'].reasoning, true)
+  assert.equal(capsOnly.models['caps/only'].tools, false)
+  assert.equal(capsOnly.models['caps/only'].temperature, false)
 
   // /model provider row flips to connected/Running with live model count.
   const runningRows = modelOptions.getModelProviderOptions()
@@ -153,7 +214,7 @@ try {
   assert(runningRow)
   assert.equal(runningRow.connected, true)
   assert.equal(runningRow.statusLabel, 'Running')
-  assert.equal(runningRow.selectableModelCount, 2)
+  assert.equal(runningRow.selectableModelCount, 3)
   assert.equal(runningRow.connectable, false)
 
   // Models appear in getModelOptions() with nested IDs preserved.

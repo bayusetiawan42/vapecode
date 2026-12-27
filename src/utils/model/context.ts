@@ -8,6 +8,10 @@ import {
   getOpenCodeCatalogModel,
   getProviderCatalogModel,
 } from '../../services/provider/catalogSync.js'
+import {
+  NINEROUTER_PROVIDER_ID,
+  getNineRouterModel,
+} from '../../services/provider/ninerouter.js'
 
 // Model context window size (200k tokens for all models right now)
 export const MODEL_CONTEXT_WINDOW_DEFAULT = 200_000
@@ -59,6 +63,13 @@ function getCatalogContextWindow(model: string): number | undefined {
   if (slash > 0) {
     const providerID = bare.slice(0, slash)
     const modelID = bare.slice(slash + 1)
+    // 9Router models are discovered at runtime from its /v1/models endpoint,
+    // not in the bundled catalog. Consult that metadata first so the context
+    // window matches what 9Router reports (including nested ids with slashes).
+    if (providerID === NINEROUTER_PROVIDER_ID) {
+      const runtime = getNineRouterModel(modelID)
+      if (runtime) return runtime.context ?? runtime.input
+    }
     const entry =
       getProviderCatalogModel(providerID, modelID) ??
       getOpenCodeCatalogModel(modelID)

@@ -109,6 +109,106 @@ function isRecord(value: unknown): value is Record<string, any> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+function readStringList(value: unknown): string[] | undefined {
+  const items = Array.isArray(value)
+    ? value
+    : typeof value === 'string'
+      ? value.split(',')
+      : []
+  const levels = items
+    .filter((item): item is string => typeof item === 'string')
+    .map(item => item.trim().toLowerCase())
+    .filter(Boolean)
+  return levels.length > 0 ? levels : undefined
+}
+
+function readThinkingLevels(raw: Record<string, any>, capabilities: Record<string, any>) {
+  return (
+    readStringList(raw.thinking_levels) ??
+    readStringList(capabilities.thinking_levels ?? capabilities.thinkingLevels)
+  )
+}
+
+function capabilityFlag(value: unknown): boolean | undefined {
+  if (typeof value === 'boolean') return value
+  if (isRecord(value) && typeof value.supported === 'boolean') return value.supported
+  return undefined
+}
+
+/**
+ * 9Router's /v1/models entries carry limits both at the top level
+ * (`context_length`, `max_completion_tokens`, OpenAI/OpenRouter style) and
+ * nested under `capabilities` (`contextWindow`, `maxOutput`, camelCase).
+ * Read both shapes so metadata stays correct across 9Router versions.
+ * `max_context_length` is intentionally ignored: 9Router treats it as the
+ * trained maximum, which overstates the actual loaded window.
+ */
+function parseNineRouterModel(id: string, raw: Record<string, any>): OpenCodeCatalogModel {
+  const capabilities = isRecord(raw.capabilities) ? raw.capabilities : {}
+  const modalities = isRecord(raw.modalities) ? raw.modalities : {}
+  const inputModalities = Array.isArray(modalities.input) ? modalities.input : []
+  const context =
+    readNumber(raw, ['context_length', 'context_window']) ??
+    readNumber(capabilities, [
+      'contextWindow',
+      'context_window',
+      'contextLength',
+      'context_length',
+    ]) ??
+    DEFAULT_CONTEXT_LIMIT
+  const output =
+    readNumber(raw, ['max_completion_tokens', 'max_output_tokens', 'max_tokens']) ??
+    readNumber(capabilities, [
+      'maxOutput',
+      'max_output_tokens',
+      'max_completion_tokens',
+      'max_tokens',
+    ]) ??
+    DEFAULT_OUTPUT_LIMIT
+  const input =
+    readNumber(raw, ['max_input_tokens']) ?? readNumber(capabilities, ['maxInput']) ?? context
+  const thinkingLevels = readThinkingLevels(raw, capabilities)
+  const reasoning =
+    raw.reasoning === true ||
+    capabilities.reasoning === true ||
+    (isRecord(capabilities.reasoning) && capabilities.reasoning.supported === true) ||
+    Boolean(thinkingLevels && thinkingLevels.length > 0)
+  const vision =
+    raw.vision === true ||
+    capabilities.vision === true ||
+    (isRecord(capabilities.vision) && capabilities.vision.supported === true) ||
+    inputModalities.some((m: unknown) => typeof m === 'string' && m.startsWith('image'))
+  const tools =
+    capabilityFlag(raw.tools) === false || capabilityFlag(capabilities.tools) === false
+      ? false
+      : true
+  const temperature =
+    capabilityFlag(raw.temperature) === false || capabilityFlag(capabilities.temperature) === false
+      ? false
+      : true
+  const model: OpenCodeCatalogModel = {
+    id,
+    api: 'chat-completions',
+    context,
+    input,
+    output,
+    inputPrice: 0,
+    outputPrice: 0,
+    cacheReadPrice: 0,
+    cacheWritePrice: 0,
+    zeroCost: false,
+    free: false,
+    reasoning,
+    ...(thinkingLevels ? { reasoningEfforts: thinkingLevels } : {}),
+    ...(thinkingLevels?.includes('none') ? { reasoningToggle: true } : {}),
+    tools,
+    temperature,
+    vision,
+    reasoningField: 'reasoning_content',
+  }
+  return model
+}
+
 export function parseNineRouterModelsResponse(parsed: unknown): {
   models: Record<string, OpenCodeCatalogModel>
   modelOwners: Record<string, string>
@@ -126,71 +226,13 @@ export function parseNineRouterModelsResponse(parsed: unknown): {
     if (typeof raw === 'string') {
       const id = raw.trim()
       if (!id) continue
-      models[id] = {
-        id,
-        api: 'chat-completions',
-        context: DEFAULT_CONTEXT_LIMIT,
-        input: DEFAULT_CONTEXT_LIMIT,
-        output: DEFAULT_OUTPUT_LIMIT,
-        inputPrice: 0,
-        outputPrice: 0,
-        cacheReadPrice: 0,
-        cacheWritePrice: 0,
-        zeroCost: false,
-        free: false,
-        reasoning: false,
-        tools: true,
-        temperature: true,
-        vision: false,
-        reasoningField: 'reasoning_content',
-      }
+      models[id] = parseNineRouterModel(id, {})
       continue
     }
     if (!isRecord(raw)) continue
     const id = typeof raw.id === 'string' ? raw.id.trim() : ''
     if (!id) continue
-    const context =
-      readNumber(raw, ['context_length', 'context_window', 'max_context_length']) ??
-      DEFAULT_CONTEXT_LIMIT
-    const output =
-      readNumber(raw, ['max_output_tokens', 'max_tokens', 'max_completion_tokens']) ??
-      DEFAULT_OUTPUT_LIMIT
-    const input = readNumber(raw, ['max_input_tokens']) ?? context
-    const capabilities = isRecord(raw.capabilities) ? raw.capabilities : {}
-    const modalities = isRecord(raw.modalities) ? raw.modalities : {}
-    const inputModalities = Array.isArray(modalities.input) ? modalities.input : []
-    const reasoning =
-      raw.reasoning === true ||
-      capabilities.reasoning === true ||
-      (isRecord(capabilities.reasoning) && capabilities.reasoning.supported === true)
-    const vision =
-      raw.vision === true ||
-      capabilities.vision === true ||
-      inputModalities.some((m: unknown) => typeof m === 'string' && m.startsWith('image'))
-    const tools =
-      raw.tools === false ||
-      capabilities.tools === false ||
-      (isRecord(capabilities.tools) && capabilities.tools.supported === false)
-        ? false
-        : true
-    models[id] = {
-      id,
-      api: 'chat-completions',
-      context,
-      input,
-      output,
-      inputPrice: 0,
-      outputPrice: 0,
-      cacheReadPrice: 0,
-      cacheWritePrice: 0,
-      zeroCost: false,
-      free: false,
-      reasoning,
-      tools,
-      temperature: true,
-      vision,
-      reasoningField: 'reasoning_content',
-    }
+    models[id] = parseNineRouterModel(id, raw)
     const owner =
       typeof raw.owned_by === 'string' && raw.owned_by.trim()
         ? raw.owned_by.trim()
