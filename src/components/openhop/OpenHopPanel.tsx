@@ -2,6 +2,8 @@ import * as React from 'react'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { DOWN_ARROW, UP_ARROW } from '../../constants/figures.js'
 import { useModalOrTerminalSize } from '../../context/modalContext.js'
+import { Byline } from '../../components/design-system/Byline.js'
+import { KeyboardShortcutHint } from '../../components/design-system/KeyboardShortcutHint.js'
 import { Pane } from '../../components/design-system/Pane.js'
 import { Tab, Tabs } from '../../components/design-system/Tabs.js'
 import { useTerminalSize } from '../../hooks/useTerminalSize.js'
@@ -64,7 +66,7 @@ function humanStatus(stats: OpenHopStats): { text: string; color: keyof Theme } 
     return { text: 'OpenHop off: requests go direct (free-limit rotation disabled)', color: 'warning' }
   }
   if (!stats.gatewayUrl) {
-    return { text: 'Starting the local gateway…', color: 'subtle' }
+    return { text: 'Starting the local gateway…', color: 'suggestion' }
   }
   if (stats.proxyAvailable === false) {
     return { text: 'Proxy unreachable, falling back to direct connection', color: 'warning' }
@@ -122,7 +124,10 @@ function OpenHopStatsTab(): React.ReactNode {
   const { rows, columns } = useModalOrTerminalSize(useTerminalSize())
 
   const refresh = useCallback(() => {
-    setStats(getOpenHopStats())
+    const next = getOpenHopStats()
+    setStats(prev =>
+      JSON.stringify(prev) === JSON.stringify(next) ? prev : next,
+    )
     setNow(Date.now())
   }, [])
 
@@ -166,7 +171,7 @@ function OpenHopStatsTab(): React.ReactNode {
     return () => clearInterval(timer)
   }, [refresh])
 
-  const contentWidth = Math.max(30, Math.min(columns - 6, 84))
+  const contentWidth = Math.max(10, Math.min(columns - 6, 84))
   const maxContentHeight = Math.max(5, rows - CHROME_ROWS)
   const pressure = getOpenHopPressure()
   const status = humanStatus(stats)
@@ -223,7 +228,10 @@ function OpenHopStatsTab(): React.ReactNode {
           color={stats.proxyAvailable ? 'success' : stats.proxyAvailable === false ? 'warning' : undefined}
         />
         <Stat label="WARP" value={stats.warpCliFound ? 'installed' : 'not found'} color={stats.warpCliFound ? undefined : 'warning'} />
-        <Stat label="Tor control" value={stats.torControlAddress} />
+        <Stat
+          label="Tor control"
+          value={stats.torControlAddress || 'not configured'}
+        />
         <Stat
           label="Turbo mode"
           value={stats.turbo ? 'on (auto-retry past limits)' : 'off (bounded retries)'}
@@ -281,8 +289,17 @@ function ToggleRow({
       <Text color={selected ? 'claude' : undefined} dimColor={!selected}>
         {selected ? '▸ ' : '  '}
       </Text>
-      <Text dimColor>{(label + ':').padEnd(LABEL_WIDTH - 2)}</Text>
-      <Text color={disabled ? undefined : value ? 'success' : undefined} dimColor={!value || disabled}>
+      <Text
+        bold={selected}
+        color={selected ? 'claude' : undefined}
+        dimColor={!selected}
+      >
+        {(label + ':').padEnd(LABEL_WIDTH - 2)}
+      </Text>
+      <Text
+        color={disabled ? undefined : value ? 'success' : undefined}
+        dimColor={disabled || (!value && !selected)}
+      >
         {disabled ? 'unavailable' : value ? 'on' : 'off'}
       </Text>
       {hint ? <Text dimColor> {hint}</Text> : null}
@@ -296,11 +313,13 @@ function OpenHopConfigTab(): React.ReactNode {
   const [selected, setSelected] = useState<ToggleTarget>('turbo')
   const [resetArmed, setResetArmed] = useState(false)
   const [busy, setBusy] = useState(false)
-  const [message, setMessage] = useState<string | undefined>(undefined)
+  const [message, setMessage] = useState<
+    { text: string; color: keyof Theme } | undefined
+  >(undefined)
 
   const torFallbackOn = isOpenHopTorFallbackEnabled()
   const stats = getOpenHopStats()
-  const torAvailable = Boolean(stats.torControlAddress) && stats.torControlAddress !== ''
+  const torAvailable = Boolean(stats.torControlAddress)
 
   const applyToggle = useCallback(
     (target: ToggleTarget) => {
@@ -308,23 +327,28 @@ function OpenHopConfigTab(): React.ReactNode {
         const want = !turboOn
         setAppState(prev => ({ ...prev, openhopTurboMode: want }))
         saveGlobalConfig(current => ({ ...current, openhopTurboMode: want }))
-        setMessage(
-          want
+        setMessage({
+          color: 'suggestion',
+          text: want
             ? 'Turbo on: when a free limit hits, OpenHop keeps trying new routes until it works.'
             : 'Turbo off: OpenHop gives up after a few tries and shows the limit error.',
-        )
+        })
       } else if (target === 'torFallback') {
         if (!torAvailable) {
-          setMessage('Tor is not configured on this machine, so this cannot be turned on yet.')
+          setMessage({
+            color: 'warning',
+            text: 'Tor is not configured on this machine, so this cannot be turned on yet.',
+          })
           return
         }
         const want = !torFallbackOn
         saveGlobalConfig(current => ({ ...current, openhopTorFallback: want }))
-        setMessage(
-          want
+        setMessage({
+          color: 'suggestion',
+          text: want
             ? 'Tor fallback on: if WARP runs out, requests continue over Tor while WARP recovers.'
             : 'Tor fallback off.',
-        )
+        })
       }
     },
     [setAppState, torAvailable, torFallbackOn, turboOn],
@@ -350,17 +374,28 @@ function OpenHopConfigTab(): React.ReactNode {
       if (selected === 'resetCache') {
         if (!resetArmed) {
           setResetArmed(true)
-          setMessage('This forgets every route that already hit the free limit. They will be tried again and may fail again. Press Enter to confirm.')
+          setMessage({
+            color: 'warning',
+            text: 'This forgets every route that already hit the free limit. They will be tried again and may fail again. Press Enter to confirm.',
+          })
           return
         }
         if (busy) return
         setBusy(true)
-        setMessage('Resetting…')
+        setMessage({ color: 'suggestion', text: 'Resetting…' })
         void resetOpenHopCache()
           .then(() => {
-            setMessage('Done. OpenHop will treat every route as fresh again.')
+            setMessage({
+              color: 'success',
+              text: 'Done. OpenHop will treat every route as fresh again.',
+            })
           })
-          .catch(() => setMessage('Reset failed. Details are in the Logs tab.'))
+          .catch(() =>
+            setMessage({
+              color: 'error',
+              text: 'Reset failed. Details are in the Logs tab.',
+            }),
+          )
           .finally(() => {
             setBusy(false)
             setResetArmed(false)
@@ -387,15 +422,24 @@ function OpenHopConfigTab(): React.ReactNode {
         hint={
           torAvailable
             ? 'backup route while WARP recovers'
-            : `Tor control not found (${stats.torControlAddress})`
+            : 'Tor control not found'
         }
       />
       <Text wrap="truncate-end">
         <Text color={selected === 'resetCache' ? 'claude' : undefined} dimColor={selected !== 'resetCache'}>
           {selected === 'resetCache' ? '▸ ' : '  '}
         </Text>
-        <Text dimColor>{'Reset Cache:'.padEnd(LABEL_WIDTH - 2)}</Text>
-        <Text color={resetArmed ? 'warning' : undefined} dimColor={!resetArmed}>
+        <Text
+          bold={selected === 'resetCache'}
+          color={selected === 'resetCache' ? 'claude' : undefined}
+          dimColor={selected !== 'resetCache'}
+        >
+          {'Reset Cache:'.padEnd(LABEL_WIDTH - 2)}
+        </Text>
+        <Text
+          color={resetArmed ? 'warning' : undefined}
+          dimColor={!resetArmed && selected !== 'resetCache'}
+        >
           {busy ? 'resetting…' : resetArmed ? 'press Enter to confirm' : 'forget exhausted routes'}
         </Text>
       </Text>
@@ -404,7 +448,7 @@ function OpenHopConfigTab(): React.ReactNode {
       <Text dimColor>Reset affects all running Vapecode sessions, not just this one.</Text>
       {message ? (
         <Box marginTop={1}>
-          <Text color="claude">{message}</Text>
+          <Text color={message.color}>{message.text}</Text>
         </Box>
       ) : null}
     </Box>
@@ -416,7 +460,10 @@ function OpenHopLogsTab(): React.ReactNode {
   const scrollRef = useRef<ScrollBoxHandle>(null)
   const { rows, columns } = useModalOrTerminalSize(useTerminalSize())
 
-  const refresh = useCallback(() => setLogText(readOpenHopLogTail()), [])
+  const refresh = useCallback(() => {
+    const next = readOpenHopLogTail()
+    setLogText(prev => (prev === next ? prev : next))
+  }, [])
 
   useInput((input, key, event) => {
     if (key.upArrow) {
@@ -458,7 +505,7 @@ function OpenHopLogsTab(): React.ReactNode {
     return () => clearInterval(timer)
   }, [refresh])
 
-  const contentWidth = Math.max(30, Math.min(columns - 6, 84))
+  const contentWidth = Math.max(10, Math.min(columns - 6, 84))
   const maxContentHeight = Math.max(5, rows - CHROME_ROWS)
   const rawLines = logText.length > 0 ? logText.split('\n').filter(Boolean) : []
   // Newest first, like Recent Activity used to render in Stats.
@@ -468,6 +515,10 @@ function OpenHopLogsTab(): React.ReactNode {
     <Box flexDirection="column" width={contentWidth} maxHeight={maxContentHeight} flexShrink={0}>
       <Text dimColor>
         openhop.log (newest first) · {lines.length} lines · {UP_ARROW}/{DOWN_ARROW} to scroll · r to refresh
+      </Text>
+      <Text dimColor>
+        <KindDot kind="limit" /> limit · <KindDot kind="rotation" /> rotation ·{' '}
+        <KindDot kind="error" /> error · <KindDot kind="gateway" /> gateway
       </Text>
       <Spacer />
       <ScrollBox ref={scrollRef} flexDirection="column" flexGrow={1}>
@@ -516,22 +567,21 @@ export function OpenHopPanel({ onDone, context }: Props): React.ReactNode {
 
   const exitState = useExitOnCtrlCDWithKeybindings(() => close('OpenHop panel closed'))
   useKeybinding('confirm:no', () => close('OpenHop panel closed'), { context: 'Confirmation' })
-  useInput((input, key, event) => {
+  useInput((input, key) => {
     if (input === 'q' && !key.ctrl && !key.meta) {
-      close('OpenHop panel closed')
-      return
-    }
-    // Enter also closes outside Config (where Enter toggles/confirms).
-    // Esc feels risky to some users; give them an obvious alternative.
-    if (key.return && selectedTab !== 'Config') {
-      event.stopImmediatePropagation()
       close('OpenHop panel closed')
     }
   })
 
   return (
     <Pane color="claude">
-      <Tabs color="claude" selectedTab={selectedTab} onTabChange={setSelectedTab} defaultTab="Stats">
+      <Tabs
+        title="OpenHop"
+        color="claude"
+        selectedTab={selectedTab}
+        onTabChange={setSelectedTab}
+        defaultTab="Stats"
+      >
         <Tab title="Stats">
           <OpenHopStatsTab />
         </Tab>
@@ -549,9 +599,22 @@ export function OpenHopPanel({ onDone, context }: Props): React.ReactNode {
       ) : (
         <Box paddingLeft={2} marginTop={1}>
           <Text dimColor>
-            {selectedTab === 'Config'
-              ? '←/→ tabs · ↑/↓ choose · Space/Enter toggle · Enter/Esc to go back'
-              : '←/→ tabs · ↑/↓ scroll · r refresh · Enter/Esc to go back'}
+            <Byline>
+              <KeyboardShortcutHint shortcut="←/→" action="tabs" />
+              {selectedTab === 'Config' ? (
+                <>
+                  <KeyboardShortcutHint shortcut="↑/↓" action="choose" />
+                  <KeyboardShortcutHint shortcut="Space/Enter" action="toggle" />
+                </>
+              ) : (
+                <>
+                  <KeyboardShortcutHint shortcut="↑/↓" action="scroll" />
+                  <KeyboardShortcutHint shortcut="r" action="refresh" />
+                </>
+              )}
+              <KeyboardShortcutHint shortcut="q" action="close" />
+              <KeyboardShortcutHint shortcut="Esc" action="close" />
+            </Byline>
           </Text>
         </Box>
       )}
