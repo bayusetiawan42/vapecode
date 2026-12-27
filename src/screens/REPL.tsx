@@ -1459,23 +1459,28 @@ export function REPL({
     }
   }, []);
 
-  // Streaming text display: set state directly per delta (Ink's 16ms render
-  // throttle batches rapid updates). Cleared on message arrival (messages.ts)
-  // in the same batch that appends the final message, so there's no gap or
-  // duplication between the streaming preview and the real message.
+  // Streaming text display: keep the full raw text in a ref and only update
+  // React state when the visible (newline-terminated) preview changes. Raw
+  // deltas still accumulate in the ref, so interrupts preserve partial text,
+  // but a long line no longer re-renders REPL on every token. Cleared on
+  // message arrival (messages.ts) in the same batch that appends the final
+  // message, so there's no gap or duplication.
+  const streamingTextRef = useRef<string | null>(null);
   const [streamingText, setStreamingText] = useState<string | null>(null);
   const reducedMotion = useAppState(s => s.settings.prefersReducedMotion) ?? false;
   const showStreamingText = !reducedMotion && !hasCursorUpViewportYankBug();
   const onStreamingText = useCallback((f: (current: string | null) => string | null) => {
+    const next = f(streamingTextRef.current);
+    streamingTextRef.current = next;
     if (!showStreamingText) return;
-    setStreamingText(f);
+    const nextVisible = next ? next.substring(0, next.lastIndexOf('\n') + 1) || null : null;
+    setStreamingText(prev => prev === nextVisible ? prev : nextVisible);
   }, [showStreamingText]);
 
   // Hide the in-progress source line so text streams line-by-line, not
-  // char-by-char. lastIndexOf returns -1 when no newline, giving '' → null.
-  // Guard on showStreamingText so toggling reducedMotion mid-stream
-  // immediately hides the streaming preview.
-  const visibleStreamingText = streamingText && showStreamingText ? streamingText.substring(0, streamingText.lastIndexOf('\n') + 1) || null : null;
+  // char-by-char. Guard on showStreamingText so toggling reducedMotion
+  // mid-stream immediately hides the streaming preview.
+  const visibleStreamingText = showStreamingText ? streamingText : null;
   const [lastQueryCompletionTime, setLastQueryCompletionTime] = useState(0);
   const [spinnerMessage, setSpinnerMessage] = useState<string | null>(null);
   const [spinnerColor, setSpinnerColor] = useState<keyof Theme | null>(null);
@@ -1578,6 +1583,7 @@ export function REPL({
     setUserInputOnProcessing(undefined);
     responseLengthRef.current = 0;
     apiMetricsRef.current = [];
+    streamingTextRef.current = null;
     setStreamingText(null);
     setStreamingToolUses([]);
     setSpinnerMessage(null);
@@ -2132,9 +2138,10 @@ export function REPL({
     // generated before pressing Esc. Pushed before resetLoadingState clears
     // streamingText, and before query.ts yields the async interrupt marker,
     // giving final order [user, partial-assistant, [Request interrupted by user]].
-    if (streamingText?.trim()) {
+    const partialStreamingText = streamingTextRef.current;
+    if (partialStreamingText?.trim()) {
       setMessages(prev => [...prev, createAssistantMessage({
-        content: streamingText
+        content: partialStreamingText
       })]);
     }
     resetLoadingState();
@@ -2907,6 +2914,7 @@ export function REPL({
       }
       apiMetricsRef.current = [];
       setStreamingToolUses([]);
+      streamingTextRef.current = null;
       setStreamingText(null);
 
       // messagesRef is updated synchronously by the setMessages wrapper

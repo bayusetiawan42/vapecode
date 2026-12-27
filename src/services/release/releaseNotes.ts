@@ -41,10 +41,12 @@ function getChangelogCachePath(): string {
 // In-memory cache populated by async reads. Sync callers (React render, sync
 // helpers) read from this cache after setup.ts awaits checkForReleaseNotes().
 let changelogMemoryCache: string | null = null
+let changelogParseCache: { content: string; parsed: Record<string, string[]> } | null = null
 
 /** @internal exported for tests */
 export function _resetChangelogCacheForTesting(): void {
   changelogMemoryCache = null
+  changelogParseCache = null
 }
 
 /**
@@ -161,6 +163,7 @@ export function getStoredChangelogFromMemory(): string {
  * @returns Record mapping version numbers to arrays of release notes
  */
 export function parseChangelog(content: string): Record<string, string[]> {
+  if (changelogParseCache?.content === content) return changelogParseCache.parsed
   try {
     if (!content) return {}
 
@@ -172,9 +175,11 @@ export function parseChangelog(content: string): Record<string, string[]> {
       if (!line) continue
 
       // Release header: "version 0.3.2 [2026-12-18]" (or legacy "## 0.3.2 - date")
+      // Only numeric semver headers are versions; `## Unreleased` and other
+      // non-version headings must not reach semver comparisons.
       const versionMatch =
-        line.match(/^version\s+v?([^\s]+)/i) ??
-        line.match(/^##\s+v?([^\s]+)/)
+        line.match(/^version\s+v?(\d+\.\d+\.\d+[^\s]*)/i) ??
+        line.match(/^##\s+v?(\d+\.\d+\.\d+[^\s]*)/)
       if (versionMatch) {
         currentVersion = versionMatch[1] || null
         if (currentVersion && !releaseNotes[currentVersion]) {
@@ -200,6 +205,7 @@ export function parseChangelog(content: string): Record<string, string[]> {
       }
     }
 
+    changelogParseCache = { content, parsed: releaseNotes }
     return releaseNotes
   } catch (error) {
     logError(toError(error))

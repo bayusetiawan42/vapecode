@@ -259,15 +259,14 @@ export function formatReleaseNoteForDisplay(
   return truncate(note, maxWidth)
 }
 
-/**
- * Gets the common logo display data used by both LogoV2 and CondensedLogo
- */
-export function getLogoDisplayData(): {
-  version: string
-  cwd: string
-  billingType: string
-  agentName: string | undefined
-} {
+const LOGO_DISPLAY_CACHE_TTL_MS = 1_000
+let logoDisplayCache: {
+  key: string
+  value: ReturnType<typeof computeLogoDisplayData>
+  at: number
+} | null = null
+
+function computeLogoDisplayData() {
   const version = process.env.DEMO_VERSION ?? MACRO.VERSION
   const serverUrl = getDirectConnectServerUrl()
   const displayPath = process.env.DEMO_VERSION
@@ -299,6 +298,32 @@ export function getLogoDisplayData(): {
     billingType,
     agentName,
   }
+}
+
+/**
+ * Gets the common logo display data used by both LogoV2 and CondensedLogo.
+ * Cached briefly because both call it during render and it otherwise stats
+ * provider config files on every render pass.
+ */
+export function getLogoDisplayData(): {
+  version: string
+  cwd: string
+  billingType: string
+  agentName: string | undefined
+} {
+  const agentNameRaw = getInitialSettings().agent
+  const key = `${process.env.DEMO_VERSION ?? ''}|${getCwd()}|${getDirectConnectServerUrl() ?? ''}|${agentNameRaw ?? ''}`
+  const now = Date.now()
+  if (
+    logoDisplayCache &&
+    logoDisplayCache.key === key &&
+    now - logoDisplayCache.at < LOGO_DISPLAY_CACHE_TTL_MS
+  ) {
+    return logoDisplayCache.value
+  }
+  const value = computeLogoDisplayData()
+  logoDisplayCache = { key, value, at: now }
+  return value
 }
 
 /**

@@ -3,6 +3,7 @@ import { getLastInteractionTime } from '../bootstrap/state.js'
 import { fetchPrStatus, type PrReviewState } from '../utils/git/ghPrStatus.js'
 
 const POLL_INTERVAL_MS = 60_000
+const INITIAL_POLL_DELAY_MS = 8_000
 const SLOW_GH_THRESHOLD_MS = 4_000
 const IDLE_STOP_MS = 60 * 60_000 // stop polling after 60 min idle
 
@@ -36,7 +37,9 @@ export function usePrStatus(isLoading: boolean, enabled = true): PrStatusState {
   const [prStatus, setPrStatus] = useState<PrStatusState>(INITIAL_STATE)
   const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const disabledRef = useRef(false)
-  const lastFetchRef = useRef(0)
+  // Delay the first `gh pr view` until after startup settles. Subsequent
+  // polls still follow the normal 60s cadence relative to lastFetchRef.
+  const lastFetchRef = useRef(Date.now() - (POLL_INTERVAL_MS - INITIAL_POLL_DELAY_MS))
 
   useEffect(() => {
     if (!enabled) return

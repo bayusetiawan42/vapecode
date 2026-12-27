@@ -85,6 +85,7 @@ const CACHE_VERSION = 3
 const CACHE_TTL_MS = 5 * 60 * 1000
 const DEFAULT_TIMEOUT_MS = 15_000
 const STARTUP_TIMEOUT_MS = 5_000
+const STARTUP_REFRESH_DELAY_MS = 2_000
 
 const SUPPORTED_APIS: OpenCodeCatalogApi[] = [
   'chat-completions',
@@ -889,6 +890,7 @@ function readLocalPathSync(path: string): boolean {
 
 interface BundledSnapshotFile {
   generatedAt?: string
+  digests?: Record<string, string>
   providers?: Record<string, CatalogProviderInfo>
 }
 
@@ -908,11 +910,20 @@ function readBundledSnapshotSync(): boolean {
   const providers = filterAvailableModels(file.providers as Record<string, CatalogProviderInfo>)
   if (Object.keys(providers).length === 0) return false
   const updatedAt = file.generatedAt ? Date.parse(file.generatedAt) : NaN
+  // The snapshot already carries per-source digests. Hashing those preserves
+  // a stable cache digest without stringifying the whole multi-MB provider
+  // map on every startup.
+  const digestParts = isRecord(file.digests)
+    ? Object.entries(file.digests)
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([key, value]) => `${key}:${String(value)}`)
+        .join('|')
+    : `${file.generatedAt ?? ''}:${Object.keys(providers).length}`
   memoryMeta = {
     version: CACHE_VERSION,
     updatedAt: Number.isFinite(updatedAt) ? updatedAt : 0,
     source: 'bundled-snapshot',
-    digest: createHash('sha256').update(JSON.stringify(file.providers)).digest('hex'),
+    digest: createHash('sha256').update(digestParts).digest('hex'),
   }
   memoryCatalog = buildSnapshot(providers, memoryMeta)
   return true
@@ -1362,7 +1373,13 @@ export function startupCatalogRefresh(): void {
   try {
     ensureLoaded()
     if (memoryMeta && Date.now() - memoryMeta.updatedAt < CACHE_TTL_MS) return
-    void refreshCatalog({ timeoutMs: STARTUP_TIMEOUT_MS }).catch(() => undefined)
+    // Delay the network refresh until after the first REPL frame. Pulling and
+    // normalizing several catalogs during startup competes with first render
+    // and blocks the JS thread when the responses land.
+    const timer = setTimeout(() => {
+      void refreshCatalog({ timeoutMs: STARTUP_TIMEOUT_MS }).catch(() => undefined)
+    }, STARTUP_REFRESH_DELAY_MS)
+    timer.unref?.()
   } catch {
     // Catalog sync is best-effort.
   }
