@@ -94,6 +94,7 @@ export type AppState = DeepImmutable<{
   hideThinkingBlocks: boolean
   zenMode: boolean
   openhopTurboMode: boolean
+  autoRotateToAvailableBucketProvider: boolean
   mainLoopModel: ModelSetting
   mainLoopModelForSession: ModelSetting
   statusLineText: string | undefined
@@ -487,6 +488,7 @@ export function getDefaultAppState(): AppState {
     hideThinkingBlocks: getInitialSettings().hideThinkingBlocks ?? false,
     zenMode: false,
     openhopTurboMode: true,
+    autoRotateToAvailableBucketProvider: true,
     mainLoopModel: null, // alias, full name (as with --model or env var), or null (default)
     mainLoopModelForSession: null,
     statusLineText: undefined,

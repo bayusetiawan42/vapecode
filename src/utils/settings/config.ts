@@ -223,6 +223,8 @@ export type GlobalConfig = {
   verbose: boolean
   zenMode: boolean
   openhopTurboMode: boolean
+  /** Provider Buckets: rotate to another ready bucket of the same provider on rotatable failures. */
+  autoRotateToAvailableBucketProvider: boolean
   /** When WARP egress is exhausted, fall back to Tor as a safety net while WARP keeps mining for a usable block. */
   openhopTorFallback?: boolean
   customApiKeyResponses?: {
@@ -597,6 +599,7 @@ function createDefaultGlobalConfig(): GlobalConfig {
     verbose: false,
     zenMode: false,
     openhopTurboMode: true,
+    autoRotateToAvailableBucketProvider: true,
     openhopTorFallback: false,
     editorMode: 'normal',
     autoCompactEnabled: true,
@@ -641,6 +644,7 @@ export const GLOBAL_CONFIG_KEYS = [
   'verbose',
   'zenMode',
   'openhopTurboMode',
+  'autoRotateToAvailableBucketProvider',
   'openhopTorFallback',
   'preferredNotifChannel',
   'shiftEnterKeyBindingInstalled',

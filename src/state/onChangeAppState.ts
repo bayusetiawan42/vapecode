@@ -180,6 +180,18 @@ export function onChangeAppState({
     }))
   }
 
+  // autoRotateToAvailableBucketProvider
+  if (
+    newState.autoRotateToAvailableBucketProvider !== oldState.autoRotateToAvailableBucketProvider &&
+    getGlobalConfig().autoRotateToAvailableBucketProvider !== newState.autoRotateToAvailableBucketProvider
+  ) {
+    const autoRotateToAvailableBucketProvider = newState.autoRotateToAvailableBucketProvider
+    saveGlobalConfig(current => ({
+      ...current,
+      autoRotateToAvailableBucketProvider,
+    }))
+  }
+
   // tungstenPanelVisible (ant-only tmux panel sticky toggle)
   if (process.env.USER_TYPE === 'ant') {
     if (

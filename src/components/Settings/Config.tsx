@@ -121,6 +121,7 @@ export function Config({
   const verbose = useAppState(s_0 => s_0.verbose);
   const zenMode = useAppState(s_0 => s_0.zenMode);
   const openhopTurboMode = useAppState(s_5 => s_5.openhopTurboMode);
+  const autoRotateToAvailableBucketProvider = useAppState(s_8 => s_8.autoRotateToAvailableBucketProvider);
   const thinkingEnabled = useAppState(s_1 => s_1.thinkingEnabled);
   const hideThinkingBlocks = useAppState(s_6 => s_6.hideThinkingBlocks);
   const isFastMode = useAppState(s_2 => isFastModeEnabled() ? s_2.fastMode : false);
@@ -161,6 +162,7 @@ export function Config({
       hideThinkingBlocks: s_4.hideThinkingBlocks,
       zenMode: s_4.zenMode,
       openhopTurboMode: s_4.openhopTurboMode,
+      autoRotateToAvailableBucketProvider: s_4.autoRotateToAvailableBucketProvider,
       thinkingEnabled: s_4.thinkingEnabled,
       fastMode: s_4.fastMode,
       promptSuggestionEnabled: s_4.promptSuggestionEnabled,
@@ -316,6 +318,33 @@ export function Config({
       return {
         ...prev_2,
         openhopTurboMode: value_0
+      };
+    });
+  }
+  function onChangeAutoRotateToAvailableBucketProvider(value_0: boolean): void {
+    saveGlobalConfig(current => ({
+      ...current,
+      autoRotateToAvailableBucketProvider: value_0
+    }));
+    setGlobalConfig({
+      ...getGlobalConfig(),
+      autoRotateToAvailableBucketProvider: value_0
+    });
+    setAppState(prev_1 => ({
+      ...prev_1,
+      autoRotateToAvailableBucketProvider: value_0
+    }));
+    setChanges(prev_2 => {
+      if ('autoRotateToAvailableBucketProvider' in prev_2) {
+        const {
+          autoRotateToAvailableBucketProvider: autoRotateToAvailableBucketProvider_0,
+          ...rest_0
+        } = prev_2;
+        return rest_0;
+      }
+      return {
+        ...prev_2,
+        autoRotateToAvailableBucketProvider: value_0
       };
     });
   }
@@ -527,6 +556,12 @@ export function Config({
     value: openhopTurboMode,
     type: 'boolean',
     onChange: onChangeOpenHopTurboMode
+  }, {
+    id: 'autoRotateToAvailableBucketProvider',
+    label: 'Auto-rotate to available bucket provider',
+    value: autoRotateToAvailableBucketProvider,
+    type: 'boolean',
+    onChange: onChangeAutoRotateToAvailableBucketProvider
   }, {
     id: 'terminalProgressBarEnabled',
     label: 'Terminal progress bar',
@@ -1325,6 +1360,7 @@ export function Config({
       hideThinkingBlocks: ia.hideThinkingBlocks,
       zenMode: ia.zenMode,
       openhopTurboMode: ia.openhopTurboMode,
+      autoRotateToAvailableBucketProvider: ia.autoRotateToAvailableBucketProvider,
       thinkingEnabled: ia.thinkingEnabled,
       fastMode: ia.fastMode,
       promptSuggestionEnabled: ia.promptSuggestionEnabled,

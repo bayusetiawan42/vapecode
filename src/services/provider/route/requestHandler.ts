@@ -4,7 +4,25 @@ import {
   resolveOpenCodeModel,
   type ResolvedOpenCodeModel,
 } from '../config.js'
-import { getCachedOpenCodePlanStatusSync } from '../plan.js'
+import { getCachedOpenCodePlanStatusSync, getCachedOpenCodePlanStatusForCredential } from '../plan.js'
+import {
+  formatBucketExhaustion,
+  getBucketById,
+  getBucketHealth,
+  getBucketMaxRotations,
+  getActiveBucketId,
+  getExplicitActiveBucket,
+  hasExplicitProviderBuckets,
+  isBucketAutoRotateEnabled,
+  logBucketRotation,
+  recordBucketFailure,
+  recordBucketSuccess,
+  resetErrorStreakForRequest,
+  selectBucketForRequest,
+  shouldRotateBucket,
+  type ProviderBucketEntry,
+} from '../buckets.js'
+import { classifyProviderFailure } from './classify.js'
 import { OpenCodeAuthError, resolveOpenCodeCredential } from '../auth.js'
 import { resolveOpenCodeUserAgent } from '../constants.js'
 import {
@@ -618,6 +636,7 @@ async function resolveResolvedAndToken(
   resolved: ResolvedOpenCodeModel
   token: string | undefined
   credentialSource: string
+  bucketID?: string
 }> {
   const resolved = resolveOpenCodeModel(requestedModel)
   // OpenHop is strictly the anonymous `public` lane (egress rotation resets
@@ -626,12 +645,387 @@ async function resolveResolvedAndToken(
   if (resolved.providerID === 'openhop') {
     return { resolved, token: 'public', credentialSource: 'opencode:public' }
   }
+  // Explicit buckets take precedence over the legacy single config key:
+  // once a provider has bucket entries, the sticky active bucket is the
+  // first credential (env still wins inside resolveOpenCodeCredential).
+  // A cooling-down or auth-error active is skipped at resolve time so
+  // a fresh request never re-hits a bucket whose quota is known spent
+  // when a ready sibling exists.
+  let explicitBucket = hasExplicitProviderBuckets(resolved.providerID)
+    ? getExplicitActiveBucket(resolved.providerID)
+    : undefined
+  if (explicitBucket && isBucketAutoRotateEnabled()) {
+    const health = getBucketHealth(explicitBucket.id)
+    const cooling =
+      health.status === 'auth-error' ||
+      (health.status === 'cooldown' && health.cooldownUntil !== undefined && health.cooldownUntil > Date.now())
+    if (cooling) {
+      const readyPick = selectBucketForRequest(resolved.providerID, {
+        filter: (bucket) =>
+          !(
+            resolved.providerID === 'opencode' &&
+            !resolved.free &&
+            bucket.kind === 'oauth' &&
+            getCachedOpenCodePlanStatusForCredential(bucket.id) === 'free'
+          ),
+      })
+      if (readyPick && !readyPick.exhausted) explicitBucket = readyPick.bucket
+    }
+  }
   const credential = await resolveOpenCodeCredential({
     providerID: resolved.providerID,
     provider: resolved.provider,
     baseURL: resolved.baseURL,
+    ...(explicitBucket ? { bucketID: explicitBucket.id } : {}),
   })
-  return { resolved, token: credential.token, credentialSource: credential.source }
+  // Seed the sticky bucket id for virtual buckets too (migrated
+  // /connect accounts, implicit config key) so rotation works before
+  // any explicit bucket file exists. Env credentials stay bucket-less.
+  let bucketID = credential.bucketID
+  if (
+    !bucketID &&
+    !credential.source.startsWith('env:') &&
+    credential.source !== 'local'
+  ) {
+    bucketID = getActiveBucketId(resolved.providerID)
+  }
+  return {
+    resolved,
+    token: credential.token,
+    credentialSource: credential.source,
+    ...(bucketID ? { bucketID } : {}),
+  }
+}
+
+/**
+ * Provider-bucket rotation wrapper (outer loop). Both the Anthropic
+ * passthrough and the translated-protocol handlers replay a fully
+ * materialized Json body per attempt, so switching credentials between
+ * attempts is safe. Rotation only happens BEFORE response bytes reach
+ * the caller: a non-ok response, or a thrown pre-response error.
+ * Payload-shaped failures (400 invalid-request, context-overflow,
+ * content-filter, media-limit, payload-too-large, invalid-reasoning)
+ * and FreeLimitGoActiveError never rotate — another key cannot fix the
+ * request. Mid-stream failures are never spliced: this wrapper only
+ * sees whole responses (or thrown errors before headers).
+ *
+ * Error-streak contract: reset to 0 at request start; each rotatable
+ * failure increments it; at most maxRotations (10) rotations per
+ * request; any 2xx resets it to 0 and promotes the winner to sticky
+ * active. When all buckets are on cooldown the loop stops immediately
+ * with a translated exhaustion error — no spinning, no waiting.
+ */
+interface BucketRotationContext {
+  resolved: ResolvedOpenCodeModel
+  /** Current credential source (updated as buckets rotate). */
+  credentialSource: string
+  /** Current bucket id, when the live credential came from a bucket. */
+  bucketID?: string
+  signal?: AbortSignal
+}
+
+/** Append the plain bucket-exhaustion summary to an already-translated
+ *  Anthropic-shaped error response (both dispatch paths translate
+ *  before returning, so the wrapper never re-translates). */
+async function bucketExhaustionResponse(response: Response, summary: string): Promise<Response> {
+  try {
+    const json = (await response.clone().json()) as any
+    const base = typeof json?.error?.message === 'string' ? json.error.message : ''
+    const message = base ? `${base} ${summary}` : summary
+    return anthropicErrorResponse(response.status, message, json?.error?.type)
+  } catch {
+    return anthropicErrorResponse(response.status, summary, 'api_error')
+  }
+}
+
+async function bucketTokenFor(
+  ctx: BucketRotationContext,
+  bucket: ProviderBucketEntry,
+): Promise<{ token: string | undefined; source: string }> {
+  const credential = await resolveOpenCodeCredential({
+    providerID: ctx.resolved.providerID,
+    provider: ctx.resolved.provider,
+    baseURL: ctx.resolved.baseURL,
+    bucketID: bucket.id,
+  })
+  return { token: credential.token, source: credential.source }
+}
+
+async function executeWithBucketRotation(
+  ctx: BucketRotationContext,
+  initialToken: string | undefined,
+  attempt: (token: string | undefined) => Promise<Response>,
+): Promise<Response> {
+  const providerID = ctx.resolved.providerID
+  // openhop: strictly anonymous, never bucketed. env credentials: a
+  // single fixed credential by explicit user choice — never rotated.
+  // Toggle off: stick to the active bucket and surface errors.
+  const rotationEnabled =
+    providerID !== 'openhop' &&
+    !ctx.credentialSource.startsWith('env:') &&
+    isBucketAutoRotateEnabled()
+
+  if (!rotationEnabled) {
+    // Even without rotation, a bucket success must reset the streak
+    // and stick (single-bucket providers included).
+    resetErrorStreakForRequest(providerID)
+    const response = await attempt(initialToken)
+    if (response.ok && ctx.bucketID) {
+      recordBucketSuccess(providerID, ctx.bucketID)
+    }
+    return response
+  }
+
+  resetErrorStreakForRequest(providerID)
+  const maxRotations = getBucketMaxRotations()
+  const requirePaidPlan = providerID === 'opencode' && !ctx.resolved.free
+  const planFilter = (bucket: ProviderBucketEntry): boolean => {
+    if (!requirePaidPlan) return true
+    if (bucket.kind !== 'oauth') return true
+    // Skip buckets cached as free-plan so paid models are never
+    // hammered with a free account's token. 'unknown' passes through
+    // (the upstream 403 then classifies and rotates on).
+    return getCachedOpenCodePlanStatusForCredential(bucket.id) !== 'free'
+  }
+
+  let token = initialToken
+  let currentBucketID = ctx.bucketID
+  let bucketsTried = 0
+  const triedLabels: string[] = []
+
+  for (;;) {
+    let response: Response
+    try {
+      response = await attempt(token)
+    } catch (error: any) {
+      // Pre-response throw (token refresh invalid_grant, network error
+      // before headers, or a protocol-construction failure).
+      if (ctx.signal?.aborted || error?.name === 'AbortError') throw error
+      const bucket = currentBucketID ? getBucketById(providerID, currentBucketID) : undefined
+      if (!bucket) throw error
+      const classification = classifyProviderFailure({
+        status: undefined,
+        message: error?.message ?? String(error),
+      })
+      if (!shouldRotateBucket(classification, { isOpenHop: providerID === 'openhop', signal: ctx.signal, isNetworkError: true })) {
+        throw error
+      }
+      bucketsTried += 1
+      triedLabels.push(bucket.label)
+      const recorded = recordBucketFailure(providerID, bucket.id, {
+        kind: classification.kind,
+        message: error?.message ?? String(error),
+      })
+      logBucketRotation(
+        `${providerID}: bucket "${bucket.label}" failed before response (${classification.kind}, streak ${recorded.errorStreak}/${maxRotations})`,
+      )
+      const next = recorded.canRotate
+        ? selectBucketForRequest(providerID, { filter: planFilter })
+        : undefined
+      if (!next || next.exhausted) {
+        const summary = formatBucketExhaustion({
+          providerID,
+          errorStreak: recorded.errorStreak,
+          maxRotations,
+          bucketsTried,
+          earliestCooldownUntil: next?.earliestCooldownUntil,
+          cooldownBuckets: triedLabels.map((label) => ({ label })),
+        })
+        return anthropicErrorResponse(502, summary, 'api_error')
+      }
+      try {
+        const nextCredential = await bucketTokenFor(ctx, next.bucket)
+        token = nextCredential.token
+        ctx.credentialSource = nextCredential.source
+        currentBucketID = next.bucket.id
+        ctx.bucketID = next.bucket.id
+      } catch (tokenError: any) {
+        // Refresh failure on the next bucket (e.g. invalid_grant):
+        // mark it auth-error and keep rotating within the budget.
+        const nextRecorded = recordBucketFailure(providerID, next.bucket.id, {
+          kind: 'authentication',
+          message: tokenError?.message ?? String(tokenError),
+        })
+        logBucketRotation(
+          `${providerID}: bucket "${next.bucket.label}" credential refresh failed (authentication, streak ${nextRecorded.errorStreak}/${maxRotations})`,
+        )
+        bucketsTried += 1
+        triedLabels.push(next.bucket.label)
+        if (!nextRecorded.canRotate) {
+          const summary = formatBucketExhaustion({
+            providerID,
+            errorStreak: nextRecorded.errorStreak,
+            maxRotations,
+            bucketsTried,
+            cooldownBuckets: triedLabels.map((label) => ({ label })),
+          })
+          return anthropicErrorResponse(502, summary, 'api_error')
+        }
+        const retry = selectBucketForRequest(providerID, { filter: planFilter })
+        if (!retry || retry.exhausted) {
+          const summary = formatBucketExhaustion({
+            providerID,
+            errorStreak: nextRecorded.errorStreak,
+            maxRotations,
+            bucketsTried,
+            earliestCooldownUntil: retry?.earliestCooldownUntil,
+            cooldownBuckets: triedLabels.map((label) => ({ label })),
+          })
+          return anthropicErrorResponse(502, summary, 'api_error')
+        }
+        // Loop continues on the retry bucket via the catch path below
+        // by rethrowing into the failure handling is complex; instead
+        // resolve it here and retry the attempt on the next iteration.
+        try {
+          const retryCredential = await bucketTokenFor(ctx, retry.bucket)
+          token = retryCredential.token
+          ctx.credentialSource = retryCredential.source
+          currentBucketID = retry.bucket.id
+          ctx.bucketID = retry.bucket.id
+        } catch {
+          return anthropicErrorResponse(
+            502,
+            formatBucketExhaustion({
+              providerID,
+              errorStreak: nextRecorded.errorStreak,
+              maxRotations,
+              bucketsTried,
+              cooldownBuckets: triedLabels.map((label) => ({ label })),
+            }),
+            'api_error',
+          )
+        }
+        continue
+      }
+      continue
+    }
+
+    if (response.ok) {
+      if (currentBucketID) {
+        recordBucketSuccess(providerID, currentBucketID)
+        const bucket = getBucketById(providerID, currentBucketID)
+        if (bucket && bucketsTried > 0) {
+          logBucketRotation(
+            `${providerID}: succeeded on "${bucket.label}"; error streak reset (0/${maxRotations})`,
+          )
+        }
+      }
+      return response
+    }
+
+    // Non-ok response: classify on a clone so the body stays readable
+    // for the final translated error when rotation gives up.
+    const peek = await readUpstreamError(response.clone())
+    const classification = classifyProviderFailure({
+      status: response.status,
+      message: peek.message,
+      rawBody: peek.text,
+      data: peek.parsed,
+      headers: response.headers,
+    })
+    const bucket = currentBucketID ? getBucketById(providerID, currentBucketID) : undefined
+    if (!bucket || !shouldRotateBucket(classification, { isOpenHop: providerID === 'openhop', signal: ctx.signal })) {
+      return translateUpstreamError(response)
+    }
+
+    bucketsTried += 1
+    triedLabels.push(bucket.label)
+    const recorded = recordBucketFailure(providerID, bucket.id, {
+      kind: classification.kind,
+      message: peek.message,
+      body: peek.parsed,
+      headers: response.headers,
+    })
+    logBucketRotation(
+      `${providerID}: rotated "${bucket.label}" -> next (${classification.kind}, streak ${recorded.errorStreak}/${maxRotations})`,
+    )
+
+    if (!recorded.canRotate) {
+      const summary = formatBucketExhaustion({
+        providerID,
+        errorStreak: recorded.errorStreak,
+        maxRotations,
+        bucketsTried,
+        cooldownBuckets: triedLabels.map((label) => ({ label })),
+      })
+      return bucketExhaustionResponse(response, summary)
+    }
+
+    const next = selectBucketForRequest(providerID, { filter: planFilter })
+    if (!next || next.exhausted) {
+      // All remaining buckets are on cooldown/auth-error/disabled:
+      // stop immediately (no spinning) with the translated error plus
+      // the bucket summary.
+      const summary = formatBucketExhaustion({
+        providerID,
+        errorStreak: recorded.errorStreak,
+        maxRotations,
+        bucketsTried,
+        earliestCooldownUntil: next?.earliestCooldownUntil,
+        cooldownBuckets: triedLabels.map((label) => ({ label })),
+      })
+      return bucketExhaustionResponse(response, summary)
+    }
+
+    try {
+      const nextCredential = await bucketTokenFor(ctx, next.bucket)
+      token = nextCredential.token
+      ctx.credentialSource = nextCredential.source
+      currentBucketID = next.bucket.id
+      ctx.bucketID = next.bucket.id
+    } catch (tokenError: any) {
+      const nextRecorded = recordBucketFailure(providerID, next.bucket.id, {
+        kind: 'authentication',
+        message: tokenError?.message ?? String(tokenError),
+      })
+      logBucketRotation(
+        `${providerID}: bucket "${next.bucket.label}" credential refresh failed (authentication, streak ${nextRecorded.errorStreak}/${maxRotations})`,
+      )
+      bucketsTried += 1
+      triedLabels.push(next.bucket.label)
+      if (!nextRecorded.canRotate) {
+        const summary = formatBucketExhaustion({
+          providerID,
+          errorStreak: recorded.errorStreak + 1,
+          maxRotations,
+          bucketsTried,
+          cooldownBuckets: triedLabels.map((label) => ({ label })),
+        })
+        return bucketExhaustionResponse(response, summary)
+      }
+      const retry = selectBucketForRequest(providerID, { filter: planFilter })
+      if (!retry || retry.exhausted) {
+        const summary = formatBucketExhaustion({
+          providerID,
+          errorStreak: nextRecorded.errorStreak,
+          maxRotations,
+          bucketsTried,
+          earliestCooldownUntil: retry?.earliestCooldownUntil,
+          cooldownBuckets: triedLabels.map((label) => ({ label })),
+        })
+        return bucketExhaustionResponse(response, summary)
+      }
+      try {
+        const retryCredential = await bucketTokenFor(ctx, retry.bucket)
+        token = retryCredential.token
+        ctx.credentialSource = retryCredential.source
+        currentBucketID = retry.bucket.id
+        ctx.bucketID = retry.bucket.id
+      } catch {
+        return anthropicErrorResponse(
+          response.status,
+          formatBucketExhaustion({
+            providerID,
+            errorStreak: nextRecorded.errorStreak,
+            maxRotations,
+            bucketsTried,
+            cooldownBuckets: triedLabels.map((label) => ({ label })),
+          }),
+          'api_error',
+        )
+      }
+    }
+  }
 }
 
 export async function handleMessagesRequest(
@@ -643,11 +1037,13 @@ export async function handleMessagesRequest(
   let resolved: ResolvedOpenCodeModel
   let token: string | undefined
   let credentialSource: string
+  let bucketID: string | undefined
   try {
     const result = await resolveResolvedAndToken(requestedModel)
     resolved = result.resolved
     token = result.token
     credentialSource = result.credentialSource
+    bucketID = result.bucketID
   } catch (error: any) {
     if (error instanceof OpenCodeAuthError) {
       return anthropicErrorResponse(401, error.message, 'authentication_error')
@@ -718,7 +1114,8 @@ export async function handleMessagesRequest(
     const beta = getHeader(incomingHeaders, 'anthropic-beta')
     if (beta) headers.set('anthropic-beta', beta)
     mergeCustomHeaders(headers, resolved.provider, resolved.providerID === 'openhop')
-    setAuthHeader(headers, resolved, token)
+    // setAuthHeader runs per attempt inside rotateCtx below; when
+    // rotation is disabled it still runs once via `attempt`.
     headers.set('user-agent', resolveOpenCodeUserAgent())
     setOpenCodeSessionHeaders(headers)
 
@@ -752,8 +1149,16 @@ export async function handleMessagesRequest(
         signal,
       })
     }
-    try {
-      let upstream = await postUpstream(requestSource)
+    const rotateCtx: BucketRotationContext = {
+      resolved,
+      credentialSource,
+      ...(bucketID ? { bucketID } : {}),
+      ...(signal ? { signal } : {}),
+    }
+    const anthropicAttempt = async (attemptToken: string | undefined): Promise<Response> => {
+      setAuthHeader(headers, resolved, attemptToken)
+      try {
+        let upstream = await postUpstream(requestSource)
       // Strip-and-retry / lower-and-retry / gateway-rewrite resend (2.1.276/
       // 280/295/304/305/310 + 2.1.314 + 2.1.334): gateways reject betas or
       // fields the Anthropic API accepts and fail every request. Resend a
@@ -847,13 +1252,15 @@ export async function handleMessagesRequest(
           'api_error',
         )
       }
-    } catch (error: any) {
-      const message =
-        resolved.providerID === NINEROUTER_PROVIDER_ID
-          ? formatNineRouterUnavailableError(resolved.baseURL, error)
-          : `OpenCode request failed: ${error?.message ?? String(error)}`
-      return anthropicErrorResponse(502, message, 'api_error')
+      } catch (error: any) {
+        const message =
+          resolved.providerID === NINEROUTER_PROVIDER_ID
+            ? formatNineRouterUnavailableError(resolved.baseURL, error)
+            : `OpenCode request failed: ${error?.message ?? String(error)}`
+        return anthropicErrorResponse(502, message, 'api_error')
+      }
     }
+    return executeWithBucketRotation(rotateCtx, token, anthropicAttempt)
   }
 
   // Translated protocols (OpenAI/Gemini/etc.): effort rejection gets a
@@ -880,25 +1287,34 @@ export async function handleMessagesRequest(
   }
 
   const handler: ProtocolHandler = handlerByApi[resolved.api] ?? handleOpenAIChatRequest
-  let response = await handler(wireBody, resolved, token, signal)
-  let loweredRetries = 0
-  let currentWireBody: Json = wireBody
-  while (
-    !response.ok &&
-    !signal?.aborted &&
-    !stripRetryDisabled() &&
-    loweredRetries < MAX_EFFORT_RETRIES &&
-    (response.status === 400 || response.status === 422)
-  ) {
-    const peek = await readUpstreamError(response.clone())
-    if (!isEffortRejection(response.status, peek.text, peek.parsed, peek.error, peek.message)) break
-    const nextBody: Json = JSON.parse(JSON.stringify(currentWireBody))
-    if (!lowerBodyEffort(nextBody)) break
-    loweredRetries += 1
-    currentWireBody = nextBody
-    response = await handler(currentWireBody, resolved, token, signal)
+  const translatedAttempt = async (attemptToken: string | undefined): Promise<Response> => {
+    let response = await handler(wireBody, resolved, attemptToken, signal)
+    let loweredRetries = 0
+    let currentWireBody: Json = wireBody
+    while (
+      !response.ok &&
+      !signal?.aborted &&
+      !stripRetryDisabled() &&
+      loweredRetries < MAX_EFFORT_RETRIES &&
+      (response.status === 400 || response.status === 422)
+    ) {
+      const peek = await readUpstreamError(response.clone())
+      if (!isEffortRejection(response.status, peek.text, peek.parsed, peek.error, peek.message)) break
+      const nextBody: Json = JSON.parse(JSON.stringify(currentWireBody))
+      if (!lowerBodyEffort(nextBody)) break
+      loweredRetries += 1
+      currentWireBody = nextBody
+      response = await handler(currentWireBody, resolved, attemptToken, signal)
+    }
+    return collapseIfStreamed(response, callerWantedStream, signal)
   }
-  return collapseIfStreamed(response, callerWantedStream, signal)
+  const translatedCtx: BucketRotationContext = {
+    resolved,
+    credentialSource,
+    ...(bucketID ? { bucketID } : {}),
+    ...(signal ? { signal } : {}),
+  }
+  return executeWithBucketRotation(translatedCtx, token, translatedAttempt)
 }
 
 export function createOpenCodeFetch(): typeof fetch {

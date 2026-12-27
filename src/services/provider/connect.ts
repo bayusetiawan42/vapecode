@@ -350,6 +350,14 @@ export function readOpenCodeConnectCredential(): OpenCodeConnectCredential | und
   return getActiveOpenCodeConnectCredential()
 }
 
+/** Full credential (secret-bearing) for one store entry by id. Used by
+ *  the provider-bucket migration and by per-bucket OAuth refresh. */
+export function getOpenCodeConnectCredentialById(id: string): OpenCodeConnectCredential | undefined {
+  const store = readConnectStore()
+  const entry = store.credentials.find((e) => e.id === id)
+  return entry ? { ...entry } : undefined
+}
+
 /** Sync pending-aware presence check for gating code that cannot afford
  * the store reader (picker visibility). Mirrors read semantics. */
 export function hasPendingConnectCredentialSync(): boolean {

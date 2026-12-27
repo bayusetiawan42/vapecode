@@ -178,6 +178,27 @@ function writePlanCache(
   }
 }
 
+/**
+ * Cached plan status for one specific credential (bucket rotation):
+ * looks up a valid cache entry bound to `credentialID` without
+ * probing and without falling back to the active account. Env
+ * overrides apply globally; otherwise a missing/mismatched entry is
+ * 'unknown' (fail-open for probing, fail-closed for paid gating in
+ * the bucket filter, which only skips buckets cached 'free').
+ */
+export function getCachedOpenCodePlanStatusForCredential(credentialID: string): OpenCodePlanStatus {
+  try {
+    const override = envPlanOverride()
+    if (override) return override
+    const credential = readOpenCodeConnectCredential()
+    if (!credential || credential.id !== credentialID) return 'unknown'
+    const entry = readValidCacheEntry(credential)
+    return entry ? entry.status : 'unknown'
+  } catch {
+    return 'unknown'
+  }
+}
+
 export function getCachedOpenCodePlanStatusSync(): OpenCodePlanStatus {
   try {
     const override = envPlanOverride()

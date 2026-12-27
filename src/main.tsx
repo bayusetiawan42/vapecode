@@ -2932,6 +2932,7 @@ async function run(): Promise<CommanderCommand> {
       verbose: verbose ?? getGlobalConfig().verbose ?? false,
       zenMode: getGlobalConfig().zenMode ?? false,
       openhopTurboMode: getGlobalConfig().openhopTurboMode ?? true,
+      autoRotateToAvailableBucketProvider: getGlobalConfig().autoRotateToAvailableBucketProvider ?? true,
       mainLoopModel: initialMainLoopModel,
       mainLoopModelForSession: null,
       isBriefOnly: initialIsBriefOnly,

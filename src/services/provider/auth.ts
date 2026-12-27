@@ -22,6 +22,7 @@ import {
 } from './config.js'
 import {
   clearDeadOpenCodeCredentials,
+  getOpenCodeConnectCredentialById,
   isConnectCredentialExpired,
   isConnectCredentialExpiring,
   readOpenCodeConnectCredential,
@@ -423,8 +424,11 @@ export async function resolveOpenCodeCredential(params: {
   providerID: string
   provider?: OpenCodeProviderConfig
   baseURL?: string
-}): Promise<{ token: string | undefined; source: string }> {
-  const { providerID, provider, baseURL } = params
+  /** Exact bucket to resolve (rotation loop). When set, buckets are the
+   *  only credential source considered after env/untrusted guards. */
+  bucketID?: string
+}): Promise<{ token: string | undefined; source: string; bucketID?: string }> {
+  const { providerID, provider, baseURL, bucketID } = params
   // OpenHop is strictly anonymous (`public` key only); never read or attach
   // user credentials or /connect tokens to it.
   if (providerID === 'openhop') {
@@ -443,6 +447,58 @@ export async function resolveOpenCodeCredential(params: {
     if (envValue && envValue.trim()) {
       return { token: envValue.trim(), source: `env:${envName}` }
     }
+  }
+
+  // Bucket rotation: resolve one exact stored bucket (after env wins,
+  // and after the untrusted-endpoint guard above). API-key buckets
+  // return their key; OAuth buckets refresh that account individually
+  // (invalid_grant surfaces as a failure the rotation loop can catch
+  // and mark auth-error, continuing to the next bucket).
+  if (bucketID) {
+    const { getBucketById, updateBucketOAuthCredential } = await import('./buckets.js')
+    const bucket = getBucketById(providerID, bucketID)
+    if (!bucket) {
+      throw new OpenCodeAuthError(
+        `Provider bucket ${bucketID} was not found for "${providerID}". Run /connect ${providerID} to manage buckets.`,
+      )
+    }
+    if (bucket.kind === 'api-key' && bucket.apiKey) {
+      return { token: bucket.apiKey, source: 'bucket', bucketID: bucket.id }
+    }
+    if (bucket.kind === 'oauth' && bucket.oauth) {
+      let value = bucket.oauth
+      const expired = isConnectCredentialExpired(value)
+      if (!expired && !value.refresh) {
+        return { token: value.access, source: 'bucket', bucketID: bucket.id }
+      }
+      if (value.refresh && (expired || isConnectCredentialExpiring(value))) {
+        value = await refreshOpenCodeConnectCredential(value)
+        updateBucketOAuthCredential(providerID, bucket.id, value)
+        return { token: value.access, source: 'bucket', bucketID: bucket.id }
+      }
+      if (expired) {
+        throw new OpenCodeAuthError(
+          'OpenCode session expired for this bucket. Run /connect to sign in again.',
+        )
+      }
+      return { token: value.access, source: 'bucket', bucketID: bucket.id }
+    }
+    // Legacy migrated oauth buckets whose connect-store entry is the
+    // source of truth: fall through to the opencode walk below by id.
+    if (providerID === 'opencode') {
+      const credential = getOpenCodeConnectCredentialById(bucketID)
+      if (credential) {
+        let value = credential
+        const expired = isConnectCredentialExpired(value)
+        if (value.refresh && (expired || isConnectCredentialExpiring(value))) {
+          value = await refreshOpenCodeConnectCredential(value)
+        }
+        return { token: value.access, source: 'bucket', bucketID: bucket.id }
+      }
+    }
+    throw new OpenCodeAuthError(
+      `Provider bucket ${bucketID} has no usable credential. Run /connect ${providerID} to manage buckets.`,
+    )
   }
 
   const configuredKey = getConfiguredProviderApiKey(provider)

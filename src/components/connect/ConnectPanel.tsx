@@ -54,6 +54,23 @@ import {
   updateOpenCodeConnectCredential,
   type OpenCodeConnectTarget,
 } from '../../services/provider/connect.js';
+import {
+  activateBucket,
+  addApiKeyBucket,
+  clearBucketCooldown,
+  getBucketHealth,
+  getBucketMaxRotations,
+  getProviderRotationStateForUi,
+  isBucketAutoRotateEnabled,
+  listProviderBuckets,
+  listProviderBucketViews,
+  removeBucket,
+  renameBucket,
+  setBucketEnabled,
+  type ProviderBucketEntry,
+} from '../../services/provider/buckets.js';
+import { ProgressBar } from '../design-system/ProgressBar.js';
+import { formatDuration, formatResetTime } from '../../utils/ui/format.js';
 import { useOpenCodeDeviceAuth } from '../OpenCodeSignIn.js';
 import { resolveProviderDefinition } from '../../services/provider/registry.js';
 import {
@@ -108,6 +125,30 @@ function providerStatusLabel(row: ProviderRow): string {
   return 'API key setup';
 }
 
+/** Bucket summary for a provider-list detail (e.g. "3 buckets · 2 ready"). */
+function bucketSummaryDetail(providerID: string): string | undefined {
+  const views = listProviderBucketViews(providerID);
+  if (views.length === 0) return undefined;
+  const now = Date.now();
+  const ready = views.filter(v => v.bucket.enabled && isBucketViewReady(v.bucket, v.health, now)).length;
+  const cooldown = views.filter(v => v.health.status === 'cooldown' && (v.health.cooldownUntil ?? 0) > now).length;
+  const parts = [`${views.length} bucket${views.length === 1 ? '' : 's'}`];
+  if (cooldown > 0) parts.push(`${ready} ready · ${cooldown} cooldown`);
+  else parts.push(`${ready} ready`);
+  return parts.join(' · ');
+}
+
+function isBucketViewReady(
+  bucket: ProviderBucketEntry,
+  health: { status: string; cooldownUntil?: number },
+  now = Date.now(),
+): boolean {
+  if (!bucket.enabled) return false;
+  if (health.status === 'auth-error') return false;
+  if (health.status === 'cooldown' && health.cooldownUntil !== undefined && health.cooldownUntil > now) return false;
+  return true;
+}
+
 const BYOK_PROVIDERS = [
   'anthropic',
   'openai',
@@ -126,14 +167,18 @@ function discoverProviders(): ProviderRow[] {
   const connectStatus = getOpenCodeConnectStatus();
   const config = loadOpenCodeConfig();
 
+  const openCodeBuckets = listProviderBuckets('opencode');
+  const opencodeConnected = connectStatus.connected || openCodeBuckets.length > 0;
   rows.push({
     id: 'opencode',
     name: 'OpenCode',
-    status: connectStatus.connected ? 'connected' : 'signin',
-    statusLabel: connectStatus.connected ? 'Connected' : 'Sign in required',
-    detail: connectStatus.connected
-      ? [connectStatus.email, connectStatus.orgName].filter(Boolean).join(' · ') || undefined
-      : 'Console, Zen, and Go share one sign-in',
+    status: opencodeConnected ? 'connected' : 'signin',
+    statusLabel: opencodeConnected ? 'Connected' : 'Sign in required',
+    detail: openCodeBuckets.length > 0
+      ? bucketSummaryDetail('opencode')
+      : connectStatus.connected
+        ? [connectStatus.email, connectStatus.orgName].filter(Boolean).join(' · ') || undefined
+        : 'Console, Zen, and Go share one sign-in',
     hasOAuth: true,
     envHint: 'OPENCODE_API_KEY',
   });
@@ -149,7 +194,7 @@ function discoverProviders(): ProviderRow[] {
       name: definition.name,
       status: connected ? 'connected' : 'env-only',
       statusLabel: connected ? 'Connected' : 'API key setup',
-      detail: undefined,
+      detail: bucketSummaryDetail(id),
       hasOAuth: false,
       envHint: definition.auth.env[0] ?? `${id.toUpperCase()}_API_KEY`,
     };
@@ -570,7 +615,8 @@ function ManageStep({
   onBack: () => void;
   onTextActiveChange?: (active: boolean) => void;
 }): React.ReactNode {
-  const [accountsVersion, setAccountsVersion] = useState(0);
+  const terminalSize = useTerminalSize();
+  const [bucketsVersion, setBucketsVersion] = useState(0);
   const [selected, setSelected] = useState(0);
   const [armed, setArmed] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -578,12 +624,22 @@ function ManageStep({
   const [renameDraft, setRenameDraft] = useState('');
   const [cursorOffset, setCursorOffset] = useState(0);
 
-  const accounts = providerID === 'opencode' ? listOpenCodeConnectAccounts() : [];
-  void accountsVersion;
-  const current = accounts[Math.min(selected, Math.max(0, accounts.length - 1))];
+  // Unified bucket view for every provider: explicit bucket-file
+  // entries, plus virtual migration buckets (opencode /connect
+  // accounts, implicit opencode.json key) until the user mutates the
+  // provider once. `openhop` never reaches here (not listed).
+  void bucketsVersion;
+  const views = listProviderBucketViews(providerID);
+  const buckets = views.map(v => v.bucket);
+  const current = views[Math.min(selected, Math.max(0, views.length - 1))];
+  const maxRotations = getBucketMaxRotations();
+  const autoRotate = isBucketAutoRotateEnabled();
+  // Last-request peak streak from the rotation engine (reset to 0 on
+  // the next request and on any 2xx).
+  const errorStreak = getProviderRotationStateForUi(providerID).errorStreak;
 
-  const refreshAccounts = useCallback(() => {
-    setAccountsVersion(v => v + 1);
+  const refreshBuckets = useCallback(() => {
+    setBucketsVersion(v => v + 1);
     setArmed(false);
     setRenaming(false);
   }, []);
@@ -591,6 +647,25 @@ function ManageStep({
   useEffect(() => {
     onTextActiveChange?.(renaming);
   }, [renaming, onTextActiveChange]);
+
+  // Keep opencode auth-error health in sync with the connect store:
+  // an account removed there (disconnect / dead-token cleanup) must
+  // not linger as a rotatable bucket.
+  useEffect(() => {
+    if (providerID !== 'opencode') return;
+    const accountIds = new Set(listOpenCodeConnectAccounts().map(a => a.id));
+    if (accountIds.size === 0) return;
+    for (const bucket of buckets) {
+      if (bucket.kind === 'oauth' && !accountIds.has(bucket.id)) {
+        const health = getBucketHealth(bucket.id);
+        if (health.status !== 'auth-error') {
+          health.status = 'auth-error';
+          health.lastErrorMessage = 'account removed';
+        }
+      }
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [providerID]);
 
   useInput(
     (input, key, event) => {
@@ -611,7 +686,7 @@ function ManageStep({
         return;
       }
       if (key.downArrow) {
-        setSelected(s => Math.min(Math.max(0, accounts.length - 1), s + 1));
+        setSelected(s => Math.min(Math.max(0, buckets.length - 1), s + 1));
         setArmed(false);
         return;
       }
@@ -620,15 +695,29 @@ function ManageStep({
         return;
       }
       if (!current) return;
+      const bucket = current.bucket;
       if (input.toLowerCase() === 's' && !current.active) {
-        activateOpenCodeConnectCredential(current.id);
-        refreshAccounts();
+        activateBucket(providerID, bucket.id);
+        if (providerID === 'opencode' && bucket.kind === 'oauth') {
+          activateOpenCodeConnectCredential(bucket.id);
+        }
+        refreshBuckets();
         return;
       }
       if (input.toLowerCase() === 'r') {
-        setRenameDraft(current.label);
-        setCursorOffset(current.label.length);
+        setRenameDraft(bucket.label);
+        setCursorOffset(bucket.label.length);
         setRenaming(true);
+        return;
+      }
+      if (input.toLowerCase() === 'e') {
+        setBucketEnabled(providerID, bucket.id, !bucket.enabled);
+        refreshBuckets();
+        return;
+      }
+      if (input.toLowerCase() === 'x') {
+        clearBucketCooldown(providerID, bucket.id);
+        refreshBuckets();
         return;
       }
       if (input.toLowerCase() === 'd') {
@@ -636,17 +725,16 @@ function ManageStep({
           setArmed(true);
           return;
         }
-        const target = current;
+        const target = bucket;
         setBusy(true);
         void (async () => {
-          if (providerID === 'opencode') {
+          if (providerID === 'opencode' && target.kind === 'oauth') {
             await revokeOpenCodeConnectCredentialById(target.id).catch(() => undefined);
-          } else {
-            removeOpenCodeConnectCredential(target.id);
           }
+          removeBucket(providerID, target.id);
           setBusy(false);
-          const fresh = providerID === 'opencode' ? listOpenCodeConnectAccounts() : [];
-          refreshAccounts();
+          const fresh = listProviderBuckets(providerID);
+          refreshBuckets();
           setSelected(s => Math.min(s, Math.max(0, fresh.length - 1)));
           if (fresh.length === 0) onDisconnected();
         })();
@@ -655,29 +743,35 @@ function ManageStep({
     { isActive: !busy && !renaming },
   );
 
-  const identity = providerID === 'opencode' ? readOpenCodeConnectCredential() : undefined;
-  const activeLabel =
-    identity && identity.email
-      ? identity.email
-      : identity?.label || 'credential stored';
+  const activeView = views.find(v => v.active);
+  const headerLabel = activeView
+    ? `${activeView.bucket.label} active`
+    : views.length > 0
+      ? 'no active bucket'
+      : 'no buckets yet';
 
   if (renaming && current) {
     return (
       <Box flexDirection="column">
-        <PanelTitle title="Manage connection" subtitle={`${providerID}: rename account`} />
-        <SectionHeading>Account label</SectionHeading>
+        <PanelTitle title="Manage buckets" subtitle={`${providerID}: rename bucket`} />
+        <SectionHeading>Bucket label</SectionHeading>
         <TextInput
           value={renameDraft}
           onChange={setRenameDraft}
           onSubmit={() => {
             const label = renameDraft.trim();
-            if (label) updateOpenCodeConnectCredential(current.id, { label });
+            if (label) {
+              renameBucket(providerID, current.bucket.id, label);
+              if (providerID === 'opencode' && current.bucket.kind === 'oauth') {
+                updateOpenCodeConnectCredential(current.bucket.id, { label });
+              }
+            }
             setRenaming(false);
-            refreshAccounts();
+            refreshBuckets();
           }}
           focus={true}
           multiline={false}
-          placeholder={current.label}
+          placeholder={current.bucket.label}
           columns={Math.max(20, 40)}
           cursorOffset={cursorOffset}
           onChangeCursorOffset={setCursorOffset}
@@ -688,36 +782,105 @@ function ManageStep({
     );
   }
 
+  const now = Date.now();
   return (
     <Box flexDirection="column">
-      <PanelTitle title="Manage connection" subtitle={`${providerID}: ${activeLabel}`} />
-      <SectionHeading>Accounts</SectionHeading>
-      {accounts.length === 0 ? (
-        <Text dimColor>No accounts stored for this provider.</Text>
+      <PanelTitle title="Manage buckets" subtitle={`${providerID} · ${headerLabel}`} />
+      <Box marginTop={1}>
+        <Text wrap="truncate-end">
+          <Text dimColor>{'Auto-rotate:'.padEnd(24)}</Text>
+          {autoRotate ? 'on (sticky until error)' : 'off (active bucket only)'}
+        </Text>
+      </Box>
+      <Text wrap="truncate-end">
+        <Text dimColor>{'Error streak:'.padEnd(24)}</Text>
+        {`${errorStreak} / ${maxRotations}`}
+        {errorStreak > 0 ? (
+          <>
+            {' '}
+            <ProgressBar
+              ratio={errorStreak / maxRotations}
+              width={Math.min(16, Math.max(0, terminalSize.columns - 40))}
+              fillColor={errorStreak >= 8 ? 'error' : 'warning'}
+              emptyColor="rate_limit_empty"
+            />
+          </>
+        ) : null}
+      </Text>
+      <SectionHeading>Buckets</SectionHeading>
+      {views.length === 0 ? (
+        <Text dimColor>No buckets yet — press a to add one.</Text>
       ) : (
-        accounts.map((account, index) => (
-          <Text key={account.id}>
-            <Text color={index === selected ? 'suggestion' : undefined}>
-              {index === selected ? '❯ ' : '  '}
+        views.map((view, index) => {
+          const { bucket, health, active } = view;
+          const selectedRow = index === selected;
+          let dotColor: 'success' | 'suggestion' | 'warning' | 'error' | undefined;
+          let statusLabel: string;
+          let statusColor: 'success' | 'warning' | 'error' | undefined;
+          let statusDim = false;
+          if (!bucket.enabled) {
+            statusLabel = 'disabled';
+            statusDim = true;
+          } else if (health.status === 'auth-error') {
+            dotColor = 'error';
+            statusLabel = 'auth failed';
+            statusColor = 'error';
+          } else if (
+            health.status === 'cooldown' &&
+            health.cooldownUntil !== undefined &&
+            health.cooldownUntil > now
+          ) {
+            dotColor = 'warning';
+            const remaining = formatDuration(health.cooldownUntil - now, {
+              hideTrailingZeros: true,
+              mostSignificantOnly: true,
+            });
+            const resetAt = formatResetTime(Math.floor(health.cooldownUntil / 1000));
+            statusLabel = `cooldown (${remaining} left${resetAt ? ` · ${resetAt}` : ''})`;
+            statusColor = 'warning';
+          } else if (active) {
+            dotColor = 'success';
+            statusLabel = 'active';
+            statusColor = 'success';
+          } else {
+            dotColor = 'suggestion';
+            statusLabel = 'ready';
+            statusDim = true;
+          }
+          const kindLabel = bucket.kind === 'oauth' ? 'OAuth' : 'API key';
+          const secretDetail = bucket.last4 ? `···· ${bucket.last4}` : '';
+          const oauthDetail =
+            bucket.kind === 'oauth' && bucket.oauth
+              ? [bucket.oauth.email, bucket.oauth.orgName]
+                  .filter(Boolean)
+                  .filter(d => d !== bucket.label)
+                  .join(' · ')
+              : '';
+          return (
+            <Text key={bucket.id} wrap="truncate-end">
+              <Text color={selectedRow ? 'claude' : undefined} dimColor={!selectedRow && !bucket.enabled}>
+                {selectedRow ? '❯ ' : '  '}
+              </Text>
+              <Text color={dotColor} dimColor={!bucket.enabled && dotColor === undefined}>
+                ●
+              </Text>
+              <Text bold={selectedRow || active} dimColor={!selectedRow && !bucket.enabled}>
+                {` ${bucket.label}`}
+              </Text>
+              <Text color={statusColor} dimColor={statusDim}>{`  ${statusLabel}`}</Text>
+              <Text dimColor>{`  ${kindLabel}${bucket.last4 ? ` · ${secretDetail}` : ''}${oauthDetail ? ` · ${oauthDetail}` : ''}`}</Text>
             </Text>
-            <Text bold={account.active}>{account.label}</Text>
-            <Text dimColor>
-              {' '}
-              {account.active ? '(active)' : ''}
-              {account.email && account.email !== account.label ? ` · ${account.email}` : ''}
-              {account.orgName && account.orgName !== account.label ? ` · ${account.orgName}` : ''}
-            </Text>
-          </Text>
-        ))
+          );
+        })
       )}
       <Box marginTop={1}>
         <Text dimColor>
           {busy
             ? 'Working…'
             : armed
-              ? `Press d again to remove ${current?.label ?? 'this account'}. Esc goes back.`
-              : accounts.length > 0
-                ? '↑↓ select · s switch · r rename · d remove · a add · Esc back'
+              ? `Press d again to remove "${current?.bucket.label ?? 'this bucket'}". Esc cancels.`
+              : views.length > 0
+                ? '↑/↓ navigate · s set active · a add · r rename · e toggle · x clear · d remove · Esc back'
                 : 'a add · Esc back'}
         </Text>
       </Box>
@@ -766,6 +929,10 @@ function KeyPromptStep({
   const terminalSize = useTerminalSize();
   const [value, setValue] = useState('');
   const [cursorOffset, setCursorOffset] = useState(0);
+  const [labelDraft, setLabelDraft] = useState('');
+  const [labelCursorOffset, setLabelCursorOffset] = useState(0);
+  const [warning, setWarning] = useState<string | undefined>(undefined);
+  const [step, setStep] = useState<'key' | 'label'>('key');
 
   useInput(
     (_input, key, event) => {
@@ -777,14 +944,25 @@ function KeyPromptStep({
     { isActive: true },
   );
 
-  const submit = useCallback(
-    (raw: string) => {
-      const trimmed = raw.trim();
+  const saveKey = useCallback(
+    (rawKey: string, label?: string) => {
+      const trimmed = rawKey.trim();
       if (!trimmed) {
         onError('Paste an API key, or press Esc to go back.');
         return;
       }
       try {
+        // Buckets are the primary store now; the legacy config writer
+        // still mirrors the key so older binaries keep seeing a
+        // single-key credential while migrating.
+        const saved = addApiKeyBucket(providerID, trimmed, label?.trim() || undefined, {
+          activate: true,
+        });
+        if (saved.duplicate) {
+          setWarning(
+            `This key is already stored as bucket "${saved.bucket.label}". Saving again keeps one copy.`,
+          );
+        }
         writeProviderApiKeyToConfig(providerID, trimmed);
         onError(undefined);
         onSaved();
@@ -795,11 +973,57 @@ function KeyPromptStep({
     [onError, onSaved, providerID],
   );
 
+  const submit = useCallback(
+    (raw: string) => {
+      const trimmed = raw.trim();
+      if (!trimmed) {
+        onError('Paste an API key, or press Esc to go back.');
+        return;
+      }
+      // Ask for an optional label only when this provider already has
+      // buckets; the first key keeps the quiet single-step flow.
+      if (listProviderBuckets(providerID).length > 0) {
+        setStep('label');
+        return;
+      }
+      saveKey(trimmed);
+    },
+    [onError, providerID, saveKey],
+  );
+
+  if (step === 'label') {
+    return (
+      <Box flexDirection="column">
+        <PanelTitle
+          title={`API key for ${providerID}`}
+          subtitle="Stored as a provider bucket. The env var also works and wins."
+        />
+        <SectionHeading>Bucket label (optional)</SectionHeading>
+        <Text dimColor>
+          Enter to save with this label, or press Tab for the default name.
+        </Text>
+        <TextInput
+          value={labelDraft}
+          onChange={setLabelDraft}
+          onSubmit={() => saveKey(value, labelDraft)}
+          focus={true}
+          multiline={false}
+          placeholder={value ? `bucket ···· ${value.slice(-4)}` : 'bucket-1'}
+          columns={Math.max(20, terminalSize.columns - 12)}
+          cursorOffset={labelCursorOffset}
+          onChangeCursorOffset={setLabelCursorOffset}
+          showCursor={true}
+        />
+        {warning ? <Text color="warning">{warning}</Text> : null}
+      </Box>
+    );
+  }
+
   return (
     <Box flexDirection="column">
       <PanelTitle
         title={`API key for ${providerID}`}
-        subtitle="Stored in your config. The env var also works and wins."
+        subtitle="Stored as a provider bucket. The env var also works and wins."
       />
       <SectionHeading>Key</SectionHeading>
       <Text dimColor>

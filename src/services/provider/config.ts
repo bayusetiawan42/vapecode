@@ -36,6 +36,7 @@ import {
   getNineRouterBaseURL,
   getNineRouterModel,
 } from './ninerouter.js'
+import { hasEnabledProviderBucket } from './buckets.js'
 
 export { buildEndpoint, mapCatalogApi } from './route/endpoint.js'
 export { getAuthStyleForApi } from './route/auth.js'
@@ -335,7 +336,17 @@ function resolveOpenCodeCredentialSourceSync(params: {
     return undefined
   }
   if (getConfiguredProviderApiKey(provider)) return 'config'
+  // Explicit buckets win over the legacy single-config key in the
+  // async resolver; for sync gating they simply count as connected.
+  // (Once a provider has explicit bucket entries, resolveOpenCodeCredential
+  // resolves the active bucket instead of the config key.)
+  if (providerID !== OPENCODE_DEFAULT_PROVIDER && hasEnabledProviderBucket(providerID)) {
+    return 'bucket'
+  }
   if (providerID === OPENCODE_DEFAULT_PROVIDER && hasOpenCodeConnectAccessSync()) {
+    return 'vapecode:connect'
+  }
+  if (providerID === OPENCODE_DEFAULT_PROVIDER && hasEnabledProviderBucket(providerID)) {
     return 'vapecode:connect'
   }
   const row = readOpenCodeDbCredential(providerID)
