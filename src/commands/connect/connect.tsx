@@ -4,10 +4,6 @@ import type { LocalJSXCommandOnDone } from '../../types/command.js'
 import { ConnectPanel } from '../../components/connect/ConnectPanel.js'
 import type { OpenCodeConnectTarget } from '../../services/provider/connect.js'
 import { loadOpenCodeConfig } from '../../services/provider/config.js'
-import {
-  NINEROUTER_DEFAULT_BASE_URL,
-  NINEROUTER_PROVIDER_ID,
-} from '../../services/provider/ninerouter.js'
 import { PREFERRED_PROVIDER_ORDER } from '../../services/provider/registry.js'
 
 /**
@@ -33,13 +29,6 @@ export async function call(
     if (providerID === 'openhop') {
       onDone(
         'OpenHop does not require /connect. It serves free OpenCode models anonymously via egress rotation — pick it from /model.',
-        { display: 'system' },
-      )
-      return null
-    }
-    if (providerID === NINEROUTER_PROVIDER_ID) {
-      onDone(
-        `9Router does not require /connect. Start 9router on ${NINEROUTER_DEFAULT_BASE_URL} (or set NINEROUTER_BASE_URL) and pick it from /model.`,
         { display: 'system' },
       )
       return null

@@ -253,7 +253,10 @@ export async function readUpstreamError(
   return { text, parsed, error, message }
 }
 
-export async function translateUpstreamError(response: Response): Promise<Response> {
+export async function translateUpstreamError(
+  response: Response,
+  providerID?: string,
+): Promise<Response> {
   const { text, parsed, error } = await readUpstreamError(response)
   let message =
     (typeof error?.message === 'string' && error.message) ||
@@ -363,7 +366,9 @@ export async function translateUpstreamError(response: Response): Promise<Respon
     /permission_denied|invalid_api_key|api_key_invalid/.test(failure.codes.join(' '))
   ) {
     message +=
-      ' The provider rejected the configured credentials. Check the API key for this provider, or run /connect again.'
+      providerID === '9router'
+        ? ' 9Router requires its API key: copy it from the 9Router dashboard (Settings → API Keys), then run /connect 9router or set NINEROUTER_API_KEY.'
+        : ' The provider rejected the configured credentials. Check the API key for this provider, or run /connect again.'
   }
   const type = contextLengthError
     ? 'invalid_request_error'

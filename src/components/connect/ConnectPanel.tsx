@@ -160,6 +160,7 @@ const BYOK_PROVIDERS = [
   'orcarouter',
   'tokenrouter',
   'opencode-go',
+  '9router',
 ] as const;
 
 function discoverProviders(): ProviderRow[] {
@@ -185,10 +186,18 @@ function discoverProviders(): ProviderRow[] {
 
   const byokRow = (id: string): ProviderRow => {
     const definition = resolveProviderDefinition(id);
-    const connected = hasOpenCodeModelAccessSync({
-      providerID: id,
-      provider: config.providers[id],
-    });
+    // 9Router's local base URL alone is not a credential: `/v1/models` answers
+    // without a key, but inference needs the key from its dashboard.
+    const connected =
+      id === '9router'
+        ? (() => {
+            const connection = getProviderConnectionSync(id);
+            return connection.connected && !connection.local;
+          })()
+        : hasOpenCodeModelAccessSync({
+            providerID: id,
+            provider: config.providers[id],
+          });
     return {
       id,
       name: definition.name,

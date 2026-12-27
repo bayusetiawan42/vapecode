@@ -12,6 +12,7 @@ scripts/release/extract-release-notes.mjs for GitHub release notes.
 
 ## Unreleased
 
+- fix(provider): 9Router no longer fails with `401 Missing API key` without a way to enter the key — `/connect 9router` now opens the API-key panel and saves `providers.9router.options.apiKey`, the Connect list shows 9Router as "API key setup" until a real key is set (local base URL alone no longer counts as connected), and a 401 from 9Router now tells you to copy the key from Settings → API Keys and run `/connect 9router` or set `NINEROUTER_API_KEY`
 - feat(display): thinking blocks are now hidden by default (`hideThinkingBlocks` defaults to true) to keep the transcript clean; add a spinner tip pointing users to `meta+h` (or the `/config` toggle) to show the model's thinking process
 - fix(provider): bucket rotation errors are now short and user-friendly — when every bucket fails the plain translated upstream error is shown (e.g. the 429 rate-limit message) with no bucket streak, cooldown, or `/connect` details appended; rotation itself stays silent
 - fix(provider): 9Router models now use the context window and limits that 9Router publishes at runtime instead of falling back to the 200k default — nested model ids (e.g. `9router/z-zai/glm-5.3-free`) resolve through the discovered metadata, the parser reads both top-level (`context_length`, `max_completion_tokens`) and `capabilities` (`contextWindow`, `maxOutput`) fields plus `thinking_levels`, vision, tools, and temperature flags, and ignores `max_context_length` (the trained cap that overstates the loaded window)

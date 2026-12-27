@@ -761,7 +761,7 @@ export async function handleOpenAIChatRequest(
       'api_error',
     )
   }
-  if (!upstream.ok) return translateUpstreamError(upstream)
+  if (!upstream.ok) return translateUpstreamError(upstream, resolved.providerID)
 
   if (body.stream) {
     const contentType = upstream.headers.get('content-type') ?? ''

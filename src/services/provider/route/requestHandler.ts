@@ -1129,7 +1129,7 @@ export async function handleMessagesRequest(
 
         break
       }
-      if (!upstream.ok) return translateUpstreamError(upstream)
+      if (!upstream.ok) return translateUpstreamError(upstream, resolved.providerID)
       if (!freeAdapt || !hasToolCompat(freeAdapt.toolCompat)) {
         return collapseIfStreamed(upstream, callerWantedStream, signal)
       }
