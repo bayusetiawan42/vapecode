@@ -73,7 +73,7 @@ function classifierResponse(args: { thinking: string; shouldBlock: boolean; reas
       JSON.stringify({
         id: 'chatcmpl-test',
         object: 'chat.completion',
-        model: 'opencode/deepseek-v4.1-flash-free',
+        model: 'openhop/deepseek-v4.1-flash-free',
         choices: [
           {
             index: 0,
@@ -183,10 +183,10 @@ try {
   resetAll()
   {
     const r = permissionSetup.initialPermissionModeFromCLI({ permissionModeCli: undefined, dangerouslySkipPermissions: false })
-    assert.equal(r.mode, 'auto', 'interactive session defaults to auto')
-    assert.equal(autoModeState.isAutoModeActive(), true, 'side effect sets autoModeActive')
+    assert.equal(r.mode, 'default', 'interactive session defaults to no mode (plain default)')
+    assert.equal(autoModeState.isAutoModeActive(), false, 'no-mode default does not activate auto')
   }
-  pass('interactive default is auto')
+  pass('interactive default is no-mode (plain default)')
 
   resetAll()
   state.setIsInteractive(false)
@@ -216,22 +216,22 @@ try {
   writeUserSettings({ permissions: { disableAutoMode: 'disable' } })
   {
     const r = permissionSetup.initialPermissionModeFromCLI({ permissionModeCli: undefined, dangerouslySkipPermissions: false })
-    assert.equal(r.mode, 'default', 'settings disableAutoMode blocks auto')
+    assert.equal(r.mode, 'default', 'settings disableAutoMode keeps plain default')
   }
   resetAll()
   writeUserSettings({ disableAutoMode: 'disable' })
   {
     const r = permissionSetup.initialPermissionModeFromCLI({ permissionModeCli: undefined, dangerouslySkipPermissions: false })
-    assert.equal(r.mode, 'default', 'top-level disableAutoMode blocks auto')
+    assert.equal(r.mode, 'default', 'top-level disableAutoMode keeps plain default')
   }
-  pass('disableAutoMode settings block default auto')
+  pass('disableAutoMode settings keep plain default')
 
   resetAll()
   state.setMainLoopModelOverride('claude-3-5-sonnet-20241022')
   {
     assert.equal(betas.modelSupportsAutoMode('claude-3-5-sonnet-20241022'), false)
     const r = permissionSetup.initialPermissionModeFromCLI({ permissionModeCli: undefined, dangerouslySkipPermissions: false })
-    assert.equal(r.mode, 'default', 'unsupported model falls back to default')
+    assert.equal(r.mode, 'default', 'unsupported model keeps plain default')
   }
   resetAll()
   {
@@ -285,14 +285,14 @@ try {
   writeUserSettings({ permissions: { defaultMode: 'bypassPermissions', disableBypassPermissionsMode: 'disable' } })
   {
     const r = permissionSetup.initialPermissionModeFromCLI({ permissionModeCli: undefined, dangerouslySkipPermissions: false })
-    assert.equal(r.mode, 'auto', 'rejected bypass falls through to default auto resolution')
+    assert.equal(r.mode, 'default', 'rejected bypass falls through to plain default (no-mode)')
     assert.match(r.notification ?? '', /Bypass permissions mode was disabled by settings/)
   }
   resetAll()
   writeUserSettings({ permissions: { disableBypassPermissionsMode: 'disable' } })
   {
     const r = permissionSetup.initialPermissionModeFromCLI({ permissionModeCli: 'bypassPermissions', dangerouslySkipPermissions: false })
-    assert.equal(r.mode, 'auto', 'rejected CLI bypass falls back to auto in interactive sessions')
+    assert.equal(r.mode, 'default', 'rejected CLI bypass falls back to plain default (no-mode)')
     assert.match(r.notification ?? '', /Bypass permissions mode was disabled by settings/)
   }
   pass('bypass-disabled fallthrough + notification')
@@ -587,7 +587,7 @@ try {
     assert.ok(!external.includes('<user_allow_rules_to_replace>'))
     assert.ok(!external.includes('<user_deny_rules_to_replace>'))
     assert.ok(!external.includes('<user_environment_to_replace>'))
-    assert.equal(external.length, 5374)
+    assert.equal(external.length, 5456)
     const rules = yolo.getDefaultExternalAutoModeRules()
     assert.equal(rules.allow.length, 9)
     assert.equal(rules.soft_deny.length, 27)
@@ -650,7 +650,7 @@ try {
     )
     assert.equal(result.shouldBlock, false)
     assert.equal(result.reason, 'read only')
-    assert.equal(result.model, 'opencode/deepseek-v4.1-flash-free')
+    assert.equal(result.model, 'openhop/deepseek-v4.1-flash-free')
     assert.equal(requests.length, 1)
     const body = requests[0].body
     assert.equal(body.temperature, 0)
@@ -658,7 +658,7 @@ try {
     assert.equal(body.reasoning_effort, 'low', 'classifier uses low reasoning effort')
     assert.equal(body.tool_choice.function.name, 'classify_result')
     assert.ok(body.tools.some((t: any) => t.function?.name === 'classify_result'))
-    assert.match(body.messages[0].content, /x-anthropic-billing-header: cc_version=0\.5\.4-opencode\./)
+    assert.match(body.messages[0].content, /x-anthropic-billing-header: cc_version=0\.5\.22\./)
     // block result
     requests = []
     respondWith = classifierResponse({ thinking: 'destructive', shouldBlock: true, reason: 'deletes files' })
@@ -925,7 +925,7 @@ try {
 
   resetAll()
   {
-    process.env.CLAUDE_CODE_AUTO_MODE_MODEL = 'opencode/deepseek-v4.1-flash-free'
+    process.env.CLAUDE_CODE_AUTO_MODE_MODEL = 'openhop/deepseek-v4.1-flash-free'
     respondWith = classifierResponse({ thinking: 'ok', shouldBlock: false, reason: 'ok' })
     const result = await yolo.classifyYoloAction(
       oneUserMessage,
@@ -934,7 +934,7 @@ try {
       autoCtx(),
       signal,
     )
-    assert.equal(result.model, 'opencode/deepseek-v4.1-flash-free')
+    assert.equal(result.model, 'openhop/deepseek-v4.1-flash-free')
   }
   pass('classifier model env override')
 
@@ -969,7 +969,7 @@ try {
   resetAll()
   {
     // Env override still wins over the threaded session model.
-    process.env.CLAUDE_CODE_AUTO_MODE_MODEL = 'opencode/deepseek-v4.1-flash-free'
+    process.env.CLAUDE_CODE_AUTO_MODE_MODEL = 'openhop/deepseek-v4.1-flash-free'
     respondWith = classifierResponse({ thinking: 'ok', shouldBlock: false, reason: 'ok' })
     const result = await yolo.classifyYoloAction(
       oneUserMessage,
@@ -979,7 +979,7 @@ try {
       signal,
       'opencode/muse-ember-1.1-free',
     )
-    assert.equal(result.model, 'opencode/deepseek-v4.1-flash-free', 'env model beats session model')
+    assert.equal(result.model, 'openhop/deepseek-v4.1-flash-free', 'env model beats session model')
     assert.equal(requests.length, 1)
     assert.equal(requests[0].body.model, 'deepseek-v4.1-flash-free')
   }
@@ -997,7 +997,7 @@ try {
       signal,
     )
     assert.equal(result.model, modelUtil.getMainLoopModel(), 'falls back to getMainLoopModel() chain')
-    assert.equal(result.model, 'opencode/deepseek-v4.1-flash-free')
+    assert.equal(result.model, 'openhop/deepseek-v4.1-flash-free')
   }
   pass('classifier falls back to getMainLoopModel() without session model')
 
@@ -1062,13 +1062,13 @@ const server = createServer((req, res) => {
     res.writeHead(200, { 'content-type': 'application/json' })
     if (mode === 'tool') {
       res.end(JSON.stringify({
-        id: 'chatcmpl-ant', object: 'chat.completion', model: 'opencode/deepseek-v4.1-flash-free',
+        id: 'chatcmpl-ant', object: 'chat.completion', model: 'openhop/deepseek-v4.1-flash-free',
         choices: [{ index: 0, message: { role: 'assistant', content: null, tool_calls: [{ id: 'c1', type: 'function', function: { name: 'classify_result', arguments: JSON.stringify({ thinking: 'ok', shouldBlock: false, reason: 'ok' }) } }] }, finish_reason: 'tool_calls' }],
         usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
       }))
     } else {
       res.end(JSON.stringify({
-        id: 'chatcmpl-xml', object: 'chat.completion', model: 'opencode/deepseek-v4.1-flash-free',
+        id: 'chatcmpl-xml', object: 'chat.completion', model: 'openhop/deepseek-v4.1-flash-free',
         choices: [{ index: 0, message: { role: 'assistant', content: xmlText }, finish_reason: 'stop' }],
         usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
       }))
@@ -1271,7 +1271,7 @@ server.on('request', (req, res) => {
     const text = callIdx === 1 ? '<block>yes</block>' : '<block>no</block>'
     res.writeHead(200, { 'content-type': 'application/json' })
     res.end(JSON.stringify({
-      id: 'chatcmpl-both', object: 'chat.completion', model: 'opencode/deepseek-v4.1-flash-free',
+      id: 'chatcmpl-both', object: 'chat.completion', model: 'openhop/deepseek-v4.1-flash-free',
       choices: [{ index: 0, message: { role: 'assistant', content: text }, finish_reason: 'stop' }],
       usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
     }))
@@ -1291,7 +1291,7 @@ assert.equal(r.stage, 'thinking')
 // 6. GrowthBook tengu_auto_mode_config.model is ignored: the classifier uses
 // the current session model at low reasoning effort.
 gbOverride({ tengu_auto_mode_config: { enabled: 'enabled', model: 'claude-opus-4-6[1m]', twoStageClassifier: true } })
-state.setMainLoopModelOverride('opencode/deepseek-v4.1-flash-free')
+state.setMainLoopModelOverride('openhop/deepseek-v4.1-flash-free')
 requests = []
 callIdx = 5
 r = await yolo.classifyYoloAction(
@@ -1301,7 +1301,7 @@ r = await yolo.classifyYoloAction(
   ctx,
   new AbortController().signal,
 )
-assert.equal(r.model, 'opencode/deepseek-v4.1-flash-free', 'GB model ignored; session model used')
+assert.equal(r.model, 'openhop/deepseek-v4.1-flash-free', 'GB model ignored; session model used')
 assert.equal(r.shouldBlock, false)
 assert.equal(requests.length, 1)
 assert.notEqual(requests[0].model, 'claude-opus-4-6')

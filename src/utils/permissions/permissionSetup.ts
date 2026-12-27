@@ -752,8 +752,7 @@ export function initialPermissionModeFromCLI({
     | undefined
   // 2.1.341: honor a top-level "defaultMode" (managed/user settings) the
   // same way nested permissions.defaultMode is honored. Without this,
-  // "defaultMode": "default" at the top level was ignored and sessions
-  // fell through to the interactive auto-default below.
+  // "defaultMode": "default" at the top level was ignored.
   if (!settingsDefaultMode) {
     const topLevelMode = (settings as { defaultMode?: unknown }).defaultMode
     if (typeof topLevelMode === 'string' && topLevelMode) {
@@ -829,20 +828,12 @@ export function initialPermissionModeFromCLI({
   }
 
   if (!result) {
-    // Vapecode: official Claude Code 2.1.283+ starts interactive terminal and
-    // VS Code sessions in auto mode by default, falling back to manual
-    // ('default') when auto is unavailable. -p, Agent SDK and remote sessions
-    // keep 'default'.
-    let autoDefault = false
-    if (feature('TRANSCRIPT_CLASSIFIER')) {
-      autoDefault =
-        getIsInteractive() &&
-        !isEnvTruthy(process.env.CLAUDE_CODE_REMOTE) &&
-        !isAutoModeDisabledBySettings() &&
-        !autoModeCircuitBrokenSync &&
-        modelSupportsAutoMode(getMainLoopModel())
-    }
-    result = { mode: autoDefault ? 'auto' : 'default', notification }
+    // Vapecode: no implicit mode. Interactive sessions start in plain
+    // 'default' (no permission mode selected) unless the user asked for
+    // one explicitly (--permission-mode, --dangerously-skip-permissions,
+    // or a trusted settings defaultMode above). Auto mode is available
+    // via those explicit paths and via Shift+Tab, never as the default.
+    result = { mode: 'default', notification }
   }
 
   if (feature('TRANSCRIPT_CLASSIFIER') && result.mode === 'auto') {
