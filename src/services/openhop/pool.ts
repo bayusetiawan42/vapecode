@@ -61,6 +61,8 @@ export interface PooledEgress {
   verifiedAt: number
   lastUsedAt?: number
   burnedAt?: number
+  /** Provider-supplied reset instant for this burn, when known. */
+  burnedResetAt?: number
   healthy: boolean
   failCount: number
 }
@@ -176,6 +178,9 @@ function sanitizeEntry(raw: any): PooledEgress | undefined {
   if (typeof raw.colo === 'string' && raw.colo) entry.colo = raw.colo
   if (Number.isFinite(raw.lastUsedAt)) entry.lastUsedAt = Number(raw.lastUsedAt)
   if (Number.isFinite(raw.burnedAt)) entry.burnedAt = Number(raw.burnedAt)
+  if (Number.isFinite(raw.burnedResetAt) && Number(raw.burnedResetAt) > 0) {
+    entry.burnedResetAt = Number(raw.burnedResetAt)
+  }
   return entry
 }
 
@@ -220,8 +225,13 @@ export async function savePool(entries: PooledEgress[]): Promise<void> {
   }
 }
 
+export function burnedResetAtForEntry(entry: PooledEgress): number | undefined {
+  return entry.burnedResetAt ?? (entry.burnedAt !== undefined ? nextDailyResetAt(entry.burnedAt) : undefined)
+}
+
 function isEntryBurned(entry: PooledEgress, now: number = Date.now()): boolean {
-  if (entry.burnedAt !== undefined && now < nextDailyResetAt(entry.burnedAt)) return true
+  const resetAt = burnedResetAtForEntry(entry)
+  if (resetAt !== undefined && now < resetAt) return true
   return isBurnedBlock(entry.block, now)
 }
 
@@ -562,8 +572,10 @@ export async function mineEgress(endpoint?: string): Promise<PooledEgress | unde
       const existing = pool[existingIndex]
       const merged: PooledEgress = { ...existing, ...fresh }
       if (existing.lastUsedAt !== undefined) merged.lastUsedAt = existing.lastUsedAt
-      if (existing.burnedAt !== undefined && now < nextDailyResetAt(existing.burnedAt)) {
+      const existingResetAt = burnedResetAtForEntry(existing)
+      if (existing.burnedAt !== undefined && existingResetAt !== undefined && now < existingResetAt) {
         merged.burnedAt = existing.burnedAt
+        if (existing.burnedResetAt !== undefined) merged.burnedResetAt = existing.burnedResetAt
       }
       pool[existingIndex] = merged
       await savePool(pool)
@@ -714,19 +726,27 @@ export async function refillPool(): Promise<PooledEgress[]> {
   }
 }
 
-export async function markPoolEntryBurned(block: string): Promise<void> {
+export async function markPoolEntryBurned(
+  block: string,
+  resetAt?: number,
+  burnedAt: number = Date.now(),
+): Promise<void> {
   try {
     const key = normalizeEgressBlock(block)
     if (!key) return
-    const now = Date.now()
+    const now = burnedAt
+    const providerReset = resetAt !== undefined && Number.isFinite(resetAt) && resetAt > 0
+      ? Math.floor(resetAt)
+      : undefined
     const pool = loadPoolSync()
     let changed = false
     for (const entry of pool) {
       if (entry.block !== key) continue
       entry.burnedAt = now
+      if (providerReset !== undefined) entry.burnedResetAt = providerReset
       changed = true
     }
-    markBurnedBlock(key, now)
+    markBurnedBlock(key, now, providerReset)
     if (changed) await savePool(pool)
   } catch {
     // Never throw to callers.
@@ -797,7 +817,8 @@ export async function reviveExpiredPoolBurns(
     const candidates: PooledEgress[] = []
     for (const entry of pool) {
       if (entry.burnedAt === undefined) continue
-      if (now < nextDailyResetAt(entry.burnedAt)) continue
+      const resetAt = burnedResetAtForEntry(entry)
+      if (resetAt === undefined || now < resetAt) continue
       if (isBurnedBlock(entry.block, now)) continue
       candidates.push(entry)
     }
@@ -815,6 +836,7 @@ export async function reviveExpiredPoolBurns(
       if (!pool.includes(current)) continue
       const originalBlock = current.block
       delete current.burnedAt
+      delete current.burnedResetAt
       cleared.push(originalBlock)
       changed = true
       const probedBlock = identity ? normalizeEgressBlock(identity.address) : ''
@@ -851,6 +873,7 @@ export async function reviveExpiredPoolBurns(
       if (!pool.includes(candidate) || candidate.burnedAt === undefined) continue
       const originalBlock = candidate.block
       delete candidate.burnedAt
+      delete candidate.burnedResetAt
       cleared.push(originalBlock)
       changed = true
     }

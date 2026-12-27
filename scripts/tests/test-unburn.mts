@@ -1,8 +1,11 @@
 // Daily unburn behavior for the shared burned ledger and mined pool.
-// The ledger timestamps are fabricated around the code's 00:05 UTC reset so
-// the test is deterministic at any wall-clock time. Pool revival uses a
-// local SOCKS5 stub whose trace answer names the expired block, proving the
-// endpoint is readmitted only after live verification.
+// Legacy numeric timestamps are fabricated around the local 00:05 UTC
+// fallback so the test is deterministic at any wall-clock time. Provider
+// records carry an explicit resetAt and must win over that fallback: a
+// block whose provider reset is still in the future stays burned even
+// after the local boundary. Pool revival uses a local SOCKS5 stub whose
+// trace answer names the expired block, proving the endpoint is
+// readmitted only after live verification.
 import assert from 'node:assert/strict'
 import { createServer as createHttpServer } from 'node:http'
 import { createConnection, createServer, type Server, type Socket } from 'node:net'
@@ -25,12 +28,15 @@ const todayReset = Date.UTC(2026, 11, 27, 0, 5, 0)
 assert.equal(todayReset, Date.UTC(2026, 11, 27, 0, 0, 0) + RESET_OFFSET_MS)
 const expiredBlock = '2a09:bac5:d560:015f::'
 const activeBlock = '2a09:bac5:d561:101e::'
+const providerFutureBlock = '2a09:bac5:d567:1028::'
+const providerFutureResetAt = now + 3_600_000
 const burnedPath = join(stateDir, 'openhop-burned.json')
 writeFileSync(
   burnedPath,
   JSON.stringify({
     [expiredBlock]: now - DAY_MS,
     [activeBlock]: now,
+    [providerFutureBlock]: { at: now - DAY_MS, resetAt: providerFutureResetAt },
   }),
 )
 
@@ -39,19 +45,80 @@ const pool = await import('../../src/services/openhop/pool.ts')
 const broker = await import('../../src/services/openhop/broker.ts')
 
 try {
-  // The time predicate already treats yesterday's burn as fresh quota.
+  // Provider reset extraction mirrors the OpenCode shapes: free-limit
+  // responses carry Retry-After; budget responses carry metadata.resetsAt
+  // (also inside Google ErrorInfo details).
+  assert.equal(
+    identity.providerResetAtFromResponse({
+      burnedAt: now,
+      headers: { 'retry-after': '3600' },
+      body: { error: { type: 'FreeUsageLimitError' } },
+    }),
+    now + 3_600_000,
+  )
+  assert.equal(
+    identity.providerResetAtFromResponse({
+      burnedAt: now,
+      body: {
+        error: { type: 'BudgetLimitError' },
+        metadata: { coverage: 'all', resetsAt: '2026-11-01T00:00:00.000Z' },
+      },
+    }),
+    Date.parse('2026-11-01T00:00:00.000Z'),
+  )
+  assert.equal(
+    identity.providerResetAtFromResponse({
+      burnedAt: now,
+      body: {
+        error: {
+          code: 429,
+          status: 'RESOURCE_EXHAUSTED',
+          details: [
+            {
+              '@type': 'type.googleapis.com/google.rpc.ErrorInfo',
+              reason: 'BudgetLimitError',
+              metadata: { coverage: 'all', resetsAt: '2026-11-01T00:00:00.000Z' },
+            },
+          ],
+        },
+      },
+    }),
+    Date.parse('2026-11-01T00:00:00.000Z'),
+  )
+  assert.equal(
+    identity.providerResetAtFromResponse({
+      burnedAt: now,
+      headers: new Headers({ 'retry-after': new Date(now + 7_200_000).toUTCString() }),
+    }),
+    now + 7_200_000,
+  )
+
+  // The time predicate already treats yesterday's legacy burn as fresh, but
+  // the provider-reset entry stays burned until its own reset instant.
   assert.equal(identity.isBurnedBlock(expiredBlock, now), false)
   assert.equal(identity.isBurnedBlock(activeBlock, now), true)
-  assert.equal(identity.burnedBlockCount(now), 1)
+  assert.equal(identity.isBurnedBlock(providerFutureBlock, now), true)
+  assert.equal(identity.burnedBlockCount(now), 2)
 
   // The sweep is the durable half: expired entries leave the shared file,
-  // active entries remain, and no rewrite resurrects the expired block.
+  // active and provider-future entries remain with their reset intact.
   const swept = identity.sweepExpiredBurnedBlocks(now)
   assert.deepEqual(swept, [expiredBlock])
   const persisted = JSON.parse(readFileSync(burnedPath, 'utf8'))
   assert.equal(persisted[expiredBlock], undefined)
   assert.equal(persisted[activeBlock], now)
+  assert.deepEqual(persisted[providerFutureBlock], {
+    at: now - DAY_MS,
+    resetAt: providerFutureResetAt,
+  })
   assert.deepEqual(identity.sweepExpiredBurnedBlocks(now), [])
+
+  // Once the provider instant passes, that same entry unburns and sweeps.
+  assert.equal(identity.isBurnedBlock(providerFutureBlock, providerFutureResetAt), false)
+  assert.deepEqual(identity.sweepExpiredBurnedBlocks(providerFutureResetAt), [
+    providerFutureBlock,
+  ])
+  assert.equal(JSON.parse(readFileSync(burnedPath, 'utf8'))[providerFutureBlock], undefined)
 
   // A peer-style merge of the old snapshot must not sneak the expired block
   // back as an active burn; the broker ledger response filters it as well.
@@ -61,6 +128,7 @@ try {
   const brokerLedger = await client.getLedger()
   assert.equal(brokerLedger[expiredBlock], undefined)
   assert.equal(brokerLedger[activeBlock], now)
+  assert.equal(brokerLedger[providerFutureBlock], undefined)
 
   // Pool revival: an expired burnedAt is cleared, but the endpoint is only
   // marked healthy after a live trace proves it is still on that block.
@@ -153,13 +221,20 @@ try {
   assert(address && typeof address === 'object')
   const endpoint = `127.0.0.1:${address.port}`
   try {
+    // Pool revival probes with real deadlines, so its timestamps use the
+    // real clock: burned yesterday, reset already in the past. The ledger
+    // above uses the fabricated instant; mixing the two would put the
+    // revival deadline in the past before the first probe.
+    const realNow = Date.now()
+    const realResetAt = realNow - 60_000
     await pool.savePool([
       {
         endpoint,
         block: expiredBlock,
         address: '2a09:bac5:d560:015f::1',
-        verifiedAt: now - DAY_MS,
-        burnedAt: now - DAY_MS,
+        verifiedAt: realNow - DAY_MS,
+        burnedAt: realNow - DAY_MS,
+        burnedResetAt: realResetAt,
         healthy: true,
         failCount: 2,
       },
@@ -167,8 +242,8 @@ try {
         endpoint: '127.0.0.1:9',
         block: activeBlock,
         address: '2a09:bac5:d561:101e::1',
-        verifiedAt: now - DAY_MS,
-        burnedAt: now,
+        verifiedAt: realNow - DAY_MS,
+        burnedAt: realNow,
         healthy: true,
         failCount: 0,
       },
@@ -176,7 +251,7 @@ try {
     // Before revival, the expired entry is already not counted burned by
     // time, but its stored marker remains until maintenance runs.
     assert.equal(pool.poolSummary().burned, 1)
-    const revival = await pool.reviveExpiredPoolBurns(now)
+    const revival = await pool.reviveExpiredPoolBurns(realNow)
     assert.deepEqual(revival.revived, [expiredBlock])
     assert.deepEqual(revival.cleared, [expiredBlock])
     assert.equal(revival.probed, 1)
@@ -184,12 +259,13 @@ try {
     const revived = entries.find(entry => entry.block === expiredBlock)
     assert(revived)
     assert.equal(revived.burnedAt, undefined)
+    assert.equal(revived.burnedResetAt, undefined)
     assert.equal(revived.healthy, true)
     assert.equal(revived.failCount, 0)
     assert.equal(revived.address, '2a09:bac5:d560:015f::593:34')
     const stillBurned = entries.find(entry => entry.block === activeBlock)
     assert(stillBurned)
-    assert.equal(stillBurned.burnedAt, now)
+    assert.equal(stillBurned.burnedAt, realNow)
     assert.equal(pool.poolSummary().burned, 1)
   } finally {
     traceServer.close()

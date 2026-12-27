@@ -143,15 +143,156 @@ export function isCloudflareAddress(address: string): boolean {
   return /^(104\.28\.|172\.64\.|162\.159\.)/.test(lower)
 }
 
-/** When a burnt block is worth trying again: just after OpenCode's daily reset. */
+/**
+ * Fallback daily boundary used only when a burn carries no provider reset.
+ * Provider responses are the source of truth: OpenCode's free-limit path
+ * surfaces `Retry-After` (see `packages/core/src/session/to-session-error.ts`
+ * and its tests), while budget-limit errors carry `metadata.resetsAt`.
+ * Vapecode stores that provider timestamp per block; this helper remains
+ * for legacy numeric ledger entries and responses with neither signal.
+ */
 export function nextDailyResetAt(now: number = Date.now()): number {
   const seconds = Math.floor(now / 1000)
   const reset = Math.floor(seconds / 86400) * 86400 + RESET_OFFSET_SECONDS
   return (seconds >= reset ? reset + 86400 : reset) * 1000
 }
 
+/** Extract an absolute provider reset instant from headers/body on a burn. */
+export function providerResetAtFromResponse(input: {
+  headers?: Headers | Record<string, string | null | undefined>
+  body?: unknown
+  burnedAt?: number
+}): number | undefined {
+  const burnedAt = input.burnedAt ?? Date.now()
+  const header = (name: string): string | undefined => {
+    const headers: any = input.headers
+    if (!headers) return undefined
+    if (typeof headers.get === 'function') return headers.get(name) ?? undefined
+    return headers[name] ?? headers[name.toLowerCase()] ?? undefined
+  }
+  const retryAfter = header('retry-after')?.trim()
+  if (retryAfter) {
+    if (/^\d+(?:\.\d+)?$/.test(retryAfter)) {
+      const seconds = Number(retryAfter)
+      if (Number.isFinite(seconds) && seconds >= 0) {
+        return Math.floor(burnedAt + seconds * 1000)
+      }
+    } else {
+      const parsed = Date.parse(retryAfter)
+      if (Number.isFinite(parsed)) return parsed
+    }
+  }
+
+  const candidates: unknown[] = []
+  const visit = (value: unknown, depth: number): void => {
+    if (depth > 5 || value === null || value === undefined) return
+    if (typeof value === 'string') {
+      try {
+        visit(JSON.parse(value), depth + 1)
+      } catch {
+        // Plain text carries no structured reset field.
+      }
+      return
+    }
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item, depth + 1)
+      return
+    }
+    if (typeof value !== 'object') return
+    const record = value as Record<string, unknown>
+    for (const key of ['resetsAt', 'resetAt', 'reset_at', 'resetTime', 'reset']) {
+      if (record[key] !== undefined) candidates.push(record[key])
+    }
+    for (const nested of [record.error, record.metadata, record.details, record.response]) {
+      visit(nested, depth + 1)
+    }
+  }
+  visit(input.body, 0)
+  for (const candidate of candidates) {
+    const parsed = parseProviderTimestamp(candidate)
+    if (parsed !== undefined) return parsed
+  }
+  return undefined
+}
+
+function parseProviderTimestamp(value: unknown): number | undefined {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+    // Provider APIs use either epoch seconds (unknown here) or ISO strings.
+    // A value already plausibly in milliseconds is used as-is; smaller
+    // values are treated as seconds only when they look like a modern
+    // epoch (2001..2286), which avoids accepting counts/durations.
+    if (value >= 1_000_000_000_000) return Math.floor(value)
+    if (value >= 1_000_000_000 && value < 10_000_000_000) return Math.floor(value * 1000)
+    return undefined
+  }
+  if (typeof value === 'string' && value.trim()) {
+    const trimmed = value.trim()
+    if (/^\d+(?:\.\d+)?$/.test(trimmed)) return parseProviderTimestamp(Number(trimmed))
+    const parsed = Date.parse(trimmed)
+    return Number.isFinite(parsed) ? parsed : undefined
+  }
+  return undefined
+}
+
+export interface BurnedBlockRecord {
+  at: number
+  resetAt?: number
+}
+
+export type BurnedLedgerEntry = number | BurnedBlockRecord
+
 interface BurnedLedger {
-  [block: string]: number
+  [block: string]: BurnedBlockRecord
+}
+
+function normalizeBurnedEntry(value: unknown): BurnedBlockRecord | undefined {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+    return { at: Math.floor(value) }
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const record = value as Record<string, unknown>
+  const atRaw = record.at ?? record.burnedAt ?? record.timestamp
+  const resetRaw = record.resetAt ?? record.resetsAt ?? record.reset_at
+  const at = typeof atRaw === 'number' && Number.isFinite(atRaw) && atRaw > 0
+    ? Math.floor(atRaw)
+    : typeof atRaw === 'string'
+      ? parseProviderTimestamp(atRaw)
+      : undefined
+  if (at === undefined) return undefined
+  const resetAt = typeof resetRaw === 'number' || typeof resetRaw === 'string'
+    ? parseProviderTimestamp(resetRaw)
+    : undefined
+  return resetAt === undefined ? { at } : { at, resetAt }
+}
+
+function burnedExpiry(record: BurnedBlockRecord): number {
+  return record.resetAt ?? nextDailyResetAt(record.at)
+}
+
+function serializeBurnedEntry(record: BurnedBlockRecord): BurnedLedgerEntry {
+  return record.resetAt === undefined ? record.at : { at: record.at, resetAt: record.resetAt }
+}
+
+function mergeBurnedRecord(
+  target: BurnedLedger,
+  block: string,
+  record: BurnedBlockRecord,
+): boolean {
+  const current = target[block]
+  if (!current) {
+    target[block] = record
+    return true
+  }
+  let changed = false
+  if (record.at > current.at) {
+    current.at = record.at
+    changed = true
+  }
+  if (record.resetAt !== undefined && (current.resetAt === undefined || record.resetAt > current.resetAt)) {
+    current.resetAt = record.resetAt
+    changed = true
+  }
+  return changed
 }
 
 let ledger: BurnedLedger | undefined
@@ -167,11 +308,12 @@ function readLedgerFromDisk(target: BurnedLedger): void {
     if (!existsSync(path)) return
     const parsed = JSON.parse(readFileSync(path, 'utf8'))
     if (parsed && typeof parsed === 'object') {
-      for (const [rawBlock, at] of Object.entries(parsed)) {
-        if (typeof at !== 'number' || !Number.isFinite(at)) continue
+      for (const [rawBlock, value] of Object.entries(parsed)) {
+        const record = normalizeBurnedEntry(value)
+        if (!record) continue
         const block = normalizeEgressBlock(rawBlock)
         if (!block) continue
-        if (target[block] === undefined || at > target[block]) target[block] = at
+        mergeBurnedRecord(target, block, record)
       }
     }
   } catch {
@@ -226,9 +368,9 @@ function saveLedger(refreshFromDisk = true): void {
     // its mtime refresh would resurrect exactly what the clear removes.
     const merged = refreshFromDisk ? loadLedger() : (ledger ?? (ledger = {}))
     const now = Date.now()
-    const entries = Object.entries(merged).filter(
-      ([, at]) => now - at < BURN_KEEP_SECONDS * 1000,
-    )
+    const entries = Object.entries(merged)
+      .filter(([, record]) => now - record.at < BURN_KEEP_SECONDS * 1000)
+      .map(([block, record]) => [block, serializeBurnedEntry(record)] as const)
     writeFileSync(burnedFile(), JSON.stringify(Object.fromEntries(entries)))
     ledgerMtimeMs = ledgerFileMtimeMs()
     ledgerLastCheckedAt = Date.now()
@@ -243,18 +385,33 @@ function saveLedger(refreshFromDisk = true): void {
 export function isBurnedBlock(block: string, now: number = Date.now()): boolean {
   const key = normalizeEgressBlock(block)
   if (!key) return false
-  const at = loadLedger()[key]
-  if (at === undefined) return false
-  return now < nextDailyResetAt(at)
+  const record = loadLedger()[key]
+  if (!record) return false
+  return now < burnedExpiry(record)
 }
 
-export function markBurnedBlock(block: string, now: number = Date.now()): void {
+export function markBurnedBlock(
+  block: string,
+  now: number = Date.now(),
+  resetAt?: number,
+): void {
   const key = normalizeEgressBlock(block)
   if (!key) return
   const current = loadLedger()
-  const at = current[key]
-  if (at !== undefined && now < nextDailyResetAt(at)) return
-  current[key] = now
+  const existing = current[key]
+  if (existing && now < burnedExpiry(existing)) return
+  const providerReset = resetAt !== undefined && Number.isFinite(resetAt) && resetAt > 0
+    ? Math.floor(resetAt)
+    : undefined
+  const next: BurnedBlockRecord = providerReset === undefined
+    ? { at: now }
+    : { at: now, resetAt: providerReset }
+  if (!existing) {
+    current[key] = next
+  } else {
+    existing.at = now
+    if (providerReset !== undefined) existing.resetAt = providerReset
+  }
   saveLedger()
 }
 
@@ -262,8 +419,8 @@ export function burnedBlockCount(now: number = Date.now()): number {
   // Single pass over the in-memory ledger (keys are already normalized at
   // write time): no per-key isBurnedBlock re-entry or re-normalization.
   let count = 0
-  for (const at of Object.values(loadLedger())) {
-    if (now < nextDailyResetAt(at)) count += 1
+  for (const record of Object.values(loadLedger())) {
+    if (now < burnedExpiry(record)) count += 1
   }
   return count
 }
@@ -283,7 +440,7 @@ export function burnedBlockCount(now: number = Date.now()): number {
 export function sweepExpiredBurnedBlocks(now: number = Date.now()): string[] {
   const current = loadLedger()
   const expired = Object.entries(current)
-    .filter(([, at]) => now >= nextDailyResetAt(at))
+    .filter(([, record]) => now >= burnedExpiry(record))
     .map(([block]) => block)
   if (expired.length === 0) return []
 
@@ -298,7 +455,8 @@ export function sweepExpiredBurnedBlocks(now: number = Date.now()): string[] {
     readLedgerFromDisk(disk)
     let removedFromDisk = false
     for (const block of expired) {
-      if (disk[block] !== undefined && now >= nextDailyResetAt(disk[block])) {
+      const record = disk[block]
+      if (record && now >= burnedExpiry(record)) {
         delete disk[block]
         removedFromDisk = true
       }
@@ -306,14 +464,19 @@ export function sweepExpiredBurnedBlocks(now: number = Date.now()): string[] {
     // Include active in-memory burns not yet on disk, but never expired
     // snapshots: the lock excludes concurrent writers, and the disk read
     // above is the freshest shared state.
-    for (const [block, at] of Object.entries(current)) {
-      if (now < nextDailyResetAt(at) && (disk[block] === undefined || at > disk[block])) {
-        disk[block] = at
-      }
+    for (const [block, record] of Object.entries(current)) {
+      if (now < burnedExpiry(record)) mergeBurnedRecord(disk, block, { ...record })
     }
     if (removedFromDisk) {
       mkdirSync(openHopStateDir(), { recursive: true })
-      writeFileSync(burnedFile(), JSON.stringify(disk))
+      writeFileSync(
+        burnedFile(),
+        JSON.stringify(
+          Object.fromEntries(
+            Object.entries(disk).map(([block, record]) => [block, serializeBurnedEntry(record)]),
+          ),
+        ),
+      )
       ledger = disk
       ledgerMtimeMs = ledgerFileMtimeMs()
       ledgerLastCheckedAt = Date.now()
@@ -347,14 +510,12 @@ export function mergeBurnedBlocks(entries: Record<string, unknown>): void {
   if (!entries || typeof entries !== 'object') return
   const current = loadLedger()
   let changed = false
-  for (const [rawBlock, at] of Object.entries(entries)) {
-    if (typeof at !== 'number' || !Number.isFinite(at) || at <= 0) continue
+  for (const [rawBlock, value] of Object.entries(entries)) {
+    const record = normalizeBurnedEntry(value)
+    if (!record) continue
     const block = normalizeEgressBlock(rawBlock)
     if (!block) continue
-    if (current[block] === undefined || at > current[block]) {
-      current[block] = at
-      changed = true
-    }
+    if (mergeBurnedRecord(current, block, record)) changed = true
   }
   if (changed) saveLedger()
 }

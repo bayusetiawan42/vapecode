@@ -4,7 +4,14 @@ import { createServer, request as httpRequest, type IncomingMessage, type Server
 import type { Socket } from 'node:net'
 import { join } from 'node:path'
 import { tryAcquirePidFileLock } from './fileLock.js'
-import { markBurnedBlock, nextDailyResetAt, normalizeEgressBlock, openHopStateDir } from './identity.js'
+import {
+  markBurnedBlock,
+  nextDailyResetAt,
+  normalizeEgressBlock,
+  openHopStateDir,
+  type BurnedBlockRecord,
+  type BurnedLedgerEntry,
+} from './identity.js'
 
 /**
  * Shared-state broker for OpenHop egress rotation.
@@ -85,8 +92,8 @@ export interface OpenHopBrokerClient {
   health(): Promise<OpenHopBrokerHealth>
   acquireRotationLock(holder: string, ttlMs?: number, fencingToken?: number): Promise<OpenHopRotationLock>
   releaseRotationLock(holder: string, fencingToken?: number): Promise<void>
-  getLedger(): Promise<Record<string, number>>
-  markBurned(block: string, at?: number): Promise<void>
+  getLedger(): Promise<Record<string, BurnedLedgerEntry>>
+  markBurned(block: string, at?: number, resetAt?: number): Promise<void>
   reportIdentity(identity: OpenHopBrokerReportIdentity): Promise<void>
   getIdentity(): Promise<OpenHopBrokerIdentity | undefined>
   reportEvent(event: OpenHopBrokerEventInput): Promise<void>
@@ -208,16 +215,70 @@ function releaseBrokerLock(): void {
   brokerLockRelease = undefined
 }
 
-function readLocalLedger(): Record<string, number> {
-  const ledger: Record<string, number> = {}
+function normalizeBrokerEntry(value: unknown): BurnedBlockRecord | undefined {
+  if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
+    return { at: Math.floor(value) }
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const record = value as Record<string, unknown>
+  const at = typeof record.at === 'number' && Number.isFinite(record.at) && record.at > 0
+    ? Math.floor(record.at)
+    : undefined
+  if (at === undefined) return undefined
+  const resetAt = typeof record.resetAt === 'number' && Number.isFinite(record.resetAt) && record.resetAt > 0
+    ? Math.floor(record.resetAt)
+    : undefined
+  return resetAt === undefined ? { at } : { at, resetAt }
+}
+
+function mergeBrokerRecord(
+  ledger: Record<string, BurnedBlockRecord>,
+  block: string,
+  record: BurnedBlockRecord,
+): boolean {
+  const current = ledger[block]
+  if (!current) {
+    ledger[block] = { ...record }
+    return true
+  }
+  let changed = false
+  if (record.at > current.at) {
+    current.at = record.at
+    changed = true
+  }
+  if (record.resetAt !== undefined && (current.resetAt === undefined || record.resetAt > current.resetAt)) {
+    current.resetAt = record.resetAt
+    changed = true
+  }
+  return changed
+}
+
+function serializeBrokerLedger(
+  ledger: Record<string, BurnedBlockRecord>,
+): Record<string, BurnedLedgerEntry> {
+  return Object.fromEntries(
+    Object.entries(ledger).map(([block, record]) => [
+      block,
+      record.resetAt === undefined ? record.at : { at: record.at, resetAt: record.resetAt },
+    ]),
+  )
+}
+
+function brokerBurnExpiry(record: BurnedBlockRecord): number {
+  return record.resetAt ?? nextDailyResetAt(record.at)
+}
+
+function readLocalLedger(): Record<string, BurnedBlockRecord> {
+  const ledger: Record<string, BurnedBlockRecord> = {}
   try {
     const parsed = JSON.parse(readFileSync(burnedPath(), 'utf8'))
     if (!parsed || typeof parsed !== 'object') return ledger
-    for (const [rawBlock, at] of Object.entries(parsed)) {
-      if (typeof at !== 'number' || !Number.isFinite(at)) continue
+    for (const [rawBlock, value] of Object.entries(parsed)) {
+      const record = normalizeBrokerEntry(value)
+      if (!record) continue
       const block = normalizeEgressBlock(rawBlock)
       if (!block) continue
-      if (ledger[block] === undefined || at > ledger[block]) ledger[block] = at
+      mergeBrokerRecord(ledger, block, record)
     }
   } catch {
     // A corrupt ledger only costs one extra rotation.
@@ -233,12 +294,13 @@ function burnedPathMtimeMs(): number {
   }
 }
 
-function pruneLedger(ledger: Record<string, number>, now: number = Date.now()): void {
-  for (const [block, at] of Object.entries(ledger)) {
-    // Daily-expired entries are unburned even though identity.ts may retain
-    // them for up to three days as historical evidence. Keeping them in the
-    // broker's authoritative response would resurrect them in clients.
-    if (now - at >= BURN_KEEP_MS || now >= nextDailyResetAt(at)) delete ledger[block]
+function pruneLedger(ledger: Record<string, BurnedBlockRecord>, now: number = Date.now()): void {
+  for (const [block, record] of Object.entries(ledger)) {
+    // Expired entries are unburned even though identity.ts may retain
+    // legacy numeric entries for up to three days as historical evidence.
+    // Keeping them in the broker's authoritative response would resurrect
+    // them in clients. Provider reset timestamps win when present.
+    if (now - record.at >= BURN_KEEP_MS || now >= brokerBurnExpiry(record)) delete ledger[block]
   }
 }
 
@@ -388,7 +450,7 @@ const brokerSockets = new Set<Socket>()
 
 let rotationLease: RotationLease | undefined
 let rotationFencingCounter = 0
-let brokerLedger: Record<string, number> = {}
+let brokerLedger: Record<string, BurnedBlockRecord> = {}
 let brokerIdentity: OpenHopBrokerIdentity | undefined
 const statsRing: OpenHopBrokerEvent[] = []
 const statsCounters: Record<string, number> = {}
@@ -409,10 +471,8 @@ function mergeDiskLedgerIntoBroker(): void {
   const mtime = burnedPathMtimeMs()
   if (mtime === brokerLedgerDiskMtimeMs) return
   brokerLedgerDiskMtimeMs = mtime
-  for (const [block, at] of Object.entries(readLocalLedger())) {
-    if (brokerLedger[block] === undefined || at > brokerLedger[block]) {
-      brokerLedger[block] = at
-    }
+  for (const [block, record] of Object.entries(readLocalLedger())) {
+    mergeBrokerRecord(brokerLedger, block, record)
   }
 }
 
@@ -428,7 +488,7 @@ function persistBrokerLedger(): void {
     brokerLedgerDiskMtimeMs = 0
     mergeDiskLedgerIntoBroker()
     pruneLedger(brokerLedger)
-    writeFileSync(burnedPath(), JSON.stringify(brokerLedger))
+    writeFileSync(burnedPath(), JSON.stringify(serializeBrokerLedger(brokerLedger)))
     brokerLedgerDiskMtimeMs = burnedPathMtimeMs()
   } catch {
     // In-memory ledger still guards the broker until exit.
@@ -550,7 +610,7 @@ async function handleBrokerRequest(request: IncomingMessage, response: ServerRes
     // are visible even if this broker has not been told about them yet.
     mergeDiskLedgerIntoBroker()
     pruneLedger(brokerLedger)
-    respondJson(response, 200, brokerLedger)
+    respondJson(response, 200, serializeBrokerLedger(brokerLedger))
     return
   }
 
@@ -561,13 +621,21 @@ async function handleBrokerRequest(request: IncomingMessage, response: ServerRes
       respondJson(response, 400, { error: 'invalid block' })
       return
     }
-    const at = typeof body.at === 'number' && Number.isFinite(body.at) ? body.at : Date.now()
-    const current = brokerLedger[key]
-    if (current === undefined || at > current) brokerLedger[key] = at
+    const at = typeof body.at === 'number' && Number.isFinite(body.at) ? Math.floor(body.at) : Date.now()
+    const resetAt = typeof body.resetAt === 'number' && Number.isFinite(body.resetAt) && body.resetAt > 0
+      ? Math.floor(body.resetAt)
+      : undefined
+    mergeBrokerRecord(brokerLedger, key, resetAt === undefined ? { at } : { at, resetAt })
     pruneLedger(brokerLedger)
     persistBrokerLedger()
     bumpCounter('burnedMarked')
-    respondJson(response, 200, { ok: true, block: key, at: brokerLedger[key] ?? at })
+    const saved = brokerLedger[key]
+    respondJson(response, 200, {
+      ok: true,
+      block: key,
+      at: saved?.at ?? at,
+      ...(saved?.resetAt === undefined ? {} : { resetAt: saved.resetAt }),
+    })
     return
   }
 
@@ -909,31 +977,37 @@ async function createBrokerClient(): Promise<OpenHopBrokerClient> {
       })
     },
 
-    async getLedger(): Promise<Record<string, number>> {
+    async getLedger(): Promise<Record<string, BurnedLedgerEntry>> {
       const json = await call('GET', '/ledger')
       if (json && typeof json === 'object' && !Array.isArray(json)) {
-        const ledger: Record<string, number> = {}
-        for (const [rawBlock, at] of Object.entries(json)) {
-          if (typeof at !== 'number' || !Number.isFinite(at)) continue
+        const ledger: Record<string, BurnedBlockRecord> = {}
+        for (const [rawBlock, value] of Object.entries(json)) {
+          const record = normalizeBrokerEntry(value)
+          if (!record) continue
           const block = normalizeEgressBlock(rawBlock)
           if (!block) continue
-          if (ledger[block] === undefined || at > ledger[block]) ledger[block] = at
+          mergeBrokerRecord(ledger, block, record)
         }
-        return ledger
+        return serializeBrokerLedger(ledger)
       }
-      return readLocalLedger()
+      return serializeBrokerLedger(readLocalLedger())
     },
 
-    async markBurned(block: string, at?: number): Promise<void> {
+    async markBurned(block: string, at?: number, resetAt?: number): Promise<void> {
       const key = normalizeEgressBlock(block)
       if (!key) return
+      const burnedAt = typeof at === 'number' && Number.isFinite(at) ? Math.floor(at) : Date.now()
+      const providerReset = resetAt !== undefined && Number.isFinite(resetAt) && resetAt > 0
+        ? Math.floor(resetAt)
+        : undefined
       const result = await call('POST', '/ledger/mark', {
         block: key,
-        at: typeof at === 'number' && Number.isFinite(at) ? at : Date.now(),
+        at: burnedAt,
+        ...(providerReset === undefined ? {} : { resetAt: providerReset }),
       })
       if (!result) {
         try {
-          markBurnedBlock(key, typeof at === 'number' && Number.isFinite(at) ? at : Date.now())
+          markBurnedBlock(key, burnedAt, providerReset)
         } catch {
           // best effort local fallback
         }

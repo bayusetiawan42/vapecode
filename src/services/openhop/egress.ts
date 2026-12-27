@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { fetch as undiciFetch, ProxyAgent, type Dispatcher } from 'undici'
 import { fastHopEnabled, findWarpCli, hopWarpFast, hopWarpOnce, repairWarpConnection } from './warp.js'
 import { hopTorOnce, parseHostPort, torControlAddress } from './tor.js'
-import { burnedBlockCount, clearBurnedBlocks, isBurnedBlock, markBurnedBlock, mergeBurnedBlocks, normalizeEgressBlock, openHopRootDir, openHopStateDir, parseCloudflareTrace, sweepExpiredBurnedBlocks, type EgressIdentity } from './identity.js'
+import { burnedBlockCount, clearBurnedBlocks, isBurnedBlock, markBurnedBlock, mergeBurnedBlocks, normalizeEgressBlock, openHopRootDir, openHopStateDir, parseCloudflareTrace, providerResetAtFromResponse, sweepExpiredBurnedBlocks, type EgressIdentity } from './identity.js'
 import { markPoolEntryBurned, mineEgress, pickFreshEgress, refillPool, reviveExpiredPoolBurns, verifyPoolEndpointBlock } from './pool.js'
 import {
   paceForBlock,
@@ -2200,6 +2200,7 @@ function joinSharedRotation(
   budgetScale: number,
   signal?: AbortSignal,
   burnBlock?: string,
+  burnResetAt?: number,
 ): Promise<boolean> {
   const shared = sharedRotation
   if (!shared) return Promise.resolve(false)
@@ -2212,7 +2213,7 @@ function joinSharedRotation(
   // which is the path that did not coalesce.)
   shared.deadlineAt = Math.max(shared.deadlineAt, Date.now() + rotationBudgetMs(budgetScale))
   if (confirmedBurn && burnBlock) {
-    markBurnedBlock(burnBlock)
+    markBurnedBlock(burnBlock, Date.now(), burnResetAt)
   }
   hopStats.coalescedWaits += 1
   return awaitSharedRotation(shared, signal)
@@ -2440,13 +2441,14 @@ async function rotateForFreeLimit(
   signal?: AbortSignal,
   burnBlock?: string,
   burnEpoch?: number,
+  burnResetAt?: number,
 ): Promise<boolean> {
   if (isOpenHopDisabled()) {
     lastRotationOutcome = 'failed'
     return false
   }
   if (rotationPromise) {
-    return joinSharedRotation(confirmedBurn, budgetScale, signal, burnBlock)
+    return joinSharedRotation(confirmedBurn, budgetScale, signal, burnBlock, burnResetAt)
   }
   if (signal?.aborted) {
     lastRotationOutcome = 'deferred'
@@ -2531,10 +2533,12 @@ async function rotateForFreeLimit(
           (!snapshotBlock ? probeBlock : undefined) ??
           (epochUnchanged && probeBlock ? probeBlock : snapshotBlock)
         if (confirmedBurn && burnTarget) {
-          markBurnedBlock(burnTarget)
-          if (broker) void broker.markBurned(burnTarget).catch(() => undefined)
+          markBurnedBlock(burnTarget, Date.now(), burnResetAt)
+          if (broker) void broker.markBurned(burnTarget, Date.now(), burnResetAt).catch(() => undefined)
           recordBlockRequest(burnTarget, 'limit')
-          if (poolEnabled()) void markPoolEntryBurned(burnTarget).catch(() => undefined)
+          if (poolEnabled()) {
+            void markPoolEntryBurned(burnTarget, burnResetAt).catch(() => undefined)
+          }
         }
         // Adopt-before-hop: while this session waited for the lease (or was
         // deferred by an earlier attempt), a peer may already have rotated
@@ -3553,6 +3557,9 @@ async function openHopFetchInner(
     }
     throwIfAborted(signal)
     const confirmedBurn = isQuotaExhaustionResponse(response.status, text)
+    const providerResetAt = confirmedBurn
+      ? providerResetAtFromResponse({ headers: response.headers, body: text })
+      : undefined
     // Burn/switch the block this attempt actually used — never the current
     // global, which a concurrent fetch may have already rotated away from.
     // At startup no probe has run yet, so the snapshot can be empty; resolve
@@ -3573,11 +3580,13 @@ async function openHopFetchInner(
     if (confirmedBurn && switchBlock) {
       // Burn locally before the buffered switch: a standby/pool flip does not
       // go through rotateForFreeLimit, and the old block must still be blacklisted.
-      markBurnedBlock(switchBlock)
-      if (poolEnabled()) void markPoolEntryBurned(switchBlock).catch(() => undefined)
+      markBurnedBlock(switchBlock, Date.now(), providerResetAt)
+      if (poolEnabled()) {
+        void markPoolEntryBurned(switchBlock, providerResetAt).catch(() => undefined)
+      }
       if (brokerEnabled()) {
         void getBrokerClient()
-          .then(client => client.markBurned(switchBlock))
+          .then(client => client.markBurned(switchBlock, Date.now(), providerResetAt))
           .catch(() => undefined)
       }
     }
@@ -3588,7 +3597,14 @@ async function openHopFetchInner(
       signal,
     ).catch(() => false)
     if (!rotated) {
-      rotated = await rotateForFreeLimit(confirmedBurn, rotations + 1, signal, switchBlock, switchEpoch)
+      rotated = await rotateForFreeLimit(
+        confirmedBurn,
+        rotations + 1,
+        signal,
+        switchBlock,
+        switchEpoch,
+        providerResetAt,
+      )
     }
     const outcome = rotated ? 'rotated' : getLastRotationOutcome() ?? 'failed'
     if (outcome === 'rotated') {
