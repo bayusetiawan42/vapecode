@@ -2994,6 +2994,9 @@ const TRANSIENT_NETWORK_CODES = new Set([
   'UND_ERR_HEADERS_TIMEOUT',
   'UND_ERR_BODY_TIMEOUT',
   'UND_ERR_DESTROYED',
+  // Synthetic marker set on errors rebuilt from our own gateway's 502 body
+  // (see the gateway-error branch in openHopFetchInner).
+  'OPENHOP_GATEWAY_ERROR',
 ])
 
 /** Walk an error's `cause` chain (≤5 deep) collecting string codes + messages. */
@@ -3035,7 +3038,15 @@ function isTransientNetworkError(error: unknown): boolean {
     text.includes('fetch failed') ||
     text.includes('other side closed') ||
     text.includes('client network socket disconnected') ||
-    text.includes('terminated')
+    text.includes('terminated') ||
+    // Bun's native fetch proxy turns a non-200 CONNECT reply from the local
+    // gateway into "Proxy refused to open a tunnel: <status>". During a hop
+    // the SOCKS relay may refuse the tunnel for a moment; that is a dead
+    // egress path, not a terminal failure.
+    text.includes('refused to open a tunnel') ||
+    text.includes('proxy refused') ||
+    text.includes('tunnel refused') ||
+    text.includes('failed to open a tunnel')
   )
 }
 
@@ -3373,6 +3384,27 @@ async function openHopFetchInner(
           headers: response.headers,
         })
       }
+      // A 502 whose body carries our own gateway prefix comes from the local
+      // gateway, not the upstream: connectEgress failed (the SOCKS relay was
+      // mid-hop, or the proxy port refused the tunnel). That is a transient
+      // egress-path failure, handled like a reset socket below instead of
+      // being returned to the caller as a terminal 502. A genuine upstream
+      // 502 has a different body and passes through untouched.
+      if (response.status === 502) {
+        const gatewayBody = await raceWithAbort(response.text(), signal).catch(() => '')
+        if (gatewayBody.startsWith('OpenHop gateway error:')) {
+          const gatewayError = new Error(
+            gatewayBody.slice('OpenHop gateway error:'.length).trim(),
+          ) as Error & { code?: string }
+          gatewayError.code = 'OPENHOP_GATEWAY_ERROR'
+          throw gatewayError
+        }
+        response = new Response(gatewayBody, {
+          status: response.status,
+          statusText: response.statusText,
+          headers: response.headers,
+        })
+      }
     } catch (error) {
       throwIfAborted(signal)
       if (!isTransientNetworkError(error)) throw error
@@ -3433,7 +3465,13 @@ async function openHopFetchInner(
       if (
         !turbo &&
         !rotated &&
-        outcome !== 'deferred'
+        outcome !== 'deferred' &&
+        // A gateway 502 (relay mid-hop) is not proof the egress is dead: the
+        // tunnel may simply need one more attempt once the hop settles.
+        // Spend the rotation budget on plain retries before giving up,
+        // instead of stopping at the first failed rotation. Socket-reset
+        // errors keep the old immediate give-up.
+        !(error instanceof Error && (error as Error & { code?: string }).code === 'OPENHOP_GATEWAY_ERROR' && rotations < maxRotations)
       ) {
         lastGiveupReason = 'transient-exhausted'
         hopStats.userFailures += 1

@@ -23,6 +23,7 @@
     "test:connect": "bun scripts/tests/test-connect.mts",
     "test:openhop": "bun scripts/tests/test-openhop.mts",
     "test:unburn": "bun scripts/tests/test-unburn.mts",
+    "test:tunnel-refused": "bun scripts/tests/test-tunnel-refused.mts",
     "test:tor-auto": "bun scripts/tests/test-tor-auto.mts",
     "test:openhop-sandbox": "bun scripts/tests/test-openhop-sandbox.mts",
     "test:quota": "bun scripts/tests/test-free-quota.mts",
