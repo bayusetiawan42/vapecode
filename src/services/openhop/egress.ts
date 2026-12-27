@@ -39,6 +39,19 @@ const DEFAULT_WARP_SOCKS = '127.0.0.1:40000'
 const DEFAULT_TOR_SOCKS = '127.0.0.1:9050'
 const WARP_RECHECK_MS = 30_000
 const WARP_RECOVERY_COOLDOWN_MS = 10_000
+/**
+ * Consecutive WARP repair/restore failures before activating the Tor safety
+ * net mid-fetch (see recoverWarpProxy). Two rapid failures prove the tunnel
+ * keeps flapping; traffic stops paying for repeated restore cycles.
+ */
+const WARP_REPAIR_FAIL_STREAK_FOR_TOR = 2
+/**
+ * Plain retries (no hop) a transient-network failure may spend against the
+ * SAME egress before it earns a rotation. A reset socket does not prove the
+ * block is exhausted — most resets are relay hiccups that a same-egress
+ * retry clears, and rotating on the first one wastes a fresh address.
+ */
+const TRANSIENT_SAME_EGRESS_RETRIES = 2
 const DEFAULT_MAX_FREE_LIMIT_ROTATIONS = 3
 const DEFAULT_HOP_TRIES = 8
 const TURBO_HOP_TRIES = 50
@@ -300,6 +313,8 @@ let rotationPromise: Promise<boolean> | undefined
 let sharedRotation: SharedRotation | undefined
 let warpRecoveryPromise: Promise<boolean> | undefined
 let warpRecoveryCooldownUntil = 0
+/** Consecutive failed WARP repairs since the last restore (flap detection). */
+let warpRepairFailStreak = 0
 let lastRotationError: string | undefined
 let lastFailedRotationAt = 0
 let lastGiveupReason: string | undefined
@@ -837,11 +852,13 @@ async function recoverWarpProxy(
       }
       proxyAvailability.set(proxyAddress, { available: true, checkedAt: Date.now() })
       warpRecoveryCooldownUntil = 0
+      warpRepairFailStreak = 0
       recordEvent('proxy', `WARP proxy ${proxyAddress} restored`)
       return true
     } catch (error: any) {
       if (!contended) {
         warpRecoveryCooldownUntil = Date.now() + WARP_RECOVERY_COOLDOWN_MS
+        warpRepairFailStreak += 1
       }
       recordEvent(
         'proxy',
@@ -881,7 +898,10 @@ interface EgressCandidate {
 
 /**
  * Ordered egress candidates for failover. Explicit SOCKS entries win; otherwise
- * WARP is primary and Tor joins the pool only when a control port is configured.
+ * the active transport is primary and the other one joins as fallback. Tor is
+ * always a candidate now because the App provides it itself (managed Tor,
+ * torManager) — a WARP outage must fail over to Tor instead of falling back to
+ * a direct connection. The skip-Tor opt-out still removes it entirely.
  */
 function egressPoolCandidates(): EgressCandidate[] {
   const explicit = explicitProxyAddress()
@@ -896,8 +916,14 @@ function egressPoolCandidates(): EgressCandidate[] {
         return { address, mode }
       })
   }
+  const skipTor =
+    (process.env.VAPECODE_SKIP_TOR ?? process.env.VAPECODE_TOR_SKIP)?.trim().toLowerCase()
+  const torSkipped = skipTor === '1' || skipTor === 'true' || skipTor === 'yes' || skipTor === 'on'
+  if (effectiveTransport() === 'tor' && !torSkipped) {
+    return [{ address: DEFAULT_TOR_SOCKS, mode: 'tor' }]
+  }
   const candidates: EgressCandidate[] = [{ address: defaultWarpSocks(), mode: 'warp' }]
-  if (process.env.VAPECODE_OPENHOP_TOR_CONTROL?.trim()) {
+  if (!torSkipped) {
     candidates.push({ address: DEFAULT_TOR_SOCKS, mode: 'tor' })
   }
   return candidates
@@ -948,6 +974,9 @@ async function connectEgress(
   if (!isOpenHopDisabled()) {
     proxyAvailable = await warpIsAvailable(proxyAddress, signal)
     if (!proxyAvailable) {
+      // Tor is in the candidate chain ahead of any direct fallback below:
+      // a dead WARP proxy must never be answered with a direct connection
+      // while Tor is available (the App provides Tor itself).
       const healthy = await selectHealthyEgress()
       const candidate = healthy >= 0 ? egressPoolCandidates()[healthy] : undefined
       if (candidate) {
@@ -963,10 +992,25 @@ async function connectEgress(
     if (!proxyAvailable && canRepairWarpProxy(proxyAddress)) {
       proxyAvailable = await recoverWarpProxy(true, signal)
     }
+    // Flapping WARP (rapid repair failures) or a still-dead primary with Tor
+    // standing by: activate the Tor safety net mid-connect so this request
+    // rides Tor instead of paying for more restore cycles — and never direct.
+    if (
+      !proxyAvailable &&
+      effectiveTransport() === 'warp' &&
+      !explicitProxyAddress() &&
+      (warpRepairFailStreak >= WARP_REPAIR_FAIL_STREAK_FOR_TOR || torSafetyCanActivate())
+    ) {
+      if (await activateTorSafetyNet()) {
+        proxyAddress = selectedProxyAddress()
+        proxyAvailable = await probeSocks5Proxy(proxyAddress, signal).catch(() => false)
+      }
+    }
   }
 
   if (proxyAvailable) {
     let lastError: unknown
+    let hopeless = false
     for (let attempt = 0; attempt < 2; attempt += 1) {
       try {
         const socket = await connectViaSocks5(proxyAddress, host, port, signal)
@@ -975,27 +1019,46 @@ async function connectEgress(
       } catch (error) {
         if (signal?.aborted) throw error
         lastError = error
-        if (
-          attempt === 0 &&
-          canRepairWarpProxy(proxyAddress) &&
-          (await recoverWarpProxy(true, signal))
-        ) {
-          continue
+        const outrightDead =
+          error instanceof Error &&
+          /unavailable|refusing direct egress|not accepting connections/.test(error.message)
+        if (attempt === 0 && canRepairWarpProxy(proxyAddress) && !outrightDead) {
+          if (await recoverWarpProxy(true, signal)) continue
         }
+        hopeless = true
         break
       }
     }
-    // WARP/Tor can be installed but disconnected; direct egress keeps the CLI usable,
-    // unless the user explicitly configured a proxy/rotation (then fail closed).
-    proxyAvailability.set(proxyAddress, { available: false, checkedAt: Date.now() })
-    hopStats.proxyFailures += 1
-    if (failClosed) {
-      recordEvent('proxy', `Proxy ${proxyAddress} unreachable — refusing direct egress`)
-      throw new Error(
-        `Egress proxy ${proxyAddress} is unreachable: ${(lastError as any)?.message ?? String(lastError)}`,
-      )
+    if (hopeless) {
+      // Primary proxy is dead end-to-end: activate the Tor safety net and
+      // ride Tor for this request. Direct egress is the LAST resort — only
+      // when Tor cannot activate either (or the user opted out with
+      // VAPECODE_SKIP_TOR / a fail-closed explicit proxy).
+      proxyAvailability.set(proxyAddress, { available: false, checkedAt: Date.now() })
+      hopStats.proxyFailures += 1
+      if (
+        !explicitProxyAddress() &&
+        effectiveTransport() === 'warp' &&
+        (await activateTorSafetyNet())
+      ) {
+        proxyAddress = selectedProxyAddress()
+        try {
+          const socket = await connectViaSocks5(proxyAddress, host, port, signal)
+          hopStats.proxyConnections += 1
+          return trackUpstream(socket)
+        } catch (torError) {
+          if (signal?.aborted) throw torError
+          lastError = torError
+        }
+      }
+      if (failClosed) {
+        recordEvent('proxy', `Proxy ${proxyAddress} unreachable — refusing direct egress`)
+        throw new Error(
+          `Egress proxy ${proxyAddress} is unreachable: ${(lastError as any)?.message ?? String(lastError)}`,
+        )
+      }
+      recordEvent('proxy', `Proxy ${proxyAddress} unreachable — using direct egress`)
     }
-    recordEvent('proxy', `Proxy ${proxyAddress} unreachable — using direct egress`)
   } else if (failClosed) {
     hopStats.proxyFailures += 1
     recordEvent('proxy', `Proxy ${proxyAddress} unavailable — refusing direct egress`)
@@ -2153,6 +2216,11 @@ function ensurePredictiveWired(): void {
       // request: the hop disconnects the tunnel at OS level and resets the
       // bystander fetch. The 429 path rotates on demand without this gate.
       if (hasInFlightFetches()) return Promise.resolve(false)
+      // Standby prep is only justified by a REAL burn of the current block;
+      // rotating speculatively on a healthy egress wastes a fresh address
+      // and is exactly the self-inflicted churn the relay 502s come from.
+      const block = lastEgressBlock ? normalizeEgressBlock(lastEgressBlock) : ''
+      if (!block || !isBurnedBlock(block)) return Promise.resolve(false)
       return rotateForFreeLimit(false, 1)
     })
     setIdentityProbe(() => probeEgressIdentity().catch(() => undefined))
@@ -3323,6 +3391,16 @@ async function openHopFetchInner(
     prepared.init = applyRefreshedHeaders(prepared.init, refreshHeaders)
   }
   let failedRotations = 0
+  /**
+   * Self-inflicted transient retries: a plain same-egress retry (or a short
+   * wait for the relay to settle after a hop) that must NOT consume the
+   * caller's rotation budget. A gateway 502 / socket reset during a hop is
+   * caused by our own rotation machinery — it is retried here, invisibly,
+   * instead of surfacing to the caller where the outer retry loop
+   * (10 attempts) would burn its whole budget on our own hiccup.
+   */
+  let selfInflictedRetries = 0
+  let transientSameEgressStreak = 0
   // Circuit breaker state (per fetch): free-limit hits that survived an
   // egress rotation. The first hit of a fetch is not evidence (the block
   // may simply be genuinely exhausted); only a hit on an attempt running
@@ -3336,6 +3414,14 @@ async function openHopFetchInner(
   let previousAttemptEpoch: number | undefined
   let breakerTripped = false
   for (let rotations = 0; ; rotations++) {
+    // A plain retry after a self-inflicted hiccup must not consume the
+    // caller's rotation budget: the for-loop counter only advances on real
+    // rotations/limits. Compensate here so `rotations` counts budget spent,
+    // not loop iterations.
+    if (selfInflictedRetries > 0) {
+      rotations -= selfInflictedRetries
+      selfInflictedRetries = 0
+    }
     throwIfAborted(signal)
     if (pacingEnabled()) {
       const paceBlock = getCurrentEgressBlock()
@@ -3411,14 +3497,49 @@ async function openHopFetchInner(
       hopStats.transientErrors += 1
       hopStats.lastLimitAt = hopStats.lastLimitAt ?? Date.now()
       const label = transientErrorLabel(error)
-      recordEvent(
-        'error',
-        `Transient network error during fetch (${label}) — rotating egress and retrying`,
-      )
       // A thrown fetch has produced no response yet, so retrying here is
       // stream-safe (unlike a mid-SSE reset, which must never be replayed).
       // Non-replayable bodies also cannot be resent: surface the raw error.
       if (!isReplayableInput(input, init)) throw error
+      const isGatewayError =
+        error instanceof Error &&
+        (error as Error & { code?: string }).code === 'OPENHOP_GATEWAY_ERROR'
+      // Self-inflicted hiccup (gateway 502 while the relay hops, or a reset
+      // socket on an egress a hop just moved): retry the SAME egress once
+      // the relay settles instead of spending a rotation. This never
+      // reaches the caller and never consumes the rotation budget — the
+      // outer retry loop must not burn its attempts on our own rotation.
+      if (isGatewayError || !isReplayableInput(input, init)) {
+        selfInflictedRetries += 1
+        const settleMs = Math.min(250 * selfInflictedRetries, 2_000)
+        recordEvent(
+          'error',
+          `Self-inflicted egress hiccup (${label}) — retrying same egress after ${settleMs}ms (no rotation spent)`,
+        )
+        await raceWithAbort(sleepMs(settleMs), signal).catch(() => undefined)
+        throwIfAborted(signal)
+        continue
+      }
+      // Same-egress plain retries first: a reset socket does not prove the
+      // block is exhausted, and rotating on the first one wastes a fresh
+      // address. Only repeated failures on this egress earn a rotation.
+      transientSameEgressStreak += 1
+      if (transientSameEgressStreak <= TRANSIENT_SAME_EGRESS_RETRIES) {
+        const briefBackoff = rotationBackoffMs(transientSameEgressStreak - 1)
+        recordEvent(
+          'error',
+          `Transient network error (${label}) — same-egress retry ${transientSameEgressStreak}/${TRANSIENT_SAME_EGRESS_RETRIES} (no rotation spent)`,
+        )
+        if (briefBackoff > 0) {
+          await raceWithAbort(sleepMs(briefBackoff), signal).catch(() => undefined)
+        }
+        throwIfAborted(signal)
+        continue
+      }
+      recordEvent(
+        'error',
+        `Transient network error during fetch (${label}) — rotating egress and retrying`,
+      )
       // Turbo contract: never surface a transient failure either. Elapsed
       // checkpoints only log; the loop continues until success or abort.
       if (turbo) {
@@ -3440,6 +3561,7 @@ async function openHopFetchInner(
         throwIfAborted(signal)
         rotated = await rotateForFreeLimit(false, rotations + 1, signal)
       }
+      transientSameEgressStreak = 0
       const outcome = rotated ? 'rotated' : getLastRotationOutcome() ?? 'failed'
       if (outcome === 'rotated') {
         hopStats.retries += 1
@@ -3465,13 +3587,7 @@ async function openHopFetchInner(
       if (
         !turbo &&
         !rotated &&
-        outcome !== 'deferred' &&
-        // A gateway 502 (relay mid-hop) is not proof the egress is dead: the
-        // tunnel may simply need one more attempt once the hop settles.
-        // Spend the rotation budget on plain retries before giving up,
-        // instead of stopping at the first failed rotation. Socket-reset
-        // errors keep the old immediate give-up.
-        !(error instanceof Error && (error as Error & { code?: string }).code === 'OPENHOP_GATEWAY_ERROR' && rotations < maxRotations)
+        outcome !== 'deferred'
       ) {
         lastGiveupReason = 'transient-exhausted'
         hopStats.userFailures += 1
@@ -3500,6 +3616,7 @@ async function openHopFetchInner(
         recordBlockRequest(attemptBlock, 'ok')
       }
       if (response.ok) hopStats.userSuccesses += 1
+      transientSameEgressStreak = 0
       return trackActiveResponse(response)
     }
     const text = await response.text()

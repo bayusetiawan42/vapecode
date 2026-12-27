@@ -378,6 +378,13 @@ export async function translateUpstreamError(response: Response): Promise<Respon
   if (goActive && !preserved.has('x-should-retry')) {
     preserved.set('x-should-retry', 'false')
   }
+  // An OpenHop give-up 502 (transient-exhausted) is self-inflicted terminal:
+  // the header must survive translation or the outer retry loop burns its
+  // full attempt budget re-asking a dead egress path.
+  const giveup = response.headers.get('x-openhop-giveup')
+  if (giveup === 'transient-exhausted' && !preserved.has('x-should-retry')) {
+    preserved.set('x-should-retry', 'false')
+  }
   return anthropicErrorResponse(response.status, message, type, preserved)
 }
 
