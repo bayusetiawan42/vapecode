@@ -12,6 +12,7 @@ scripts/release/extract-release-notes.mjs for GitHub release notes.
 
 ## Unreleased
 
+- feat(provider): `/model` now detects when a running 9Router requires an API key even though `/v1/models` answers without one — a lightweight inference auth probe (`{}` body, no model run) marks 9Router as "Auth required", dims its row and hides its models until the key is set, and Enter on that row opens `/connect 9router`
 - fix(provider): 9Router no longer fails with `401 Missing API key` without a way to enter the key — `/connect 9router` now opens the API-key panel and saves `providers.9router.options.apiKey`, the Connect list shows 9Router as "API key setup" until a real key is set (local base URL alone no longer counts as connected), and a 401 from 9Router now tells you to copy the key from Settings → API Keys and run `/connect 9router` or set `NINEROUTER_API_KEY`
 - feat(display): thinking blocks are now hidden by default (`hideThinkingBlocks` defaults to true) to keep the transcript clean; add a spinner tip pointing users to `meta+h` (or the `/config` toggle) to show the model's thinking process
 - fix(provider): bucket rotation errors are now short and user-friendly — when every bucket fails the plain translated upstream error is shown (e.g. the 429 rate-limit message) with no bucket streak, cooldown, or `/connect` details appended; rotation itself stays silent

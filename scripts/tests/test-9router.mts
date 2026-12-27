@@ -55,6 +55,10 @@ ninerouter.resetNineRouterState()
     ninerouter.getNineRouterModelsURL('http://localhost:20128/proxy/v1/'),
     'http://localhost:20128/proxy/v1/models',
   )
+  assert.equal(
+    ninerouter.getNineRouterChatURL('http://localhost:20128/v1/models'),
+    'http://localhost:20128/v1/chat/completions',
+  )
 
   // Connection status: local default requires no /connect.
   const conn = config.getProviderConnectionSync('9router')
@@ -123,17 +127,31 @@ const server = createServer((req: IncomingMessage, res: ServerResponse) => {
       body = raw
     }
     requests.push({ method: req.method ?? '', url: req.url ?? '', headers: req.headers, body })
-    if (requireAuth && req.headers.authorization !== 'Bearer secret-9r') {
-      res.writeHead(401, { 'content-type': 'application/json' })
-      res.end(JSON.stringify({ error: { message: 'Unauthorized' } }))
-      return
-    }
+    // Real 9Router answers /v1/models without a key even when requireApiKey is on.
     if (req.url === '/v1/models') {
       res.writeHead(modelsStatus, { 'content-type': 'application/json' })
       res.end(JSON.stringify(modelsPayload))
       return
     }
     if (req.url === '/v1/chat/completions') {
+      if (requireAuth && req.headers.authorization !== 'Bearer secret-9r') {
+        res.writeHead(401, { 'content-type': 'application/json' })
+        res.end(
+          JSON.stringify({
+            error: {
+              message: req.headers.authorization ? 'Invalid API key' : 'Missing API key',
+              type: 'authentication_error',
+              code: 'invalid_api_key',
+            },
+          }),
+        )
+        return
+      }
+      if (!body?.model) {
+        res.writeHead(400, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ error: { message: 'Missing model' } }))
+        return
+      }
       res.writeHead(200, { 'content-type': 'application/json' })
       res.end(
         JSON.stringify({
@@ -266,14 +284,30 @@ try {
   assert.equal(chatReq.body.model, 'cc/claude-sonnet-4.5')
   assert.equal(chatReq.headers.authorization, undefined)
 
-  // 2d. Auth-enabled 9router surfaces auth-error without key, succeeds with NINEROUTER_API_KEY.
+  // 2d. Auth-enabled 9router is detected even though /v1/models is public:
+  // the row stays unconnected/dimmed, offers /connect, and hides its models.
   requireAuth = true
   const authFail = await ninerouter.probeNineRouterModels({ force: true })
   assert.equal(authFail.status, 'auth-error')
+  assert.equal(authFail.models['cc/claude-sonnet-4.5'].context, 200000)
+  assert.match(String(authFail.error), /requires an API key/i)
   const authFailRow = modelOptions.getModelProviderOptions().find((r: any) => r.providerID === '9router')
   assert.equal(authFailRow?.connected, false)
   assert.equal(authFailRow?.statusLabel, 'Auth required')
-  assert.equal(authFailRow?.connectable, false)
+  assert.equal(authFailRow?.connectable, true)
+  assert.match(String(authFailRow?.unavailableHint), /connect 9router/i)
+  const authFailFlat = modelOptions.getModelOptions()
+  assert.equal(
+    authFailFlat.some((o: any) => String(o.value).startsWith('9router/')),
+    false,
+    '9router models must be hidden until the API key is set',
+  )
+
+  // A wrong key is rejected by the auth probe too.
+  process.env.NINEROUTER_API_KEY = 'wrong-key'
+  const badKey = await ninerouter.probeNineRouterModels({ force: true })
+  assert.equal(badKey.status, 'auth-error')
+  assert.match(String(badKey.error), /rejected the API key/i)
 
   process.env.NINEROUTER_API_KEY = 'secret-9r'
   const authOk = await ninerouter.probeNineRouterModels({ force: true })

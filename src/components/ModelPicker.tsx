@@ -239,7 +239,7 @@ export function ModelPicker({
       const row = providerOptions.find(r => r.providerID === providerID)
       if (!row) return
       if (!row.connected) {
-        if (row.providerID === NINEROUTER_PROVIDER_ID) {
+        if (row.providerID === NINEROUTER_PROVIDER_ID && row.connectable === false) {
           const provider = loadOpenCodeConfig().providers[NINEROUTER_PROVIDER_ID]
           void probeNineRouterModels({ force: true, provider }).then(() => {
             setDiscoveryVersion(version => version + 1)

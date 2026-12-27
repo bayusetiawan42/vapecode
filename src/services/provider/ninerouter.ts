@@ -79,6 +79,18 @@ export function getNineRouterModelsURL(baseURL: string): string {
   return `${trimmed}/v1/models`
 }
 
+/**
+ * Chat-completions URL derived from the models URL. Used for the lightweight
+ * auth probe: 9Router checks `requireApiKey` before validating the body, so an
+ * empty `{}` body returns 401 when a key is required and 400 "Missing model"
+ * when auth is open — no inference ever runs.
+ */
+export function getNineRouterChatURL(modelsURL: string): string {
+  const trimmed = trimTrailingSlash(modelsURL)
+  const root = trimmed.endsWith('/models') ? trimmed.slice(0, -'/models'.length) : trimmed
+  return `${root}/chat/completions`
+}
+
 function resolveOptionalApiKey(
   provider: OpenCodeProviderConfig | undefined,
   explicitApiKey?: string,
@@ -359,6 +371,38 @@ export async function probeNineRouterModels(
       }
       const parsed = await response.json()
       const { models, modelOwners } = parseNineRouterModelsResponse(parsed)
+      // `/v1/models` answers without a key even when `requireApiKey` is on, so
+      // check the inference endpoint with an invalid body instead of guessing
+      // from the model list. 401/403 means the key is required or rejected;
+      // any other status (400 "Missing model") means the endpoint is open.
+      let authError: string | undefined
+      try {
+        const probe = await fetch(getNineRouterChatURL(modelsURL), {
+          method: 'POST',
+          headers: { ...headers, 'content-type': 'application/json' },
+          body: '{}',
+          signal: AbortSignal.timeout(timeoutMs),
+        })
+        if (probe.status === 401 || probe.status === 403) {
+          authError = apiKey
+            ? '9Router rejected the API key. Run /connect 9router or update NINEROUTER_API_KEY.'
+            : '9Router requires an API key. Run /connect 9router or set NINEROUTER_API_KEY.'
+        }
+      } catch {
+        // A failed probe does not hide an otherwise reachable router.
+      }
+      if (authError) {
+        const next: NineRouterDiscoveryState = {
+          status: 'auth-error',
+          baseURL,
+          models,
+          modelOwners,
+          checkedAt: Date.now(),
+          error: authError,
+        }
+        state = next
+        return next
+      }
       const next: NineRouterDiscoveryState = {
         status: 'running',
         baseURL,

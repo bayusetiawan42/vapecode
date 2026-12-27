@@ -173,11 +173,16 @@ function addProviderModelOptions(
         provider: providerConfig,
       })
     : false
+  // 9Router exposes `/v1/models` without a key; a local base URL counts as a
+  // credential for generic providers, but when the auth probe says a key is
+  // required the provider stays unconnected (dimmed in /model) until it is set.
+  const nineRouterAuthError = isNineRouter && getNineRouterState().status === 'auth-error'
   const paidAccess = isOpenHopProvider
     ? false
     : isOpenCodeProvider
       ? hasOpenCodeAccount && hasOpenCodePaidPlanAccess()
-      : hasOpenCodeModelAccessSync({
+      : !nineRouterAuthError &&
+        hasOpenCodeModelAccessSync({
           providerID,
           provider: providerConfig,
           baseURL: isNineRouter ? getNineRouterBaseURL(providerConfig) : undefined,
@@ -376,7 +381,8 @@ export function getModelProviderOptions(): ModelProviderOption[] {
         unavailableHint = 'Checking 9router…'
       } else if (state.status === 'auth-error') {
         statusLabel = 'Auth required'
-        unavailableHint = 'Auth required · Set NINEROUTER_API_KEY'
+        unavailableHint =
+          state.error ?? 'Auth required · Run /connect 9router or set NINEROUTER_API_KEY'
       } else if (state.status === 'error') {
         statusLabel = 'Error'
         unavailableHint = state.error ? `${state.error} · Enter to retry` : 'Error · Enter to retry'
@@ -390,7 +396,7 @@ export function getModelProviderOptions(): ModelProviderOption[] {
         connected,
         statusLabel,
         selectableModelCount,
-        connectable: false,
+        connectable: state.status === 'auth-error',
         unavailableHint,
       })
       continue
