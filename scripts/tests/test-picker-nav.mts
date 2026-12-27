@@ -106,7 +106,10 @@ check('picker is two-step with a connect hand-off', () => {
   assert.match(pickerSource, /initialProviderID\?: string/)
   assert.match(pickerSource, /getModelProviderOptions/)
   assert.match(pickerSource, /dimmed: !row\.connected/)
-  assert.match(pickerSource, /onConnectRequest\?\.\(providerID\)/)
+  assert.match(
+    pickerSource,
+    /onConnectRequest\?\.\(providerID\)|if \(onConnectRequest\) \{\s*onConnectRequest\(providerID\)/,
+  )
 })
 
 check('picker Esc and left arrow return from the model step', () => {

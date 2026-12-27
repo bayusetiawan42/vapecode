@@ -48,6 +48,7 @@ import {
 import { ConfigurableShortcutHint } from './ConfigurableShortcutHint.js'
 import { Select } from './CustomSelect/index.js'
 import { Byline } from './design-system/Byline.js'
+import { FuzzyPicker } from './design-system/FuzzyPicker.js'
 import { KeyboardShortcutHint } from './design-system/KeyboardShortcutHint.js'
 import { Pane } from './design-system/Pane.js'
 import { effortLevelToSymbol } from './EffortIndicator.js'
@@ -192,6 +193,11 @@ export function ModelPicker({
   const [lastFocusedProviderID, setLastFocusedProviderID] = useState<
     string | undefined
   >(() => initialProvider?.providerID)
+  const [searching, setSearching] = useState(false)
+  const [searchQuery, setSearchQuery] = useState('')
+  const [providerNotice, setProviderNotice] = useState<string | undefined>(
+    undefined,
+  )
 
   const modelsForProvider = useCallback(
     (providerID: string): ModelOption[] => {
@@ -224,6 +230,7 @@ export function ModelPicker({
 
   const handleProviderFocus = useCallback((value: string) => {
     setLastFocusedProviderID(value)
+    setProviderNotice(undefined)
   }, [])
 
   const handleProviderSelect = useCallback(
@@ -241,17 +248,32 @@ export function ModelPicker({
       if (!row.connected) {
         if (row.providerID === NINEROUTER_PROVIDER_ID && row.connectable === false) {
           const provider = loadOpenCodeConfig().providers[NINEROUTER_PROVIDER_ID]
+          setProviderNotice(`Retrying ${row.name}…`)
           void probeNineRouterModels({ force: true, provider }).then(() => {
             setDiscoveryVersion(version => version + 1)
           })
           return
         }
-        if (row.connectable === false) return
+        if (row.connectable === false) {
+          setProviderNotice(
+            row.unavailableHint
+              ? `${row.name}: ${row.unavailableHint}`
+              : `${row.name} cannot be connected from here.`,
+          )
+          return
+        }
         // Not connected yet: hand off to the caller's connect flow when it
-        // has one. Without it the row is visited but Enter does nothing.
-        onConnectRequest?.(providerID)
+        // has one. Without one, say what to run instead of doing nothing.
+        if (onConnectRequest) {
+          onConnectRequest(providerID)
+        } else {
+          setProviderNotice(
+            `Run /connect ${row.providerID} to connect ${row.name}.`,
+          )
+        }
         return
       }
+      setProviderNotice(undefined)
       setSelectedProviderID(providerID)
     },
     [onConnectRequest, providerOptions],
@@ -339,7 +361,21 @@ export function ModelPicker({
       'modelPicker:decreaseEffort': () => handleCycleEffort('left'),
       'modelPicker:increaseEffort': () => handleCycleEffort('right'),
     },
-    { context: 'ModelPicker', isActive: onModelStep },
+    { context: 'ModelPicker', isActive: onModelStep && !searching },
+  )
+
+  // `/` opens a search box for the current step's list (providers at the
+  // first step, models at the second). FuzzyPicker handles arrows, Enter
+  // and Esc; choosing an item closes search and continues the normal flow.
+  useInput(
+    (input, key, event) => {
+      if (input === '/' && !key.ctrl && !key.meta) {
+        event.stopImmediatePropagation()
+        setSearching(true)
+        setSearchQuery('')
+      }
+    },
+    { isActive: !searching },
   )
 
   function handleSelect(value: string): void {
@@ -379,14 +415,33 @@ export function ModelPicker({
   }
 
   const defaultOption = optionsWithInitial.find(opt => opt.value === null)
-  const providerRows = providerOptions.map(row => ({
-    value: `${PROVIDER_VALUE_PREFIX}${row.providerID}`,
-    label: row.name,
-    description: row.connected
-      ? `${row.statusLabel} · ${row.selectableModelCount} models`
-      : (row.unavailableHint ?? `${row.statusLabel} · Enter to connect`),
-    dimmed: !row.connected,
-  }))
+  const providerRows = providerOptions.map(row => {
+    const statusColor = providerStatusColor(row)
+    const baseDetail = row.connected
+      ? `${row.selectableModelCount} models`
+      : (row.unavailableHint ?? `${row.statusLabel} · Enter to connect`)
+    // unavailableHint often repeats the status prefix; drop it so the row
+    // does not read "Auth required · Auth required · ...".
+    const detail =
+      !row.connected && baseDetail.startsWith(row.statusLabel)
+        ? baseDetail.slice(row.statusLabel.length).replace(/^ · /, '')
+        : baseDetail
+    return {
+      value: `${PROVIDER_VALUE_PREFIX}${row.providerID}`,
+      label: (
+        <Text>
+          <Text bold>{row.name}</Text>
+          {'  '}
+          <Text color={statusColor} dimColor={statusColor === undefined}>
+            {row.statusLabel}
+          </Text>
+          {detail ? <Text dimColor> · {detail}</Text> : null}
+        </Text>
+      ),
+      plainText: `${row.name} ${row.statusLabel} ${detail}`,
+      dimmed: !row.connected,
+    }
+  })
   const providerSelectOptions = [
     ...(defaultOption
       ? [
@@ -394,11 +449,21 @@ export function ModelPicker({
             value: NO_PREFERENCE,
             label: defaultOption.label,
             description: defaultOption.description,
+            plainText: `${defaultOption.label} ${defaultOption.description}`,
           },
         ]
       : []),
     ...providerRows,
   ]
+  const providerVisibleCount = Math.min(
+    maxVisible,
+    providerSelectOptions.length,
+  )
+  const providerHiddenCount = Math.max(
+    0,
+    providerSelectOptions.length - providerVisibleCount,
+  )
+
   const initialProviderFocus = useMemo(() => {
     if (lastFocusedProviderID) {
       const value = `${PROVIDER_VALUE_PREFIX}${lastFocusedProviderID}`
@@ -432,16 +497,78 @@ export function ModelPicker({
     return modelSelectOptions.find(opt => !opt.disabled)?.value
   }, [initial, modelSelectOptions])
 
+  const searchableItems = useMemo(() => {
+    const needle = searchQuery.trim().toLowerCase()
+    if (onModelStep) {
+      return modelSelectOptions
+        .filter(opt => !opt.disabled)
+        .map(opt => ({
+          value: opt.value,
+          label: opt.label as React.ReactNode,
+          description: opt.description,
+          plainText: `${opt.label} ${opt.description ?? ''}`,
+        }))
+        .filter(
+          opt => !needle || opt.plainText.toLowerCase().includes(needle),
+        )
+    }
+    return providerSelectOptions
+      .filter(opt => !needle || opt.plainText.toLowerCase().includes(needle))
+      .map(opt => ({
+        value: opt.value,
+        label: opt.label as React.ReactNode,
+        description: 'description' in opt ? opt.description : undefined,
+        plainText: opt.plainText,
+      }))
+  }, [onModelStep, modelSelectOptions, providerSelectOptions, searchQuery])
+
+  if (searching) {
+    return (
+      <FuzzyPicker
+        title={onModelStep ? 'Select model' : 'Select provider'}
+        placeholder={onModelStep ? 'Search models…' : 'Search providers…'}
+        items={searchableItems}
+        getKey={item => String(item.value)}
+        renderItem={item => (
+          <Text>
+            {item.label}
+            {item.description ? (
+              <Text dimColor>  {item.description}</Text>
+            ) : null}
+          </Text>
+        )}
+        visibleCount={maxVisible}
+        onQueryChange={setSearchQuery}
+        onSelect={item => {
+          setSearching(false)
+          setSearchQuery('')
+          if (onModelStep) {
+            handleSelect(item.value)
+          } else {
+            handleProviderSelect(item.value)
+          }
+        }}
+        onCancel={() => {
+          setSearching(false)
+          setSearchQuery('')
+        }}
+        emptyMessage={query =>
+          `No ${onModelStep ? 'models' : 'providers'} match "${query}"`
+        }
+      />
+    )
+  }
+
   const content = (
     <Box flexDirection="column">
       <Box flexDirection="column">
         <Box marginBottom={1} flexDirection="column">
-          <Text color="remember" bold>
+          <Text color="permission" bold>
             Select model
           </Text>
           <Text dimColor>
             {headerText ??
-              'Switch between Claude models. Applies to this session and future Claude Code sessions. For other/previous model names, specify with --model.'}
+              'Choose a model for this session and future sessions. For other/previous model names, specify with --model.'}
           </Text>
           {sessionModel && (
             <Text dimColor>
@@ -479,10 +606,10 @@ export function ModelPicker({
                   <EffortLevelIndicator effort={displayEffort} />{' '}
                   {capitalize(displayEffort)} effort
                   {displayEffort === focusedDefaultEffort ? ` (default)` : ``}{' '}
-                  <Text color="subtle">← → to adjust</Text>
+                  <Text dimColor>← → to adjust</Text>
                 </Text>
               ) : (
-                <Text color="subtle">
+                <Text dimColor>
                   <EffortLevelIndicator effort={undefined} /> Effort not supported
                   {focusedModelName ? ` for ${focusedModelName}` : ''}
                 </Text>
@@ -518,8 +645,19 @@ export function ModelPicker({
                 onChange={handleProviderSelect}
                 onFocus={handleProviderFocus}
                 onCancel={onCancel ?? (() => {})}
+                visibleOptionCount={providerVisibleCount}
               />
             </Box>
+            {providerHiddenCount > 0 && (
+              <Box paddingLeft={3}>
+                <Text dimColor>and {providerHiddenCount} more…</Text>
+              </Box>
+            )}
+            {providerNotice ? (
+              <Box paddingLeft={2} marginTop={1}>
+                <Text dimColor>{providerNotice}</Text>
+              </Box>
+            ) : null}
           </Box>
         )}
       </Box>
@@ -531,6 +669,7 @@ export function ModelPicker({
           ) : (
             <Byline>
               <KeyboardShortcutHint shortcut="Enter" action="confirm" />
+              <KeyboardShortcutHint shortcut="/" action="search" />
               <ConfigurableShortcutHint
                 action="select:cancel"
                 context="Select"
@@ -569,13 +708,29 @@ function resolveOptionModel(value?: string): string | undefined {
     : parseUserSpecifiedModel(value)
 }
 
+function providerStatusColor(
+  row: ModelProviderOption,
+): 'success' | 'warning' | 'error' | undefined {
+  if (row.connected) return 'success'
+  if (row.statusLabel === 'Error' || row.statusLabel === 'Not running') {
+    return 'error'
+  }
+  if (
+    row.statusLabel === 'Auth required' ||
+    row.statusLabel === 'Checking'
+  ) {
+    return 'warning'
+  }
+  return undefined
+}
+
 function EffortLevelIndicator({
   effort,
 }: {
   effort?: EffortLevel
 }): React.ReactNode {
   return (
-    <Text color={effort ? 'claude' : 'subtle'}>
+    <Text color={effort ? 'claude' : undefined} dimColor={!effort}>
       {effortLevelToSymbol(effort ?? 'low')}
     </Text>
   )
