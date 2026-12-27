@@ -640,6 +640,13 @@ const externalTips: Tip[] = [
     cooldownSessions: 10,
     isRelevant: async () => true,
   },
+  {
+    id: 'show-thinking-process',
+    content: async () =>
+      `Thinking is hidden by default. Press ${getShortcutDisplay('chat:hideThinking', 'Chat', 'meta+h')} to show the model's thinking process, or toggle it in /config`,
+    cooldownSessions: 10,
+    isRelevant: async () => true,
+  },
 ]
 const internalOnlyTips: Tip[] =
   process.env.USER_TYPE === 'ant'

@@ -12,6 +12,7 @@ scripts/release/extract-release-notes.mjs for GitHub release notes.
 
 ## Unreleased
 
+- feat(display): thinking blocks are now hidden by default (`hideThinkingBlocks` defaults to true) to keep the transcript clean; add a spinner tip pointing users to `meta+h` (or the `/config` toggle) to show the model's thinking process
 - fix(provider): bucket rotation errors are now short and user-friendly — when every bucket fails the plain translated upstream error is shown (e.g. the 429 rate-limit message) with no bucket streak, cooldown, or `/connect` details appended; rotation itself stays silent
 - fix(provider): 9Router models now use the context window and limits that 9Router publishes at runtime instead of falling back to the 200k default — nested model ids (e.g. `9router/z-zai/glm-5.3-free`) resolve through the discovered metadata, the parser reads both top-level (`context_length`, `max_completion_tokens`) and `capabilities` (`contextWindow`, `maxOutput`) fields plus `thinking_levels`, vision, tools, and temperature flags, and ignores `max_context_length` (the trained cap that overstates the loaded window)
 - feat(permissions): the Shift+Tab permission-mode cycle now runs in a fixed order — no mode → auto mode → accept edits → plan mode → accept everything → back to no mode — with unavailable modes (auto gate off, YOLO killswitch) skipped in place instead of rerouting the cycle

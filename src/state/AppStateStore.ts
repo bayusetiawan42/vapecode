@@ -485,7 +485,7 @@ export function getDefaultAppState(): AppState {
     tasks: {},
     agentNameRegistry: new Map(),
     verbose: false,
-    hideThinkingBlocks: getInitialSettings().hideThinkingBlocks ?? false,
+    hideThinkingBlocks: getInitialSettings().hideThinkingBlocks ?? true,
     zenMode: false,
     openhopTurboMode: true,
     autoRotateToAvailableBucketProvider: true,
