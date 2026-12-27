@@ -47,6 +47,7 @@ export const PREFERRED_PROVIDER_ORDER: string[] = [
   'zenmux',
   'orcarouter',
   'tokenrouter',
+  '9router',
 ]
 
 export function authStyleForHeader(header: ProviderAuthHeader): 'x-api-key' | 'bearer' | 'x-goog-api-key' {

@@ -1,6 +1,6 @@
 import capitalize from 'lodash-es/capitalize.js'
 import * as React from 'react'
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useExitOnCtrlCDWithKeybindings } from 'src/hooks/useExitOnCtrlCDWithKeybindings.js'
 import {
   type AnalyticsMetadata_I_VERIFIED_THIS_IS_NOT_CODE_OR_FILEPATHS,
@@ -36,6 +36,11 @@ import {
   type ModelOption,
   type ModelProviderOption,
 } from '../utils/model/modelOptions.js'
+import {
+  NINEROUTER_PROVIDER_ID,
+  probeNineRouterModels,
+} from '../services/provider/ninerouter.js'
+import { loadOpenCodeConfig } from '../services/provider/config.js'
 import {
   getSettingsForSource,
   updateSettingsForSource,
@@ -123,10 +128,24 @@ export function ModelPicker({
       : undefined,
   )
 
+  // Probe the local 9router service asynchronously on mount so /model never
+  // blocks rendering while discovering live models.
+  const [discoveryVersion, setDiscoveryVersion] = useState(0)
+  useEffect(() => {
+    let cancelled = false
+    const provider = loadOpenCodeConfig().providers[NINEROUTER_PROVIDER_ID]
+    void probeNineRouterModels({ provider }).then(() => {
+      if (!cancelled) setDiscoveryVersion(version => version + 1)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [])
+
   // Memoize all derived values to prevent re-renders
   const modelOptions = useMemo(
     () => getModelOptions(isFastMode ?? false),
-    [isFastMode],
+    [isFastMode, discoveryVersion],
   )
 
   // Ensure the initial value is in the options list
@@ -146,7 +165,10 @@ export function ModelPicker({
     return modelOptions
   }, [modelOptions, initial])
 
-  const providerOptions = useMemo(() => getModelProviderOptions(), [])
+  const providerOptions = useMemo(
+    () => getModelProviderOptions(),
+    [discoveryVersion],
+  )
   const initialProvider = useMemo(() => {
     if (initialProviderID) {
       return providerOptions.find(row => row.providerID === initialProviderID)
@@ -217,6 +239,14 @@ export function ModelPicker({
       const row = providerOptions.find(r => r.providerID === providerID)
       if (!row) return
       if (!row.connected) {
+        if (row.providerID === NINEROUTER_PROVIDER_ID) {
+          const provider = loadOpenCodeConfig().providers[NINEROUTER_PROVIDER_ID]
+          void probeNineRouterModels({ force: true, provider }).then(() => {
+            setDiscoveryVersion(version => version + 1)
+          })
+          return
+        }
+        if (row.connectable === false) return
         // Not connected yet: hand off to the caller's connect flow when it
         // has one. Without it the row is visited but Enter does nothing.
         onConnectRequest?.(providerID)
@@ -354,7 +384,7 @@ export function ModelPicker({
     label: row.name,
     description: row.connected
       ? `${row.statusLabel} · ${row.selectableModelCount} models`
-      : `${row.statusLabel} · Enter to connect`,
+      : (row.unavailableHint ?? `${row.statusLabel} · Enter to connect`),
     dimmed: !row.connected,
   }))
   const providerSelectOptions = [

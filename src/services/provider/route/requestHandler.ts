@@ -26,6 +26,7 @@ import {
 } from './errors.js'
 import { encodeRequestBody } from './encoding.js'
 import { openHopFetchFor, readRequestBody } from './transport.js'
+import { NINEROUTER_PROVIDER_ID, formatNineRouterUnavailableError } from '../ninerouter.js'
 import {
   collapseAnthropicStream,
   estimateTokens,
@@ -847,11 +848,11 @@ export async function handleMessagesRequest(
         )
       }
     } catch (error: any) {
-      return anthropicErrorResponse(
-        502,
-        `OpenCode request failed: ${error?.message ?? String(error)}`,
-        'api_error',
-      )
+      const message =
+        resolved.providerID === NINEROUTER_PROVIDER_ID
+          ? formatNineRouterUnavailableError(resolved.baseURL, error)
+          : `OpenCode request failed: ${error?.message ?? String(error)}`
+      return anthropicErrorResponse(502, message, 'api_error')
     }
   }
 

@@ -31,6 +31,11 @@ import {
 import { buildEndpoint, mapCatalogApi } from './route/endpoint.js'
 import { getAuthStyleForApi } from './route/auth.js'
 import { hasOpenCodePaidPlanSync } from './plan.js'
+import {
+  NINEROUTER_PROVIDER_ID,
+  getNineRouterBaseURL,
+  getNineRouterModel,
+} from './ninerouter.js'
 
 export { buildEndpoint, mapCatalogApi } from './route/endpoint.js'
 export { getAuthStyleForApi } from './route/auth.js'
@@ -381,9 +386,15 @@ export function getProviderConnectionSync(providerID: string): {
 } {
   let source: string | undefined
   try {
+    const provider = loadOpenCodeConfig().providers[providerID]
+    const baseURL =
+      providerID === NINEROUTER_PROVIDER_ID
+        ? getNineRouterBaseURL(provider)
+        : (getConfiguredProviderBaseURL(provider) ?? resolveProviderDefinition(providerID).baseURL)
     source = resolveOpenCodeCredentialSourceSync({
       providerID,
-      provider: loadOpenCodeConfig().providers[providerID],
+      provider,
+      baseURL,
     })
   } catch {
     source = undefined
@@ -1004,6 +1015,9 @@ function resolveApiBaseURL(
     const root = trimTrailingSlash(getInferenceRoot(provider))
     return route?.path ? joinRoutePath(root, route.path) : `${root}/openai/v1`
   }
+  if (providerID === NINEROUTER_PROVIDER_ID) {
+    return getNineRouterBaseURL(provider)
+  }
   const configured =
     provider?.untrustedEndpoint === true ? undefined : getConfiguredProviderBaseURL(provider)
   if (configured) return configured
@@ -1063,7 +1077,11 @@ export function resolveOpenCodeModel(requestedModel?: string): ResolvedOpenCodeM
   const metadata =
     resolveCatalogModel(providerID, modelID) ??
     resolveCatalogModel(providerID, wireModelID)
-  const catalog = metadata?.catalog
+  const catalog =
+    metadata?.catalog ??
+    (providerID === NINEROUTER_PROVIDER_ID
+      ? (getNineRouterModel(modelID) ?? getNineRouterModel(wireModelID))
+      : undefined)
   // Resolve the final API first, then the base: the per-API route prefix
   // must follow the final API, not the catalog's initial pick (the two
   // differ when a custom provider hint or served-API check overrides it).

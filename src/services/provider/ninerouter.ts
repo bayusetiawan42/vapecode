@@ -1,0 +1,351 @@
+// Runtime discovery for the local 9Router AI routing proxy.
+// 9Router serves an OpenAI-compatible `/v1/models` endpoint (default
+// `http://localhost:20128/v1`) and requires no `/connect` sign-in.
+
+import type { OpenCodeCatalogModel } from './catalogSync.js'
+import type { OpenCodeProviderConfig } from './config.js'
+import {
+  NINEROUTER_DEFAULT_BASE_URL,
+  NINEROUTER_PROVIDER_ID,
+} from './providers/ninerouter.js'
+import { hasPath } from './route/endpoint.js'
+
+export { NINEROUTER_DEFAULT_BASE_URL, NINEROUTER_PROVIDER_ID }
+
+const DEFAULT_TIMEOUT_MS = 2_000
+const CACHE_TTL_MS = 10_000
+const DEFAULT_CONTEXT_LIMIT = 128_000
+const DEFAULT_OUTPUT_LIMIT = 16_384
+
+export type NineRouterStatus =
+  | 'unknown'
+  | 'checking'
+  | 'running'
+  | 'offline'
+  | 'auth-error'
+  | 'error'
+
+export interface NineRouterDiscoveryState {
+  status: NineRouterStatus
+  baseURL: string
+  models: Record<string, OpenCodeCatalogModel>
+  modelOwners: Record<string, string>
+  checkedAt: number
+  error?: string
+}
+
+let state: NineRouterDiscoveryState = {
+  status: 'unknown',
+  baseURL: NINEROUTER_DEFAULT_BASE_URL,
+  models: {},
+  modelOwners: {},
+  checkedAt: 0,
+}
+let inflight: Promise<NineRouterDiscoveryState> | undefined
+let inflightBaseURL: string | undefined
+
+function trimTrailingSlash(url: string): string {
+  return url.replace(/\/+$/, '')
+}
+
+function configuredBaseURL(provider: OpenCodeProviderConfig | undefined): string | undefined {
+  if (!provider || provider.untrustedEndpoint === true) return undefined
+  const settings = {
+    ...(provider.options ?? {}),
+    ...(provider.settings ?? {}),
+  } as Record<string, any>
+  const top = provider as unknown as Record<string, any>
+  const candidate =
+    top.baseURL ?? top.baseUrl ?? settings.baseURL ?? settings.baseUrl ?? settings.endpoint
+  if (typeof candidate === 'string' && candidate.trim()) {
+    return trimTrailingSlash(candidate.trim())
+  }
+  return undefined
+}
+
+export function getNineRouterBaseURL(provider?: OpenCodeProviderConfig): string {
+  const envUrl = process.env.NINEROUTER_BASE_URL?.trim()
+  if (envUrl) return trimTrailingSlash(envUrl)
+  const configured = configuredBaseURL(provider)
+  if (configured) return configured
+  return NINEROUTER_DEFAULT_BASE_URL
+}
+
+export function getNineRouterModelsURL(baseURL: string): string {
+  const trimmed = trimTrailingSlash(baseURL)
+  if (trimmed.endsWith('/models')) return trimmed
+  if (trimmed.endsWith('/v1')) return `${trimmed}/models`
+  if (hasPath(trimmed)) return `${trimmed}/models`
+  return `${trimmed}/v1/models`
+}
+
+function resolveOptionalApiKey(
+  provider: OpenCodeProviderConfig | undefined,
+  explicitApiKey?: string,
+): string | undefined {
+  if (explicitApiKey && explicitApiKey.trim()) return explicitApiKey.trim()
+  if (provider?.untrusted === true && provider?.untrustedEndpoint === true) return undefined
+  const envKey = process.env.NINEROUTER_API_KEY?.trim()
+  if (envKey) return envKey
+  const settings = {
+    ...(provider?.options ?? {}),
+    ...(provider?.settings ?? {}),
+  } as Record<string, any>
+  for (const candidate of [settings.apiKey, settings.api_key, provider?.options?.apiKey]) {
+    if (typeof candidate === 'string' && candidate.trim()) return candidate.trim()
+  }
+  return undefined
+}
+
+function readNumber(entry: Record<string, any>, keys: string[]): number | undefined {
+  for (const key of keys) {
+    const value = entry[key]
+    if (typeof value === 'number' && Number.isFinite(value) && value > 0) return value
+  }
+  return undefined
+}
+
+function isRecord(value: unknown): value is Record<string, any> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+export function parseNineRouterModelsResponse(parsed: unknown): {
+  models: Record<string, OpenCodeCatalogModel>
+  modelOwners: Record<string, string>
+} {
+  const entries: unknown[] = Array.isArray(parsed)
+    ? parsed
+    : isRecord(parsed) && Array.isArray(parsed.data)
+      ? parsed.data
+      : []
+
+  const models: Record<string, OpenCodeCatalogModel> = {}
+  const modelOwners: Record<string, string> = {}
+
+  for (const raw of entries) {
+    if (typeof raw === 'string') {
+      const id = raw.trim()
+      if (!id) continue
+      models[id] = {
+        id,
+        api: 'chat-completions',
+        context: DEFAULT_CONTEXT_LIMIT,
+        input: DEFAULT_CONTEXT_LIMIT,
+        output: DEFAULT_OUTPUT_LIMIT,
+        inputPrice: 0,
+        outputPrice: 0,
+        cacheReadPrice: 0,
+        cacheWritePrice: 0,
+        zeroCost: false,
+        free: false,
+        reasoning: false,
+        tools: true,
+        temperature: true,
+        vision: false,
+        reasoningField: 'reasoning_content',
+      }
+      continue
+    }
+    if (!isRecord(raw)) continue
+    const id = typeof raw.id === 'string' ? raw.id.trim() : ''
+    if (!id) continue
+    const context =
+      readNumber(raw, ['context_length', 'context_window', 'max_context_length']) ??
+      DEFAULT_CONTEXT_LIMIT
+    const output =
+      readNumber(raw, ['max_output_tokens', 'max_tokens', 'max_completion_tokens']) ??
+      DEFAULT_OUTPUT_LIMIT
+    const input = readNumber(raw, ['max_input_tokens']) ?? context
+    const capabilities = isRecord(raw.capabilities) ? raw.capabilities : {}
+    const modalities = isRecord(raw.modalities) ? raw.modalities : {}
+    const inputModalities = Array.isArray(modalities.input) ? modalities.input : []
+    const reasoning =
+      raw.reasoning === true ||
+      capabilities.reasoning === true ||
+      (isRecord(capabilities.reasoning) && capabilities.reasoning.supported === true)
+    const vision =
+      raw.vision === true ||
+      capabilities.vision === true ||
+      inputModalities.some((m: unknown) => typeof m === 'string' && m.startsWith('image'))
+    const tools =
+      raw.tools === false ||
+      capabilities.tools === false ||
+      (isRecord(capabilities.tools) && capabilities.tools.supported === false)
+        ? false
+        : true
+    models[id] = {
+      id,
+      api: 'chat-completions',
+      context,
+      input,
+      output,
+      inputPrice: 0,
+      outputPrice: 0,
+      cacheReadPrice: 0,
+      cacheWritePrice: 0,
+      zeroCost: false,
+      free: false,
+      reasoning,
+      tools,
+      temperature: true,
+      vision,
+      reasoningField: 'reasoning_content',
+    }
+    const owner =
+      typeof raw.owned_by === 'string' && raw.owned_by.trim()
+        ? raw.owned_by.trim()
+        : undefined
+    if (owner) modelOwners[id] = owner
+  }
+
+  return { models, modelOwners }
+}
+
+export function getNineRouterState(): NineRouterDiscoveryState {
+  return state
+}
+
+export function getNineRouterModels(): Record<string, OpenCodeCatalogModel> {
+  return state.models
+}
+
+export function getNineRouterModel(modelID: string): OpenCodeCatalogModel | undefined {
+  return state.models[modelID]
+}
+
+export function getNineRouterModelOwner(modelID: string): string | undefined {
+  return state.modelOwners[modelID]
+}
+
+export function resetNineRouterState(): void {
+  state = {
+    status: 'unknown',
+    baseURL: NINEROUTER_DEFAULT_BASE_URL,
+    models: {},
+    modelOwners: {},
+    checkedAt: 0,
+  }
+  inflight = undefined
+  inflightBaseURL = undefined
+}
+
+export interface ProbeNineRouterOptions {
+  force?: boolean
+  timeoutMs?: number
+  baseURL?: string
+  apiKey?: string
+  provider?: OpenCodeProviderConfig
+}
+
+export function formatNineRouterUnavailableError(
+  baseURL: string,
+  error: unknown,
+): string {
+  const message = error instanceof Error ? error.message : String(error)
+  return `9Router is not reachable at ${baseURL}. Make sure 9router is running (${message}).`
+}
+
+export async function probeNineRouterModels(
+  options: ProbeNineRouterOptions = {},
+): Promise<NineRouterDiscoveryState> {
+  const baseURL = trimTrailingSlash(
+    options.baseURL?.trim() || getNineRouterBaseURL(options.provider),
+  )
+  const force = options.force === true
+  const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
+  const now = Date.now()
+
+  if (
+    !force &&
+    state.baseURL === baseURL &&
+    state.checkedAt > 0 &&
+    now - state.checkedAt < CACHE_TTL_MS &&
+    state.status !== 'unknown'
+  ) {
+    return state
+  }
+
+  if (inflight && inflightBaseURL === baseURL && !force) {
+    return inflight
+  }
+
+  const modelsURL = getNineRouterModelsURL(baseURL)
+  const apiKey = resolveOptionalApiKey(options.provider, options.apiKey)
+  const headers: Record<string, string> = {
+    accept: 'application/json',
+    'user-agent': 'vapecode-cli',
+  }
+  if (apiKey) headers.authorization = `Bearer ${apiKey}`
+
+  state = {
+    ...state,
+    status: 'checking',
+    baseURL,
+    error: undefined,
+  }
+
+  const promise = (async (): Promise<NineRouterDiscoveryState> => {
+    try {
+      const response = await fetch(modelsURL, {
+        method: 'GET',
+        headers,
+        signal: AbortSignal.timeout(timeoutMs),
+      })
+      if (response.status === 401 || response.status === 403) {
+        const next: NineRouterDiscoveryState = {
+          status: 'auth-error',
+          baseURL,
+          models: {},
+          modelOwners: {},
+          checkedAt: Date.now(),
+          error: 'Set NINEROUTER_API_KEY or providers.9router.options.apiKey',
+        }
+        state = next
+        return next
+      }
+      if (!response.ok) {
+        const next: NineRouterDiscoveryState = {
+          status: 'error',
+          baseURL,
+          models: {},
+          modelOwners: {},
+          checkedAt: Date.now(),
+          error: `HTTP ${response.status} from ${modelsURL}`,
+        }
+        state = next
+        return next
+      }
+      const parsed = await response.json()
+      const { models, modelOwners } = parseNineRouterModelsResponse(parsed)
+      const next: NineRouterDiscoveryState = {
+        status: 'running',
+        baseURL,
+        models,
+        modelOwners,
+        checkedAt: Date.now(),
+      }
+      state = next
+      return next
+    } catch (error: any) {
+      const next: NineRouterDiscoveryState = {
+        status: 'offline',
+        baseURL,
+        models: {},
+        modelOwners: {},
+        checkedAt: Date.now(),
+        error: error?.message ?? String(error),
+      }
+      state = next
+      return next
+    } finally {
+      if (inflight === promise) {
+        inflight = undefined
+        inflightBaseURL = undefined
+      }
+    }
+  })()
+
+  inflight = promise
+  inflightBaseURL = baseURL
+  return promise
+}

@@ -3,6 +3,7 @@ import { anthropic } from './anthropic.js'
 import { deepseek } from './deepseek.js'
 import { google } from './google.js'
 import { kilo } from './kilo.js'
+import { nineRouter } from './ninerouter.js'
 import { openaiCompatible } from './openai-compatible.js'
 import { openai } from './openai.js'
 import { opencode } from './opencode.js'
@@ -27,6 +28,7 @@ export {
   deepseek,
   google,
   kilo,
+  nineRouter,
   openai,
   openaiCompatible,
   opencode,
@@ -47,6 +49,7 @@ export const PROVIDER_DEFINITIONS: ProviderDefinition[] = [
   openrouter,
   deepseek,
   kilo,
+  nineRouter,
   zenmux,
   orcarouter,
   tokenrouter,

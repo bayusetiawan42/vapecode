@@ -3,6 +3,7 @@ import { openHopFetch, type OpenHopFetchInit } from '../../openhop/egress.js'
 import { encodeRequestBody } from './encoding.js'
 import { buildProtocolHeaders, setOpenCodeSessionHeaders } from './headers.js'
 import { anthropicErrorResponse } from './errors.js'
+import { NINEROUTER_PROVIDER_ID, formatNineRouterUnavailableError } from '../ninerouter.js'
 
 type Json = Record<string, any>
 
@@ -51,7 +52,11 @@ export async function postProtocolRequest(
       // blocks the REPL auto-restore/rewind of the interrupted prompt.
       throw abortError(signal?.reason)
     }
-    throw new ProtocolRequestError(502, `OpenCode request failed: ${error?.message ?? String(error)}`)
+    const message =
+      resolved.providerID === NINEROUTER_PROVIDER_ID
+        ? formatNineRouterUnavailableError(endpoint, error)
+        : `OpenCode request failed: ${error?.message ?? String(error)}`
+    throw new ProtocolRequestError(502, message)
   }
 }
 

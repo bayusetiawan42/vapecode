@@ -21,6 +21,13 @@ import {
   catalogProviderIdFor,
   resolveProviderDefinition,
 } from '../../services/provider/registry.js'
+import {
+  NINEROUTER_PROVIDER_ID,
+  getNineRouterBaseURL,
+  getNineRouterModelOwner,
+  getNineRouterModels,
+  getNineRouterState,
+} from '../../services/provider/ninerouter.js'
 import { getUserSpecifiedModelSetting, type ModelSetting } from './model.js'
 
 export type ModelOption = {
@@ -107,7 +114,10 @@ function describeCatalogModel(
   // `free` means a genuinely free `-free` model (offered without /connect);
   // `zeroCost` just means both prices are 0 and is shown as `$0`.
   const priceLabel = model.free ? 'free' : model.zeroCost ? '$0' : null
+  const ownerLabel =
+    providerID === NINEROUTER_PROVIDER_ID ? getNineRouterModelOwner(modelID) ?? null : null
   const traits = [
+    ownerLabel,
     priceLabel,
     model.reasoning ? 'reasoning' : null,
     model.vision ? 'vision' : null,
@@ -145,11 +155,14 @@ function addProviderModelOptions(
   // the OpenCode DB and auth files, so scanning the whole catalog would freeze
   // the picker.
   const isOpenCodeProvider = providerID === OPENCODE_DEFAULT_PROVIDER
+  const isNineRouter = providerID === NINEROUTER_PROVIDER_ID
+  const providerConfig = loadOpenCodeConfig().providers[providerID]
   const paidAccess = isOpenCodeProvider
     ? hasOpenCodePaidPlanAccess()
     : hasOpenCodeModelAccessSync({
         providerID,
-        provider: loadOpenCodeConfig().providers[providerID],
+        provider: providerConfig,
+        baseURL: isNineRouter ? getNineRouterBaseURL(providerConfig) : undefined,
       })
   // Provider gating: a provider's models surface only once it is connected
   // (credential), or when it has a local / zero-cost configured model (the
@@ -213,7 +226,11 @@ function orderedProviderIDs(): string[] {
   // always shown, plus any provider explicitly listed in opencode.json.
   for (const id of PREFERRED_PROVIDER_ORDER) {
     if (id === OPENCODE_DEFAULT_PROVIDER) continue
-    if (config.providers[id] || Object.keys(getProviderCatalogModels(id)).length > 0) {
+    if (
+      id === NINEROUTER_PROVIDER_ID ||
+      config.providers[id] ||
+      Object.keys(getProviderCatalogModels(id)).length > 0
+    ) {
       push(id)
     }
   }
@@ -235,15 +252,24 @@ function getOpenCodeModelOptions(): ModelOption[] {
   return options
 }
 
+function catalogModelsForProvider(providerID: string): Record<string, OpenCodeCatalogModel> {
+  if (providerID === OPENCODE_DEFAULT_PROVIDER) return getOpenCodeModels()
+  const base =
+    getProviderCatalogModels(providerID) ??
+    getProviderCatalogModels(catalogProviderIdFor(providerID)) ??
+    {}
+  if (providerID === NINEROUTER_PROVIDER_ID) {
+    return { ...base, ...getNineRouterModels() }
+  }
+  return base
+}
+
 function getConfiguredProviderModelOptions(): ModelOption[] {
   const config = loadOpenCodeConfig()
   const options: ModelOption[] = []
   for (const providerID of orderedProviderIDs()) {
     if (providerID === OPENCODE_DEFAULT_PROVIDER) continue
-    const catalogModels =
-      getProviderCatalogModels(providerID) ??
-      getProviderCatalogModels(catalogProviderIdFor(providerID)) ??
-      {}
+    const catalogModels = catalogModelsForProvider(providerID)
     addProviderModelOptions(
       options,
       providerID,
@@ -261,6 +287,10 @@ export type ModelProviderOption = {
   connected: boolean
   statusLabel: string
   selectableModelCount: number
+  /** When false, Enter does not hand off to /connect (e.g. local services). */
+  connectable?: boolean
+  /** Description hint shown when the provider row cannot be opened yet. */
+  unavailableHint?: string
 }
 
 /**
@@ -276,11 +306,8 @@ export function getModelProviderOptions(): ModelProviderOption[] {
   const rows: ModelProviderOption[] = []
   for (const providerID of providerIDs) {
     const isOpenCodeProvider = providerID === OPENCODE_DEFAULT_PROVIDER
-    const catalogModels = isOpenCodeProvider
-      ? getOpenCodeModels()
-      : (getProviderCatalogModels(providerID) ??
-        getProviderCatalogModels(catalogProviderIdFor(providerID)) ??
-        {})
+    const isNineRouter = providerID === NINEROUTER_PROVIDER_ID
+    const catalogModels = catalogModelsForProvider(providerID)
     const probe: ModelOption[] = []
     addProviderModelOptions(
       probe,
@@ -289,6 +316,41 @@ export function getModelProviderOptions(): ModelProviderOption[] {
       config.providers[providerID]?.models,
     )
     const selectableModelCount = probe.filter(option => !option.header).length
+    if (isNineRouter) {
+      const state = getNineRouterState()
+      const running = state.status === 'running'
+      const connected = running && selectableModelCount > 0
+      let statusLabel: string
+      let unavailableHint: string | undefined
+      if (connected) {
+        statusLabel = 'Running'
+      } else if (running) {
+        statusLabel = 'Running'
+        unavailableHint = 'Running · No models returned by 9router'
+      } else if (state.status === 'checking') {
+        statusLabel = 'Checking'
+        unavailableHint = 'Checking 9router…'
+      } else if (state.status === 'auth-error') {
+        statusLabel = 'Auth required'
+        unavailableHint = 'Auth required · Set NINEROUTER_API_KEY'
+      } else if (state.status === 'error') {
+        statusLabel = 'Error'
+        unavailableHint = state.error ? `${state.error} · Enter to retry` : 'Error · Enter to retry'
+      } else {
+        statusLabel = 'Not running'
+        unavailableHint = 'Not running · Start 9router (Enter to retry)'
+      }
+      rows.push({
+        providerID,
+        name: providerDisplayName(providerID),
+        connected,
+        statusLabel,
+        selectableModelCount,
+        connectable: false,
+        unavailableHint,
+      })
+      continue
+    }
     const connection = getProviderConnectionSync(providerID)
     const connected = isOpenCodeProvider || connection.connected || selectableModelCount > 0
     let statusLabel: string

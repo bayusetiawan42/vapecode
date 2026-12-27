@@ -32,6 +32,7 @@
     "test:subagents": "bun --feature=TRANSCRIPT_CLASSIFIER --feature=BUILTIN_EXPLORE_PLAN_AGENTS --feature=FORK_SUBAGENT scripts/tests/test-subagents.mts",
     "test:catalog": "bun scripts/tests/test-catalog.mts",
     "test:providers": "bun scripts/tests/test-providers.mts",
+    "test:9router": "bun scripts/tests/test-9router.mts",
     "test:image-paste": "bun scripts/tests/test-image-paste.mts",
     "test:interrupt-rewind": "bun scripts/tests/test-interrupt-rewind.mts",
     "test:announcements": "bun scripts/tests/test-announcements.mts",
