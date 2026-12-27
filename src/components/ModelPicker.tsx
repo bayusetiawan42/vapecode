@@ -160,9 +160,12 @@ export function ModelPicker({
 
   // Two steps: pick a provider first, then one of its models. The provider
   // step is only a launcher; selection effort and persistence stay in the
-  // model step exactly as before.
+  // model step exactly as before. The picker always opens on the provider
+  // list, except right after a connect round-trip, when it lands back on
+  // the provider just connected; the current provider only seeds the
+  // focused row there.
   const [selectedProviderID, setSelectedProviderID] = useState<string | undefined>(
-    () => initialProvider?.providerID,
+    () => (initialProviderID ? initialProvider?.providerID : undefined),
   )
   const [lastFocusedProviderID, setLastFocusedProviderID] = useState<
     string | undefined
