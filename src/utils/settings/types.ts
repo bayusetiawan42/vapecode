@@ -656,6 +656,13 @@ export const SettingsSchema = lazySchema(() =>
         .string()
         .optional()
         .describe('Controls the output style for assistant responses'),
+      tui: z
+        .enum(['default', 'fullscreen'])
+        .optional()
+        .catch(undefined)
+        .describe(
+          'Terminal UI renderer: "default" (classic main-screen) or "fullscreen" (flicker-free alt-screen). Written by /tui.',
+        ),
       language: z
         .string()
         .optional()

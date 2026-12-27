@@ -3,6 +3,7 @@ import { getIsInteractive } from '../../bootstrap/state.js'
 import { logForDebugging } from '../telemetry/debug.js'
 import { isEnvDefinedFalsy, isEnvTruthy } from '../settings/envUtils.js'
 import { execFileNoThrow } from '../shell/execFileNoThrow.js'
+import { getInitialSettings } from '../settings/settings.js'
 
 let loggedTmuxCcDisable = false
 let checkedTmuxMouseHint = false
@@ -105,14 +106,36 @@ export function _resetTmuxControlModeProbeForTesting(): void {
 }
 
 /**
- * Runtime env-var check only. Fullscreen (alt-screen + virtualized message
- * list) defaults to on for everyone so large transcripts stay cheap to draw;
- * CLAUDE_CODE_NO_FLICKER=0 opts out, CLAUDE_CODE_NO_FLICKER=1 forces it on.
+ * Why an explicit override pins the renderer for this session, or null when
+ * the saved `/tui` setting is in control.
+ */
+export function getTuiOverrideReason(): string | null {
+  if (isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN)) {
+    return 'CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1'
+  }
+  if (isEnvDefinedFalsy(process.env.CLAUDE_CODE_NO_FLICKER)) {
+    return 'CLAUDE_CODE_NO_FLICKER=0'
+  }
+  if (isEnvTruthy(process.env.CLAUDE_CODE_NO_FLICKER)) {
+    return 'CLAUDE_CODE_NO_FLICKER=1'
+  }
+  if (isTmuxControlMode()) return 'tmux -CC'
+  return null
+}
+
+/**
+ * Renderer selection. Vapecode defaults to the classic main-screen renderer;
+ * fullscreen (alt-screen + virtualized message list) is opt-in through the
+ * `/tui fullscreen` command (saved as `tui` in settings.json) or
+ * CLAUDE_CODE_NO_FLICKER=1. Environment overrides win for the session:
+ * CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN=1 or CLAUDE_CODE_NO_FLICKER=0 force
+ * classic, CLAUDE_CODE_NO_FLICKER=1 forces fullscreen.
  */
 export function isFullscreenEnvEnabled(): boolean {
-  // Explicit user opt-out always wins.
+  // Explicit env opt-out always wins.
+  if (isEnvTruthy(process.env.CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN)) return false
   if (isEnvDefinedFalsy(process.env.CLAUDE_CODE_NO_FLICKER)) return false
-  // Explicit opt-in overrides auto-detection (escape hatch).
+  // Explicit env opt-in overrides auto-detection (escape hatch).
   if (isEnvTruthy(process.env.CLAUDE_CODE_NO_FLICKER)) return true
   // Auto-disable under tmux -CC: alt-screen + mouse tracking corrupts
   // terminal state on double-click and mouse wheel is dead.
@@ -125,7 +148,12 @@ export function isFullscreenEnvEnabled(): boolean {
     }
     return false
   }
-  return true
+  // Saved `/tui` choice; unset means classic.
+  try {
+    return getInitialSettings().tui === 'fullscreen'
+  } catch {
+    return false
+  }
 }
 
 /**
