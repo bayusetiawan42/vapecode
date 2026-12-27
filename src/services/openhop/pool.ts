@@ -772,6 +772,95 @@ export async function healthCheckPool(): Promise<PooledEgress[]> {
   }
 }
 
+/**
+ * Reconsider pool entries whose stored burn belongs to a previous daily
+ * window. The ledger timestamp alone proves only that the block's quota
+ * window rolled over; the stored endpoint may have moved to another block
+ * since it was mined. Probe one candidate at a time (bounded by the probe
+ * timeout), retain the endpoint only when it still verifies on the same
+ * block, and always clear the stale `burnedAt` for an expired entry.
+ *
+ * Entries whose block is still burned in the shared ledger are left marked
+ * and untouched. The function never throws and is intended for detached
+ * background runs, never the foreground request path.
+ */
+export async function reviveExpiredPoolBurns(
+  now: number = Date.now(),
+  maxProbes: number = MAX_POOL_SIZE,
+): Promise<{ revived: string[]; cleared: string[]; probed: number }> {
+  const revived: string[] = []
+  const cleared: string[] = []
+  let probed = 0
+  try {
+    const pool = loadPoolSync()
+    let changed = false
+    const candidates: PooledEgress[] = []
+    for (const entry of pool) {
+      if (entry.burnedAt === undefined) continue
+      if (now < nextDailyResetAt(entry.burnedAt)) continue
+      if (isBurnedBlock(entry.block, now)) continue
+      candidates.push(entry)
+    }
+    if (candidates.length === 0) return { revived, cleared, probed }
+
+    const deadline = now + Math.max(1, Math.floor(maxProbes) || 0) * probeTimeoutMs()
+    for (const candidate of candidates) {
+      if (probed >= maxProbes || Date.now() >= deadline) break
+      probed += 1
+      const identity = await probeIdentityThrough(
+        candidate.endpoint,
+        Math.min(probeTimeoutMs(), Math.max(1, deadline - Date.now())),
+      ).catch(() => undefined)
+      const current = candidate
+      if (!pool.includes(current)) continue
+      const originalBlock = current.block
+      delete current.burnedAt
+      cleared.push(originalBlock)
+      changed = true
+      const probedBlock = identity ? normalizeEgressBlock(identity.address) : ''
+      if (identity && probedBlock && isCloudflareAddress(identity.address)) {
+        if (probedBlock === originalBlock) {
+          current.address = identity.address
+          current.verifiedAt = Date.now()
+          current.healthy = true
+          current.failCount = 0
+          if (identity.warp) current.warp = identity.warp
+          if (identity.colo) current.colo = identity.colo
+          revived.push(current.block)
+        } else {
+          // The endpoint moved. Keep the verified new identity under its
+          // actual block instead of pretending the old block is usable.
+          current.block = probedBlock
+          current.address = identity.address
+          current.verifiedAt = Date.now()
+          current.healthy = true
+          current.failCount = 0
+          if (identity.warp) current.warp = identity.warp
+          if (identity.colo) current.colo = identity.colo
+          if (!isBurnedBlock(probedBlock, Date.now())) revived.push(probedBlock)
+        }
+      } else {
+        current.healthy = false
+        current.failCount += 1
+      }
+    }
+    // Entries we did not get to probe still have a stale daily marker; clear
+    // it so a later usable check is governed by the shared ledger. They stay
+    // unhealthy/unverified until a probe proves the endpoint.
+    for (const candidate of candidates) {
+      if (!pool.includes(candidate) || candidate.burnedAt === undefined) continue
+      const originalBlock = candidate.block
+      delete candidate.burnedAt
+      cleared.push(originalBlock)
+      changed = true
+    }
+    if (changed) await savePool(pool)
+  } catch {
+    // Background maintenance only: a failed revival must never affect a fetch.
+  }
+  return { revived, cleared, probed }
+}
+
 export function poolSummary(): { size: number; healthy: number; burned: number } {
   const pool = loadPoolSync()
   const now = Date.now()

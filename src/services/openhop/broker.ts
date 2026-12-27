@@ -4,7 +4,7 @@ import { createServer, request as httpRequest, type IncomingMessage, type Server
 import type { Socket } from 'node:net'
 import { join } from 'node:path'
 import { tryAcquirePidFileLock } from './fileLock.js'
-import { markBurnedBlock, normalizeEgressBlock, openHopStateDir } from './identity.js'
+import { markBurnedBlock, nextDailyResetAt, normalizeEgressBlock, openHopStateDir } from './identity.js'
 
 /**
  * Shared-state broker for OpenHop egress rotation.
@@ -235,7 +235,10 @@ function burnedPathMtimeMs(): number {
 
 function pruneLedger(ledger: Record<string, number>, now: number = Date.now()): void {
   for (const [block, at] of Object.entries(ledger)) {
-    if (now - at >= BURN_KEEP_MS) delete ledger[block]
+    // Daily-expired entries are unburned even though identity.ts may retain
+    // them for up to three days as historical evidence. Keeping them in the
+    // broker's authoritative response would resurrect them in clients.
+    if (now - at >= BURN_KEEP_MS || now >= nextDailyResetAt(at)) delete ledger[block]
   }
 }
 

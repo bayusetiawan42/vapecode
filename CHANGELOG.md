@@ -12,6 +12,7 @@ scripts/release/extract-release-notes.mjs for GitHub release notes.
 
 ## Unreleased
 
+- fix(openhop): burned egress blocks now unburn durably after the daily reset — each OpenHop request schedules a background sweep (never blocking the request) that removes expired timestamps from the shared burned ledger and re-verifies pooled endpoints before readmitting them, instead of leaving yesterday's entries in the file until a new burn happens to rewrite it
 - feat(model): `/model` is now two steps, provider first, then its models, and only connected providers contribute models (OpenCode's free lane stays open without sign-in); providers you have not connected yet still show dimmed, and Enter on one opens `/connect` at that provider instead of an empty list. Esc or the left arrow goes back from a provider's models to the provider list
 - fix(connect): `/connect` navigation now matches what the keys say: Esc goes back one step in sub-steps and only dismisses at the root list, the left arrow goes back too (except while typing, where it keeps moving the cursor), and leaving the OAuth step aborts the attempt instead of closing the panel; `/connect <provider>` also opens the panel directly at that provider
 

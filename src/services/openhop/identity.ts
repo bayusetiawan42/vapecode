@@ -268,6 +268,65 @@ export function burnedBlockCount(now: number = Date.now()): number {
   return count
 }
 
+/**
+ * Remove ledger entries whose daily window has closed and persist the
+ * cleaned ledger. This is the write-side half of unburning: time-based
+ * checks already stop treating those blocks as burned, but without this
+ * sweep the shared file keeps their old timestamps forever (its only other
+ * cleanup is the three-day retention filter inside saveLedger, which runs
+ * only when a new burn is written).
+ *
+ * Returns the blocks that were removed. The caller can use them to
+ * reconsider pool entries, because the block is only known to have a fresh
+ * daily quota, not that its stored endpoint still leaves with it.
+ */
+export function sweepExpiredBurnedBlocks(now: number = Date.now()): string[] {
+  const current = loadLedger()
+  const expired = Object.entries(current)
+    .filter(([, at]) => now >= nextDailyResetAt(at))
+    .map(([block]) => block)
+  if (expired.length === 0) return []
+
+  // Delete locally first: these blocks are already time-expired for every
+  // reader. The locked rewrite below then prevents a peer holding the same
+  // stale snapshot from resurrecting them through merge-on-write.
+  for (const block of expired) delete current[block]
+  const release = tryAcquirePidFileLock(burnedLockFile())
+  if (!release) return expired
+  try {
+    const disk: BurnedLedger = {}
+    readLedgerFromDisk(disk)
+    let removedFromDisk = false
+    for (const block of expired) {
+      if (disk[block] !== undefined && now >= nextDailyResetAt(disk[block])) {
+        delete disk[block]
+        removedFromDisk = true
+      }
+    }
+    // Include active in-memory burns not yet on disk, but never expired
+    // snapshots: the lock excludes concurrent writers, and the disk read
+    // above is the freshest shared state.
+    for (const [block, at] of Object.entries(current)) {
+      if (now < nextDailyResetAt(at) && (disk[block] === undefined || at > disk[block])) {
+        disk[block] = at
+      }
+    }
+    if (removedFromDisk) {
+      mkdirSync(openHopStateDir(), { recursive: true })
+      writeFileSync(burnedFile(), JSON.stringify(disk))
+      ledger = disk
+      ledgerMtimeMs = ledgerFileMtimeMs()
+      ledgerLastCheckedAt = Date.now()
+    }
+  } catch {
+    // In-memory expiry still governs this process; the file is retried on
+    // the next sweep.
+  } finally {
+    release()
+  }
+  return expired
+}
+
 export function clearBurnedBlocks(): void {
   const saved = ledger
   ledger = {}

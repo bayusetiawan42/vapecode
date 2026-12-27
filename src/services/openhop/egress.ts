@@ -8,8 +8,8 @@ import { join } from 'node:path'
 import { fetch as undiciFetch, ProxyAgent, type Dispatcher } from 'undici'
 import { fastHopEnabled, findWarpCli, hopWarpFast, hopWarpOnce, repairWarpConnection } from './warp.js'
 import { hopTorOnce, parseHostPort, torControlAddress } from './tor.js'
-import { burnedBlockCount, clearBurnedBlocks, isBurnedBlock, markBurnedBlock, mergeBurnedBlocks, normalizeEgressBlock, openHopRootDir, openHopStateDir, parseCloudflareTrace, type EgressIdentity } from './identity.js'
-import { markPoolEntryBurned, mineEgress, pickFreshEgress, refillPool, verifyPoolEndpointBlock } from './pool.js'
+import { burnedBlockCount, clearBurnedBlocks, isBurnedBlock, markBurnedBlock, mergeBurnedBlocks, normalizeEgressBlock, openHopRootDir, openHopStateDir, parseCloudflareTrace, sweepExpiredBurnedBlocks, type EgressIdentity } from './identity.js'
+import { markPoolEntryBurned, mineEgress, pickFreshEgress, refillPool, reviveExpiredPoolBurns, verifyPoolEndpointBlock } from './pool.js'
 import {
   paceForBlock,
   pacingEnabled,
@@ -1959,6 +1959,54 @@ function reportBrokerEvent(kind: string, message: string, block?: string): void 
     .catch(() => undefined)
 }
 
+let unburnSweepInFlight: Promise<void> | undefined
+let unburnSweepLastCheckedAt = 0
+const UNBURN_SWEEP_INTERVAL_MS = 60_000
+
+/**
+ * Remove blocks whose daily quota window has rolled over, then reconsider
+ * any pool entries burned in that earlier window. Deliberately detached:
+ * callers invoke this at request entry without awaiting it, so ledger IO
+ * and any pool probes run in single-flight background work and cannot
+ * freeze the UI or delay the fetch that triggered the check.
+ */
+export function scheduleExpiredBurnSweep(): Promise<void> | undefined {
+  const now = Date.now()
+  if (unburnSweepInFlight) return unburnSweepInFlight
+  if (unburnSweepLastCheckedAt && now - unburnSweepLastCheckedAt < UNBURN_SWEEP_INTERVAL_MS) {
+    return undefined
+  }
+  unburnSweepLastCheckedAt = now
+  unburnSweepInFlight = (async () => {
+    try {
+      const expired = sweepExpiredBurnedBlocks(now)
+      if (expired.length > 0) {
+        recordEvent(
+          'rotation',
+          `Unburned ${expired.length} egress block${expired.length === 1 ? '' : 's'} after the daily reset`,
+        )
+        if (brokerEnabled()) {
+          await mergeBrokerLedger().catch(() => undefined)
+        }
+      }
+      if (poolEnabled()) {
+        const revived = await reviveExpiredPoolBurns().catch(() => undefined)
+        if (revived && revived.revived.length > 0) {
+          recordEvent(
+            'rotation',
+            `Revived ${revived.revived.length} pooled egress entr${revived.revived.length === 1 ? 'y' : 'ies'} after the daily reset`,
+          )
+        }
+      }
+    } catch {
+      // Maintenance is always best effort and must never affect a request.
+    } finally {
+      unburnSweepInFlight = undefined
+    }
+  })()
+  return unburnSweepInFlight
+}
+
 /** Merge the shared burned ledger, throttled so it costs at most one loopback
  * call per few seconds even on hot request paths. */
 async function mergeBrokerLedger(): Promise<void> {
@@ -3228,6 +3276,11 @@ async function openHopFetchInner(
   init?: OpenHopFetchInit,
 ): Promise<Response> {
   ensurePredictiveWired()
+  // Check the daily unburn boundary on every request, but never await the
+  // maintenance work: expired ledger entries are already treated as fresh
+  // by the time-based predicates, and the sweep only makes that durable
+  // and reconsider pooled endpoints.
+  scheduleExpiredBurnSweep()
   const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined)
   const refreshHeaders = init?.refreshHeaders
   throwIfAborted(signal)
