@@ -77,11 +77,13 @@ check('manage and key Esc handlers stop propagation', () => {
   assert(keyEsc, 'KeyPromptStep Esc stops propagation before onBack')
 })
 
-check('default list render forwards text ownership', () => {
+check('list step renders inside the Pane and forwards text ownership', () => {
+  assert.match(panelSource, /<Pane color="permission">\{content\}<\/Pane>/)
   assert.match(
     panelSource,
-    /if \(step === 'list' && !hideBorder\) \{[\s\S]*?onTextActiveChange=\{setTextActive\}/,
+    /\{step === 'list' && \([\s\S]*?onTextActiveChange=\{setTextActive\}[\s\S]*?exitPending=\{exitState\.pending\}/,
   )
+  assert.doesNotMatch(panelSource, /if \(step === 'list' && !hideBorder\)/)
 })
 
 check('panel seeds the deep-linked provider', () => {

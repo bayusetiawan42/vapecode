@@ -358,6 +358,12 @@ export function ConnectPanel({
     { isActive: step === 'method' || step === 'manage' },
   );
 
+  // Human name for titles and hints (never the raw provider ID).
+  const providerName =
+    providers.find(p => p.id === providerID)?.name ??
+    resolveProviderDefinition(providerID).name ??
+    providerID;
+
   const content = (
     <Box flexDirection="column">
       {step === 'list' && (
@@ -366,11 +372,14 @@ export function ConnectPanel({
           onSelect={openProvider}
           onCancel={cancel}
           onTextActiveChange={setTextActive}
+          exitPending={exitState.pending}
+          exitKeyName={exitState.keyName}
         />
       )}
       {step === 'manage' && (
         <ManageStep
           providerID={providerID}
+          providerName={providerName}
           onAdd={() => {
             setMethod(providerID === 'opencode' ? 'oauth' : 'key');
             setStep(providerID === 'opencode' ? 'method' : 'key');
@@ -383,6 +392,7 @@ export function ConnectPanel({
       {step === 'method' && (
         <MethodStep
           providerID={providerID}
+          providerName={providerName}
           onSelect={next => {
             setMethod(next);
             setError(undefined);
@@ -398,6 +408,7 @@ export function ConnectPanel({
       {step === 'key' && (
         <KeyPromptStep
           providerID={providerID}
+          providerName={providerName}
           envHint={providers.find(p => p.id === providerID)?.envHint ?? ''}
           onSaved={() => {
             setStep('done');
@@ -454,19 +465,6 @@ export function ConnectPanel({
     </Box>
   );
 
-  // The list step renders outside the shared content box in bordered mode;
-  // it must still report text ownership (search mode) so the panel-level
-  // Esc/Ctrl-C gating works on this path too.
-  if (step === 'list' && !hideBorder) {
-    return (
-      <ProviderList
-        providers={providers}
-        onSelect={openProvider}
-        onCancel={cancel}
-        onTextActiveChange={setTextActive}
-      />
-    );
-  }
   if (hideBorder) return content;
   return <Pane color="permission">{content}</Pane>;
 }
@@ -490,23 +488,32 @@ function SectionHeading({ children }: { children: string }): React.ReactNode {
   );
 }
 
+const PROVIDER_LIST_MAX_VISIBLE = 8;
+
 function ProviderList({
   providers,
   onSelect,
   onCancel,
   onTextActiveChange,
+  exitPending,
+  exitKeyName,
 }: {
   providers: ProviderRow[];
   onSelect: (id: string) => void;
   onCancel: () => void;
   onTextActiveChange?: (active: boolean) => void;
+  exitPending?: boolean;
+  exitKeyName?: string;
 }): React.ReactNode {
-  // Plain Select keeps exactly one pointer (its own) and one frame (the
-  // surrounding Pane). Rows use a fixed-width status column so statuses
-  // align across providers of different name lengths. Env var names stay
-  // out of the list; they appear only in the key prompt where needed.
+  // One list with its own pointer and keyboard navigation (windowed to
+  // PROVIDER_LIST_MAX_VISIBLE rows). Search filters live and stays
+  // selectable: arrows move the pointer, Enter opens the focused match, and
+  // Esc leaves search with the query cleared. Rows use a fixed-width status
+  // column so statuses align across providers of different name lengths.
+  // Env var names stay out of the list; they appear only in the key prompt.
   const [query, setQuery] = useState('');
   const [searching, setSearching] = useState(false);
+  const [focusedIndex, setFocusedIndex] = useState(0);
   const needle = query.trim().toLowerCase();
   const visible = providers.filter(
     provider =>
@@ -514,25 +521,66 @@ function ProviderList({
       provider.name.toLowerCase().includes(needle) ||
       provider.id.toLowerCase().includes(needle),
   );
+  const focusedVisible = Math.min(focusedIndex, Math.max(0, visible.length - 1));
+  const viewStart = Math.max(
+    0,
+    focusedVisible - PROVIDER_LIST_MAX_VISIBLE + 1,
+  );
+  const shown = visible.slice(viewStart, viewStart + PROVIDER_LIST_MAX_VISIBLE);
+  const hiddenAbove = viewStart;
+  const hiddenBelow = Math.max(0, visible.length - viewStart - shown.length);
 
   useEffect(() => {
     onTextActiveChange?.(searching);
   }, [searching, onTextActiveChange]);
 
-  // While searching, the search TextInput owns the keyboard: this handler
-  // only opens search (on `/`) and the Select below is disabled so digit
-  // jump, j/k and arrow navigation cannot fight the query text. Esc while
-  // searching clears the query (handled here); Esc otherwise cancels via
-  // Select's own cancel path.
+  useEffect(() => {
+    setFocusedIndex(0);
+  }, [needle]);
+
+  const openProvider = useCallback(
+    (provider: ProviderRow | undefined) => {
+      if (!provider) return;
+      setSearching(false);
+      setQuery('');
+      setFocusedIndex(0);
+      onSelect(provider.id);
+    },
+    [onSelect],
+  );
+
   useInput(
-    (input, key) => {
-      if (key.escape && searching) {
-        setSearching(false);
-        setQuery('');
+    (input, key, event) => {
+      if (key.escape) {
+        event.stopImmediatePropagation();
+        if (searching) {
+          setSearching(false);
+          setQuery('');
+        } else {
+          onCancel();
+        }
         return;
       }
-      if (!key.escape && !searching && input === '/') {
+      if (!searching && input === '/' && !key.ctrl && !key.meta) {
+        event.stopImmediatePropagation();
         setSearching(true);
+        return;
+      }
+      if (key.upArrow || (!searching && input === 'k')) {
+        event.stopImmediatePropagation();
+        setFocusedIndex(i => Math.max(0, (Math.min(i, visible.length - 1) || 0) - 1));
+        return;
+      }
+      if (key.downArrow || (!searching && input === 'j')) {
+        event.stopImmediatePropagation();
+        setFocusedIndex(i =>
+          Math.min(Math.max(0, visible.length - 1), i + 1),
+        );
+        return;
+      }
+      if (key.return) {
+        event.stopImmediatePropagation();
+        openProvider(visible[focusedVisible]);
       }
     },
     { isActive: true },
@@ -543,44 +591,62 @@ function ProviderList({
       <PanelTitle title="Connect a provider" subtitle="Sign in, or paste an API key." />
       {searching ? (
         <Box flexDirection="column" marginTop={1}>
-          <Text dimColor>Search providers (Esc clears)</Text>
+          <Text dimColor>Search providers (type to filter · Enter to select · Esc to clear)</Text>
           <SearchLine value={query} onChange={setQuery} />
         </Box>
       ) : null}
       {visible.length === 0 ? (
         <Text dimColor>No matching providers.</Text>
       ) : (
-        <Box marginTop={1}>
-          <Select
-            options={visible.map(provider => ({
-              label: (
-                <Text>
-                  <Text bold>{provider.name.padEnd(16)}</Text>
-                  <Text
-                    color={provider.status === 'connected' ? 'success' : undefined}
-                    dimColor={provider.status !== 'connected'}
-                  >
-                    {provider.statusLabel.padEnd(STATUS_COLUMN_WIDTH)}
-                  </Text>
-                  <Text dimColor>{provider.detail ?? ''}</Text>
+        <Box flexDirection="column" marginTop={1}>
+          {hiddenAbove > 0 ? (
+            <Text dimColor>  ↑ {hiddenAbove} more</Text>
+          ) : null}
+          {shown.map((provider, index) => {
+            const actualIndex = viewStart + index;
+            const focused = actualIndex === focusedVisible;
+            return (
+              <Text key={provider.id} wrap="truncate-end">
+                <Text color={focused ? 'suggestion' : undefined}>
+                  {focused ? '❯ ' : '  '}
                 </Text>
-              ),
-              value: provider.id,
-            }))}
-            onChange={value => onSelect(String(value))}
-            onCancel={onCancel}
-            isDisabled={searching}
-          />
+                <Text bold color={focused ? 'suggestion' : undefined}>
+                  {provider.name.padEnd(16)}
+                </Text>
+                <Text
+                  color={provider.status === 'connected' ? 'success' : undefined}
+                  dimColor={provider.status !== 'connected'}
+                >
+                  {provider.statusLabel.padEnd(STATUS_COLUMN_WIDTH)}
+                </Text>
+                <Text dimColor>{provider.detail ?? ''}</Text>
+              </Text>
+            );
+          })}
+          {hiddenBelow > 0 ? (
+            <Text dimColor>  ↓ {hiddenBelow} more</Text>
+          ) : null}
         </Box>
       )}
       <Box paddingLeft={2} marginTop={1}>
         <Text dimColor>
-          <Byline>
-            <KeyboardShortcutHint shortcut="↑/↓" action="navigate" />
-            <KeyboardShortcutHint shortcut="Enter" action="select" />
-            <KeyboardShortcutHint shortcut="/" action="search" />
-            <KeyboardShortcutHint shortcut="Esc" action="cancel" />
-          </Byline>
+          {exitPending ? (
+            <>Press {exitKeyName ?? 'Ctrl-C'} again to exit</>
+          ) : searching ? (
+            <Byline>
+              <KeyboardShortcutHint shortcut="↑/↓" action="navigate" />
+              <KeyboardShortcutHint shortcut="Enter" action="select" />
+              <KeyboardShortcutHint shortcut="Esc" action="clear search" />
+            </Byline>
+          ) : (
+            <Byline>
+              <KeyboardShortcutHint shortcut="↑/↓" action="navigate" />
+              <KeyboardShortcutHint shortcut="Enter" action="select" />
+              <KeyboardShortcutHint shortcut="/" action="search" />
+              <KeyboardShortcutHint shortcut="Esc" action="cancel" />
+              <KeyboardShortcutHint shortcut="Ctrl-C" action="exit" />
+            </Byline>
+          )}
         </Text>
       </Box>
     </Box>
@@ -613,12 +679,14 @@ function SearchLine({
 
 function ManageStep({
   providerID,
+  providerName,
   onAdd,
   onDisconnected,
   onBack,
   onTextActiveChange,
 }: {
   providerID: string;
+  providerName: string;
   onAdd: () => void;
   onDisconnected: () => void;
   onBack: () => void;
@@ -762,7 +830,7 @@ function ManageStep({
   if (renaming && current) {
     return (
       <Box flexDirection="column">
-        <PanelTitle title="Manage buckets" subtitle={`${providerID}: rename bucket`} />
+        <PanelTitle title="Manage buckets" subtitle={`${providerName}: rename bucket`} />
         <SectionHeading>Bucket label</SectionHeading>
         <TextInput
           value={renameDraft}
@@ -794,7 +862,7 @@ function ManageStep({
   const now = Date.now();
   return (
     <Box flexDirection="column">
-      <PanelTitle title="Manage buckets" subtitle={`${providerID} · ${headerLabel}`} />
+      <PanelTitle title="Manage buckets" subtitle={`${providerName} · ${headerLabel}`} />
       <Box marginTop={1}>
         <Text wrap="truncate-end">
           <Text dimColor>{'Auto-rotate:'.padEnd(24)}</Text>
@@ -884,13 +952,25 @@ function ManageStep({
       )}
       <Box marginTop={1}>
         <Text dimColor>
-          {busy
-            ? 'Working…'
-            : armed
-              ? `Press d again to remove "${current?.bucket.label ?? 'this bucket'}". Esc cancels.`
-              : views.length > 0
-                ? '↑/↓ navigate · s set active · a add · r rename · e toggle · x clear · d remove · Esc back'
-                : 'a add · Esc back'}
+          {busy ? (
+            'Working…'
+          ) : armed ? (
+            `Press d again to remove "${current?.bucket.label ?? 'this bucket'}". Esc cancels.`
+          ) : views.length > 0 ? (
+            <Byline>
+              <KeyboardShortcutHint shortcut="↑/↓" action="navigate" />
+              <KeyboardShortcutHint shortcut="s" action="set active" />
+              <KeyboardShortcutHint shortcut="a" action="add" />
+              <KeyboardShortcutHint shortcut="r" action="rename" />
+              <KeyboardShortcutHint shortcut="e" action="toggle" />
+              <KeyboardShortcutHint shortcut="x" action="clear" />
+              <KeyboardShortcutHint shortcut="d" action="remove" />
+            </Byline>
+          ) : (
+            <Byline>
+              <KeyboardShortcutHint shortcut="a" action="add" />
+            </Byline>
+          )}
         </Text>
       </Box>
     </Box>
@@ -899,16 +979,18 @@ function ManageStep({
 
 function MethodStep({
   providerID,
+  providerName,
   onSelect,
   onBack,
 }: {
   providerID: string;
+  providerName: string;
   onSelect: (method: Method) => void;
   onBack: () => void;
 }): React.ReactNode {
   return (
     <Box flexDirection="column">
-      <PanelTitle title={`Connect ${providerID}`} />
+      <PanelTitle title={`Connect ${providerName}`} />
       <SectionHeading>How do you want to connect?</SectionHeading>
       <Select
         options={[
@@ -924,12 +1006,14 @@ function MethodStep({
 
 function KeyPromptStep({
   providerID,
+  providerName,
   envHint,
   onSaved,
   onError,
   onBack,
 }: {
   providerID: string;
+  providerName: string;
   envHint: string;
   onSaved: () => void;
   onError: (message: string | undefined) => void;
@@ -1004,12 +1088,12 @@ function KeyPromptStep({
     return (
       <Box flexDirection="column">
         <PanelTitle
-          title={`API key for ${providerID}`}
+          title={`API key for ${providerName}`}
           subtitle="Stored as a provider bucket. The env var also works and wins."
         />
         <SectionHeading>Bucket label (optional)</SectionHeading>
         <Text dimColor>
-          Enter to save with this label, or press Tab for the default name.
+          Enter to save with this label, or Esc to go back.
         </Text>
         <TextInput
           value={labelDraft}
@@ -1024,6 +1108,14 @@ function KeyPromptStep({
           showCursor={true}
         />
         {warning ? <Text color="warning">{warning}</Text> : null}
+        <Box marginTop={1}>
+          <Text dimColor>
+            <Byline>
+              <KeyboardShortcutHint shortcut="Enter" action="save" />
+              <KeyboardShortcutHint shortcut="Esc" action="back" />
+            </Byline>
+          </Text>
+        </Box>
       </Box>
     );
   }
@@ -1031,7 +1123,7 @@ function KeyPromptStep({
   return (
     <Box flexDirection="column">
       <PanelTitle
-        title={`API key for ${providerID}`}
+        title={`API key for ${providerName}`}
         subtitle="Stored as a provider bucket. The env var also works and wins."
       />
       <SectionHeading>Key</SectionHeading>
@@ -1059,6 +1151,14 @@ function KeyPromptStep({
         onChangeCursorOffset={setCursorOffset}
         showCursor={true}
       />
+      <Box marginTop={1}>
+        <Text dimColor>
+          <Byline>
+            <KeyboardShortcutHint shortcut="Enter" action="save" />
+            <KeyboardShortcutHint shortcut="Esc" action="back" />
+          </Byline>
+        </Text>
+      </Box>
     </Box>
   );
 }
@@ -1164,8 +1264,12 @@ function OAuthStep({
         <Text dimColor>{countdown}</Text>
       </Text>
       <Text dimColor>
-        (c copy code · o open browser · ← Esc back)
-        {copied ? ' Copied.' : ''}
+        <Byline>
+          <KeyboardShortcutHint shortcut="c" action="copy code" />
+          <KeyboardShortcutHint shortcut="o" action="open browser" />
+          <KeyboardShortcutHint shortcut="Esc" action="back" />
+        </Byline>
+        {copied ? ' · Copied.' : ''}
       </Text>
     </Box>
   );
