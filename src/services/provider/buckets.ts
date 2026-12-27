@@ -1009,33 +1009,6 @@ export function listProviderBucketViews(providerID: string): Array<{ bucket: Pro
   }))
 }
 
-export interface BucketExhaustionSummary {
-  providerID: string
-  errorStreak: number
-  maxRotations: number
-  bucketsTried: number
-  earliestCooldownUntil?: number
-  cooldownBuckets: Array<{ label: string; cooldownUntil?: number }>
-}
-
-/** Plain-language summary appended to the translated error on exhaustion. */
-export function formatBucketExhaustion(summary: BucketExhaustionSummary): string {
-  const parts = [
-    `Provider "${summary.providerID}" has no available bucket: tried ${summary.bucketsTried} bucket(s) with error streak ${summary.errorStreak}/${summary.maxRotations}.`,
-  ]
-  if (summary.earliestCooldownUntil !== undefined) {
-    parts.push(`Earliest bucket cooldown ends at ${new Date(summary.earliestCooldownUntil).toISOString()}.`)
-  }
-  if (summary.cooldownBuckets.length > 0) {
-    const detail = summary.cooldownBuckets
-      .map((b) => (b.cooldownUntil !== undefined ? `${b.label} (until ${new Date(b.cooldownUntil).toISOString()})` : b.label))
-      .join(', ')
-    parts.push(`On cooldown: ${detail}.`)
-  }
-  parts.push(`Run /connect ${summary.providerID} to manage buckets.`)
-  return parts.join(' ')
-}
-
 export function getEarliestBucketCooldown(providerID: string, now: number = Date.now()): number | undefined {
   let earliest: number | undefined
   for (const bucket of listProviderBuckets(providerID)) {

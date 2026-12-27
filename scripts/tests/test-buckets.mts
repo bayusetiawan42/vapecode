@@ -401,11 +401,10 @@ async function callAnthropic() {
   assert.equal(exhausted.status, 429)
   assert.equal(requests.length, 2, 'one attempt per bucket, then stop')
   const exhaustedJson = await exhausted.json()
-  assert.match(exhaustedJson.error.message, /no available bucket/)
-  assert.match(exhaustedJson.error.message, /error streak 2\/10/)
-  assert.match(exhaustedJson.error.message, /\/connect anthropic/)
+  assert.match(exhaustedJson.error.message, /Rate limit exceeded/)
+  assert.doesNotMatch(exhaustedJson.error.message, /no available bucket|error streak|On cooldown|\/connect anthropic/)
   buckets.resetBucketHealthState()
-  pass('non-rotatable no-rotate + all-cooldown early stop with summary')
+  pass('non-rotatable no-rotate + all-cooldown early stop with plain error')
 }
 
 // ---------------------------------------------------------------------------
@@ -447,7 +446,8 @@ async function callAnthropic() {
   assert.equal(capped.status, 503)
   assert.equal(requests.length, 10, `streak caps at 10 attempts, got ${requests.length}`)
   const cappedJson = await capped.json()
-  assert.match(cappedJson.error.message, /error streak 10\/10/)
+  assert.match(cappedJson.error.message, /temporarily unavailable/)
+  assert.doesNotMatch(cappedJson.error.message, /no available bucket|error streak|On cooldown|\/connect anthropic/)
   buckets.resetBucketHealthState()
 
   // A new request after exhaustion starts fresh at streak 0 (buckets

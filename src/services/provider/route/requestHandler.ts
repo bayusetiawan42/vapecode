@@ -6,7 +6,6 @@ import {
 } from '../config.js'
 import { getCachedOpenCodePlanStatusSync, getCachedOpenCodePlanStatusForCredential } from '../plan.js'
 import {
-  formatBucketExhaustion,
   getBucketById,
   getBucketHealth,
   getBucketMaxRotations,
@@ -724,20 +723,6 @@ interface BucketRotationContext {
   signal?: AbortSignal
 }
 
-/** Append the plain bucket-exhaustion summary to an already-translated
- *  Anthropic-shaped error response (both dispatch paths translate
- *  before returning, so the wrapper never re-translates). */
-async function bucketExhaustionResponse(response: Response, summary: string): Promise<Response> {
-  try {
-    const json = (await response.clone().json()) as any
-    const base = typeof json?.error?.message === 'string' ? json.error.message : ''
-    const message = base ? `${base} ${summary}` : summary
-    return anthropicErrorResponse(response.status, message, json?.error?.type)
-  } catch {
-    return anthropicErrorResponse(response.status, summary, 'api_error')
-  }
-}
-
 async function bucketTokenFor(
   ctx: BucketRotationContext,
   bucket: ProviderBucketEntry,
@@ -823,15 +808,7 @@ async function executeWithBucketRotation(
         ? selectBucketForRequest(providerID, { filter: planFilter })
         : undefined
       if (!next || next.exhausted) {
-        const summary = formatBucketExhaustion({
-          providerID,
-          errorStreak: recorded.errorStreak,
-          maxRotations,
-          bucketsTried,
-          earliestCooldownUntil: next?.earliestCooldownUntil,
-          cooldownBuckets: triedLabels.map((label) => ({ label })),
-        })
-        return anthropicErrorResponse(502, summary, 'api_error')
+        return anthropicErrorResponse(502, error?.message ?? String(error), 'api_error')
       }
       try {
         const nextCredential = await bucketTokenFor(ctx, next.bucket)
@@ -852,26 +829,11 @@ async function executeWithBucketRotation(
         bucketsTried += 1
         triedLabels.push(next.bucket.label)
         if (!nextRecorded.canRotate) {
-          const summary = formatBucketExhaustion({
-            providerID,
-            errorStreak: nextRecorded.errorStreak,
-            maxRotations,
-            bucketsTried,
-            cooldownBuckets: triedLabels.map((label) => ({ label })),
-          })
-          return anthropicErrorResponse(502, summary, 'api_error')
+          return anthropicErrorResponse(502, tokenError?.message ?? String(tokenError), 'api_error')
         }
         const retry = selectBucketForRequest(providerID, { filter: planFilter })
         if (!retry || retry.exhausted) {
-          const summary = formatBucketExhaustion({
-            providerID,
-            errorStreak: nextRecorded.errorStreak,
-            maxRotations,
-            bucketsTried,
-            earliestCooldownUntil: retry?.earliestCooldownUntil,
-            cooldownBuckets: triedLabels.map((label) => ({ label })),
-          })
-          return anthropicErrorResponse(502, summary, 'api_error')
+          return anthropicErrorResponse(502, tokenError?.message ?? String(tokenError), 'api_error')
         }
         // Loop continues on the retry bucket via the catch path below
         // by rethrowing into the failure handling is complex; instead
@@ -883,17 +845,7 @@ async function executeWithBucketRotation(
           currentBucketID = retry.bucket.id
           ctx.bucketID = retry.bucket.id
         } catch {
-          return anthropicErrorResponse(
-            502,
-            formatBucketExhaustion({
-              providerID,
-              errorStreak: nextRecorded.errorStreak,
-              maxRotations,
-              bucketsTried,
-              cooldownBuckets: triedLabels.map((label) => ({ label })),
-            }),
-            'api_error',
-          )
+          return anthropicErrorResponse(502, tokenError?.message ?? String(tokenError), 'api_error')
         }
         continue
       }
@@ -941,30 +893,15 @@ async function executeWithBucketRotation(
     )
 
     if (!recorded.canRotate) {
-      const summary = formatBucketExhaustion({
-        providerID,
-        errorStreak: recorded.errorStreak,
-        maxRotations,
-        bucketsTried,
-        cooldownBuckets: triedLabels.map((label) => ({ label })),
-      })
-      return bucketExhaustionResponse(response, summary)
+      return response
     }
 
     const next = selectBucketForRequest(providerID, { filter: planFilter })
     if (!next || next.exhausted) {
       // All remaining buckets are on cooldown/auth-error/disabled:
-      // stop immediately (no spinning) with the translated error plus
-      // the bucket summary.
-      const summary = formatBucketExhaustion({
-        providerID,
-        errorStreak: recorded.errorStreak,
-        maxRotations,
-        bucketsTried,
-        earliestCooldownUntil: next?.earliestCooldownUntil,
-        cooldownBuckets: triedLabels.map((label) => ({ label })),
-      })
-      return bucketExhaustionResponse(response, summary)
+      // stop immediately (no spinning) and surface the plain translated
+      // upstream error, without bucket-rotation details.
+      return response
     }
 
     try {
@@ -984,26 +921,11 @@ async function executeWithBucketRotation(
       bucketsTried += 1
       triedLabels.push(next.bucket.label)
       if (!nextRecorded.canRotate) {
-        const summary = formatBucketExhaustion({
-          providerID,
-          errorStreak: recorded.errorStreak + 1,
-          maxRotations,
-          bucketsTried,
-          cooldownBuckets: triedLabels.map((label) => ({ label })),
-        })
-        return bucketExhaustionResponse(response, summary)
+        return response
       }
       const retry = selectBucketForRequest(providerID, { filter: planFilter })
       if (!retry || retry.exhausted) {
-        const summary = formatBucketExhaustion({
-          providerID,
-          errorStreak: nextRecorded.errorStreak,
-          maxRotations,
-          bucketsTried,
-          earliestCooldownUntil: retry?.earliestCooldownUntil,
-          cooldownBuckets: triedLabels.map((label) => ({ label })),
-        })
-        return bucketExhaustionResponse(response, summary)
+        return response
       }
       try {
         const retryCredential = await bucketTokenFor(ctx, retry.bucket)
@@ -1012,17 +934,7 @@ async function executeWithBucketRotation(
         currentBucketID = retry.bucket.id
         ctx.bucketID = retry.bucket.id
       } catch {
-        return anthropicErrorResponse(
-          response.status,
-          formatBucketExhaustion({
-            providerID,
-            errorStreak: nextRecorded.errorStreak,
-            maxRotations,
-            bucketsTried,
-            cooldownBuckets: triedLabels.map((label) => ({ label })),
-          }),
-          'api_error',
-        )
+        return response
       }
     }
   }
