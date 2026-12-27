@@ -563,12 +563,12 @@ try {
   delete process.env.VAPECODE_OPENHOP_PORT
   console.log('PASS concurrent gateway startup shares one listener')
 
-  // 1. Free model before /connect: anonymous `opencode:public` through the
-  //    embedded OpenHop SOCKS5 gateway; no /connect required.
+  // 1. OpenHop free model before /connect: anonymous `opencode:public` through
+  //    the embedded OpenHop SOCKS5 gateway; no /connect required.
   const upstreamBeforeSignIn = upstreamRequests.length
   const socksBeforeSignIn = socksConnections.length
   let response = await callBridge({
-    model: 'opencode/deepseek-v4.1-flash-free',
+    model: 'openhop/deepseek-v4.1-flash-free',
     max_tokens: 16,
     messages: [{ role: 'user', content: 'free before connect' }],
     stream: false,
@@ -586,9 +586,10 @@ try {
   assert.match(String(anonHeaders.projectId), /^[0-9a-f]{40}$/)
   assert.equal(anonHeaders.client, 'cli')
   assert.match(String(anonHeaders.userAgent), /^opencode\/latest\/[\d.]+\/cli$/)
-  console.log('PASS free model works anonymously via OpenHop gateway before /connect')
+  console.log('PASS openhop free model works anonymously via OpenHop gateway before /connect')
 
-  // 2. Paid model before /connect: rejected with clear /connect guidance, no upstream request.
+  // 2. OpenCode models (both paid and free) before /connect: rejected with
+  //    clear /connect guidance, no upstream or SOCKS traffic.
   const upstreamBeforePaidSignIn = upstreamRequests.length
   const socksBeforePaidSignIn = socksConnections.length
   response = await callBridge({
@@ -600,11 +601,32 @@ try {
   assert.equal(response.status, 401)
   const blocked = await response.json()
   assert.equal(blocked.error.type, 'authentication_error')
-  assert.match(blocked.error.message, /requires an OpenCode sign-in/)
-  assert.match(blocked.error.message, /\/connect/)
+  assert.match(blocked.error.message, /requires \/connect/)
   assert.equal(upstreamRequests.length, upstreamBeforePaidSignIn)
   assert.equal(socksConnections.length, socksBeforePaidSignIn)
-  console.log('PASS paid model blocked before /connect with no upstream or SOCKS traffic')
+  response = await callBridge({
+    model: 'opencode/deepseek-v4.1-flash-free',
+    max_tokens: 16,
+    messages: [{ role: 'user', content: 'opencode free before connect' }],
+    stream: false,
+  })
+  assert.equal(response.status, 401)
+  const blockedFree = await response.json()
+  assert.equal(blockedFree.error.type, 'authentication_error')
+  assert.match(blockedFree.error.message, /openhop\//)
+  assert.equal(upstreamRequests.length, upstreamBeforePaidSignIn)
+  assert.equal(socksConnections.length, socksBeforePaidSignIn)
+  // OpenHop rejects non-free models.
+  response = await callBridge({
+    model: 'openhop/claude-haiku-4-5',
+    max_tokens: 16,
+    messages: [{ role: 'user', content: 'paid via openhop' }],
+    stream: false,
+  })
+  assert.equal(response.status, 403)
+  assert.equal(upstreamRequests.length, upstreamBeforePaidSignIn)
+  assert.equal(socksConnections.length, socksBeforePaidSignIn)
+  console.log('PASS opencode models blocked before /connect and openhop rejects non-free models')
 
   // 3. After /connect: free model routes through the embedded OpenHop SOCKS5
   //    gateway (signed in, so request-time gating allows it).
@@ -622,7 +644,7 @@ try {
   const upstreamBeforeFreeConnect = upstreamRequests.length
   const socksBeforeFreeConnect = socksConnections.length
   response = await callBridge({
-    model: 'opencode/deepseek-v4.1-flash-free',
+    model: 'openhop/deepseek-v4.1-flash-free',
     max_tokens: 16,
     messages: [{ role: 'user', content: 'free after connect' }],
     stream: false,
@@ -638,25 +660,25 @@ try {
   assert.equal(upstreamRequests[upstreamBeforeFreeConnect].projectId, openCodeProjectId())
   assert.equal(socksConnections.length, socksBeforeFreeConnect + 1)
   assert.equal(socksConnections[socksBeforeFreeConnect].port, upstreamPort)
-  console.log('PASS free model routes through embedded OpenHop SOCKS5 gateway after /connect')
+  console.log('PASS openhop free model stays anonymous via OpenHop SOCKS5 gateway after /connect')
 
-  // 3b. Free model stays anonymous even when /connect credentials exist, unless
-  //     VAPECODE_OPENCODE_FREE_AUTH=oauth opts into account-bound quota.
-  process.env.VAPECODE_OPENCODE_FREE_AUTH = 'oauth'
+  // 3b. OpenCode free model after /connect uses the account OAuth token and
+  //     bypasses the OpenHop SOCKS5 gateway completely.
   const upstreamBeforeFreeOauth = upstreamRequests.length
+  const socksBeforeFreeOauth = socksConnections.length
   response = await callBridge({
     model: 'opencode/deepseek-v4.1-flash-free',
     max_tokens: 16,
-    messages: [{ role: 'user', content: 'free oauth override' }],
+    messages: [{ role: 'user', content: 'opencode free direct' }],
     stream: false,
   })
-  delete process.env.VAPECODE_OPENCODE_FREE_AUTH
   assert.equal(response.status, 200)
   assert.equal(
     upstreamRequests[upstreamBeforeFreeOauth].authorization,
     'Bearer connected-access-token',
   )
-  console.log('PASS free model auth override selects OAuth token when requested')
+  assert.equal(socksConnections.length, socksBeforeFreeOauth)
+  console.log('PASS opencode free model uses account token directly without OpenHop rotation')
 
   const upstreamAfterFreeConnect = upstreamRequests.length
   const socksAfterFreeConnect = socksConnections.length
@@ -696,11 +718,11 @@ try {
   assert.equal(socksConnections.length, socksAfterFreeConnect)
   console.log('PASS paid chat-completions route stays direct after /connect')
 
-  // 5. Free model keeps using the gateway after /connect.
+  // 5. OpenHop free model keeps using the gateway after /connect.
   const upstreamBeforeSecondFree = upstreamRequests.length
   const socksBeforeSecondFree = socksConnections.length
   response = await callBridge({
-    model: 'opencode/deepseek-v4.1-flash-free',
+    model: 'openhop/deepseek-v4.1-flash-free',
     max_tokens: 16,
     messages: [{ role: 'user', content: 'free after connect again' }],
     stream: false,
@@ -741,7 +763,9 @@ try {
     request.end()
   })
   assert.equal(tunnelStatus, 200)
-  assert.equal(socksConnections.length, 5)
+  // Step 3b (`opencode/deepseek-v4.1-flash-free` after /connect) bypassed
+  // OpenHop SOCKS5 completely, so only 4 SOCKS tunnels opened instead of 5.
+  assert.equal(socksConnections.length, 4)
   console.log('PASS gateway CONNECT tunnel routes through egress')
 
   assert.equal(egress.getOpenHopStatus().warpConfigured, true)
@@ -752,7 +776,7 @@ try {
   process.env.VAPECODE_OPENHOP_ROTATION = 'warp'
   const socksBeforeLimit = socksConnections.length
   response = await callBridge({
-    model: 'opencode/deepseek-v4.1-flash-free',
+    model: 'openhop/deepseek-v4.1-flash-free',
     max_tokens: 16,
     messages: [{ role: 'user', content: 'rotate me' }],
     stream: false,
@@ -792,7 +816,7 @@ try {
   try {
     const socksBeforeTorLimit = socksConnections.length
     response = await callBridge({
-      model: 'opencode/deepseek-v4.1-flash-free',
+      model: 'openhop/deepseek-v4.1-flash-free',
       max_tokens: 16,
       messages: [{ role: 'user', content: 'rotate tor' }],
       stream: false,

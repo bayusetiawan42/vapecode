@@ -620,25 +620,17 @@ async function resolveResolvedAndToken(
   credentialSource: string
 }> {
   const resolved = resolveOpenCodeModel(requestedModel)
+  // OpenHop is strictly the anonymous `public` lane (egress rotation resets
+  // per-/64 quota): short-circuit before reading any credential source so
+  // /connect tokens or OPENCODE_API_KEY can never touch OpenHop.
+  if (resolved.providerID === 'openhop') {
+    return { resolved, token: 'public', credentialSource: 'opencode:public' }
+  }
   const credential = await resolveOpenCodeCredential({
     providerID: resolved.providerID,
     provider: resolved.provider,
     baseURL: resolved.baseURL,
   })
-  // Free OpenCode models use the anonymous `public` key by default: the
-  // anonymous free quota follows the egress /64 (so OpenHop rotation resets
-  // it), while an OAuth token binds the quota to the account/workspace and can
-  // hit the non-rotatable FreeLimitGoActiveError refusal. Explicit env/config
-  // credentials are still honored; stored/connected account tokens are not.
-  if (
-    resolved.providerID === 'opencode' &&
-    resolved.free &&
-    effectiveFreeModelAuthMode(credential.source) === 'public' &&
-    !credential.source.startsWith('env:') &&
-    credential.source !== 'config'
-  ) {
-    return { resolved, token: 'public', credentialSource: 'opencode:public' }
-  }
   return { resolved, token: credential.token, credentialSource: credential.source }
 }
 
@@ -666,13 +658,21 @@ export async function handleMessagesRequest(
   const incomingHeaders = init?.headers
   const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined)
 
-  if (resolved.providerID === 'opencode') {
-    // Free models are anonymous on the OpenHop path (`opencode:public`);
-    // `/connect` is only needed for the non-free / paid catalog.
-    if (!resolved.free && !hasOpenCodeResolvedCredentialAccess(credentialSource)) {
+  if (resolved.providerID === 'openhop') {
+    if (!resolved.free) {
+      return anthropicErrorResponse(
+        403,
+        `Model ${resolved.displayModel} is not a free model. OpenHop only serves *-free models. Use opencode/${resolved.modelID} after /connect instead.`,
+        'permission_error',
+      )
+    }
+  } else if (resolved.providerID === 'opencode') {
+    // OpenCode always requires /connect (or an explicit OPENCODE_API_KEY) —
+    // even for *-free models. Anonymous free models live under `openhop`.
+    if (!hasOpenCodeResolvedCredentialAccess(credentialSource)) {
       return anthropicErrorResponse(
         401,
-        `Model ${resolved.displayModel} requires an OpenCode sign-in. Run /connect to sign in to OpenCode.`,
+        `OpenCode requires /connect to use ${resolved.displayModel}. Run /connect to sign in, or use openhop/${resolved.modelID} for free models without signing in.`,
         'authentication_error',
       )
     }
@@ -703,7 +703,7 @@ export async function handleMessagesRequest(
   const callerWantedStream = Boolean(body.stream)
   const forceStreamFree =
     !callerWantedStream &&
-    resolved.providerID === 'opencode' &&
+    (resolved.providerID === 'openhop' || resolved.providerID === 'opencode') &&
     resolved.free &&
     freeForceStreamEnabled()
   const wireBody: Json = forceStreamFree ? { ...body, stream: true } : body
@@ -717,7 +717,7 @@ export async function handleMessagesRequest(
     )
     const beta = getHeader(incomingHeaders, 'anthropic-beta')
     if (beta) headers.set('anthropic-beta', beta)
-    mergeCustomHeaders(headers, resolved.provider)
+    mergeCustomHeaders(headers, resolved.provider, resolved.providerID === 'openhop')
     setAuthHeader(headers, resolved, token)
     headers.set('user-agent', resolveOpenCodeUserAgent())
     setOpenCodeSessionHeaders(headers)
@@ -725,7 +725,7 @@ export async function handleMessagesRequest(
     // Free OpenCode models on the Messages API need the same request-shape
     // adaptations every other protocol applies; paid passthrough is verbatim.
     const freeAdapt =
-      resolved.providerID === 'opencode' && resolved.free
+      (resolved.providerID === 'openhop' || resolved.providerID === 'opencode') && resolved.free
         ? adaptFreeAnthropicBody(wireBody)
         : undefined
     const requestSource = freeAdapt ? freeAdapt.adaptedBody : wireBody

@@ -1,6 +1,7 @@
 import { getInitialMainLoopModel } from '../../bootstrap/state.js'
 import {
   OPENCODE_DEFAULT_PROVIDER,
+  OPENHOP_PROVIDER_ID,
   formatOpenCodeSelection,
   getDefaultOpenCodeSelection,
   getProviderConnectionSync,
@@ -47,8 +48,8 @@ export function getDefaultOptionForUser(): ModelOption {
     value: null,
     label: paidAccess ? 'Default (recommended)' : 'Default (free models)',
     description: paidAccess
-      ? `Use the selected OpenCode model (currently ${current})`
-      : `Free models work two ways (currently ${current}): anonymously through the OpenHop gateway with no sign-in, or via your account after /connect, which also unlocks paid and $0 models on a paid plan, and brings every other provider in with your own API key.`,
+      ? `Use the selected default model (currently ${current})`
+      : `Uses OpenHop free models without sign-in (currently ${current}). Run /connect to use OpenCode directly with your account (no OpenHop rotation), or bring your own API key for other providers.`,
     descriptionForModel: `Default model (currently ${current})`,
   }
 }
@@ -87,8 +88,16 @@ function isResolvedModelAvailable(model: string): boolean {
     const resolved = resolveOpenCodeModel(model)
     const catalogStatus = (resolved.catalog as { status?: string } | undefined)?.status
     if (catalogStatus === 'deprecated') return false
+    if (resolved.providerID === OPENHOP_PROVIDER_ID) {
+      return resolved.free
+    }
     if (resolved.providerID === OPENCODE_DEFAULT_PROVIDER) {
-      return resolved.free || hasOpenCodePaidPlanAccess()
+      const hasAccess = hasOpenCodeModelAccessSync({
+        providerID: resolved.providerID,
+        provider: resolved.provider,
+        baseURL: resolved.baseURL,
+      })
+      return hasAccess && (resolved.free || hasOpenCodePaidPlanAccess())
     }
     return (
       resolved.free ||
@@ -154,21 +163,32 @@ function addProviderModelOptions(
   // One credential check per provider, never per model: the sync checks read
   // the OpenCode DB and auth files, so scanning the whole catalog would freeze
   // the picker.
+  const isOpenHopProvider = providerID === OPENHOP_PROVIDER_ID
   const isOpenCodeProvider = providerID === OPENCODE_DEFAULT_PROVIDER
   const isNineRouter = providerID === NINEROUTER_PROVIDER_ID
   const providerConfig = loadOpenCodeConfig().providers[providerID]
-  const paidAccess = isOpenCodeProvider
-    ? hasOpenCodePaidPlanAccess()
-    : hasOpenCodeModelAccessSync({
+  const hasOpenCodeAccount = isOpenCodeProvider
+    ? hasOpenCodeModelAccessSync({
         providerID,
         provider: providerConfig,
-        baseURL: isNineRouter ? getNineRouterBaseURL(providerConfig) : undefined,
       })
-  // Provider gating: a provider's models surface only once it is connected
-  // (credential), or when it has a local / zero-cost configured model (the
-  // exceptions the configured loop below already honored). OpenCode is the
-  // exception: its free models always show without sign-in.
-  if (!isOpenCodeProvider && !paidAccess) {
+    : false
+  const paidAccess = isOpenHopProvider
+    ? false
+    : isOpenCodeProvider
+      ? hasOpenCodeAccount && hasOpenCodePaidPlanAccess()
+      : hasOpenCodeModelAccessSync({
+          providerID,
+          provider: providerConfig,
+          baseURL: isNineRouter ? getNineRouterBaseURL(providerConfig) : undefined,
+        })
+  // Provider gating:
+  // - `openhop`: always shows ONLY `*-free` models (anonymous, no /connect).
+  // - `opencode`: requires /connect (or explicit credential); shows `*-free`
+  //   models on free plan, plus `$0` and paid models on a paid plan.
+  // - other providers: require a credential or local / zero-cost configured model.
+  if (isOpenCodeProvider && !hasOpenCodeAccount) return
+  if (!isOpenHopProvider && !isOpenCodeProvider && !paidAccess) {
     const hasLocalConfigured = Object.keys(configuredModels ?? {}).some(modelID =>
       isLocalResolvedModel(`${providerID}/${modelID}`),
     )
@@ -188,26 +208,28 @@ function addProviderModelOptions(
     seen.add(value)
     if (model.free) {
       free.push(describeCatalogModel(providerID, model.id, model))
-    } else if (paidAccess) {
+    } else if (!isOpenHopProvider && paidAccess) {
       paid.push(describeCatalogModel(providerID, model.id, model))
     }
   }
-  for (const modelID of Object.keys(configuredModels ?? {})) {
-    const value = `${providerID}/${modelID}`
-    if (seen.has(value)) continue
-    seen.add(value)
-    const available =
-      paidAccess ||
-      isLocalResolvedModel(value) ||
-      (!isOpenCodeProvider && isZeroCostConfiguredModel(configuredModels?.[modelID]))
-    if (!available) {
-      continue
+  if (!isOpenHopProvider) {
+    for (const modelID of Object.keys(configuredModels ?? {})) {
+      const value = `${providerID}/${modelID}`
+      if (seen.has(value)) continue
+      seen.add(value)
+      const available =
+        paidAccess ||
+        isLocalResolvedModel(value) ||
+        (!isOpenCodeProvider && isZeroCostConfiguredModel(configuredModels?.[modelID]))
+      if (!available) {
+        continue
+      }
+      paid.push({
+        value,
+        label: modelID,
+        description: `${providerDisplayName(providerID)} · configured provider`,
+      })
     }
-    paid.push({
-      value,
-      label: modelID,
-      description: `${providerDisplayName(providerID)} · configured provider`,
-    })
   }
   free.sort((a, b) => String(a.value).localeCompare(String(b.value)))
   paid.sort((a, b) => String(a.value).localeCompare(String(b.value)))
@@ -225,7 +247,7 @@ function orderedProviderIDs(): string[] {
   // Popular providers only (catalog has hundreds); configured providers are
   // always shown, plus any provider explicitly listed in opencode.json.
   for (const id of PREFERRED_PROVIDER_ORDER) {
-    if (id === OPENCODE_DEFAULT_PROVIDER) continue
+    if (id === OPENHOP_PROVIDER_ID || id === OPENCODE_DEFAULT_PROVIDER) continue
     if (
       id === NINEROUTER_PROVIDER_ID ||
       config.providers[id] ||
@@ -235,9 +257,16 @@ function orderedProviderIDs(): string[] {
     }
   }
   for (const id of Object.keys(config.providers)) {
+    if (id === OPENHOP_PROVIDER_ID || id === OPENCODE_DEFAULT_PROVIDER) continue
     push(id)
   }
   return result
+}
+
+function getOpenHopModelOptions(): ModelOption[] {
+  const options: ModelOption[] = []
+  addProviderModelOptions(options, OPENHOP_PROVIDER_ID, getOpenCodeModels(), undefined)
+  return options
 }
 
 function getOpenCodeModelOptions(): ModelOption[] {
@@ -253,7 +282,9 @@ function getOpenCodeModelOptions(): ModelOption[] {
 }
 
 function catalogModelsForProvider(providerID: string): Record<string, OpenCodeCatalogModel> {
-  if (providerID === OPENCODE_DEFAULT_PROVIDER) return getOpenCodeModels()
+  if (providerID === OPENHOP_PROVIDER_ID || providerID === OPENCODE_DEFAULT_PROVIDER) {
+    return getOpenCodeModels()
+  }
   const base =
     getProviderCatalogModels(providerID) ??
     getProviderCatalogModels(catalogProviderIdFor(providerID)) ??
@@ -302,9 +333,10 @@ export type ModelProviderOption = {
  */
 export function getModelProviderOptions(): ModelProviderOption[] {
   const config = loadOpenCodeConfig()
-  const providerIDs = [OPENCODE_DEFAULT_PROVIDER, ...orderedProviderIDs()]
+  const providerIDs = [OPENHOP_PROVIDER_ID, OPENCODE_DEFAULT_PROVIDER, ...orderedProviderIDs()]
   const rows: ModelProviderOption[] = []
   for (const providerID of providerIDs) {
+    const isOpenHopProvider = providerID === OPENHOP_PROVIDER_ID
     const isOpenCodeProvider = providerID === OPENCODE_DEFAULT_PROVIDER
     const isNineRouter = providerID === NINEROUTER_PROVIDER_ID
     const catalogModels = catalogModelsForProvider(providerID)
@@ -313,9 +345,21 @@ export function getModelProviderOptions(): ModelProviderOption[] {
       probe,
       providerID,
       catalogModels,
-      config.providers[providerID]?.models,
+      isOpenHopProvider ? undefined : config.providers[providerID]?.models,
     )
     const selectableModelCount = probe.filter(option => !option.header).length
+    if (isOpenHopProvider) {
+      rows.push({
+        providerID,
+        name: providerDisplayName(providerID),
+        connected: selectableModelCount > 0,
+        statusLabel: 'Free',
+        selectableModelCount,
+        connectable: false,
+        unavailableHint: 'No free models available',
+      })
+      continue
+    }
     if (isNineRouter) {
       const state = getNineRouterState()
       const running = state.status === 'running'
@@ -352,10 +396,14 @@ export function getModelProviderOptions(): ModelProviderOption[] {
       continue
     }
     const connection = getProviderConnectionSync(providerID)
-    const connected = isOpenCodeProvider || connection.connected || selectableModelCount > 0
+    const connected = connection.connected || (!isOpenCodeProvider && selectableModelCount > 0)
     let statusLabel: string
     if (isOpenCodeProvider) {
-      statusLabel = hasOpenCodeConnectAccessSync() ? 'Connected' : 'Free'
+      statusLabel = connected
+        ? hasOpenCodePaidPlanAccess()
+          ? 'Connected'
+          : 'Connected (Free)'
+        : 'Not connected'
     } else if (!connected) {
       statusLabel = 'Not connected'
     } else if (connection.local) {
@@ -379,6 +427,7 @@ export function getModelProviderOptions(): ModelProviderOption[] {
 export function getModelOptions(_fastMode = false): ModelOption[] {
   const options = [
     getDefaultOptionForUser(),
+    ...getOpenHopModelOptions(),
     ...getOpenCodeModelOptions(),
     ...getConfiguredProviderModelOptions(),
   ]

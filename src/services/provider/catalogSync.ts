@@ -799,7 +799,9 @@ export function filterAvailableModels(
   const filtered: Record<string, CatalogProviderInfo> = {}
   for (const [key, provider] of Object.entries(providers)) {
     const definition = resolveProviderDefinition(provider.id)
-    const applyLive = Boolean(liveModelIDs) && (provider.id === 'opencode' || definition.freeEligible === true)
+    const applyLive =
+      Boolean(liveModelIDs) &&
+      (provider.id === 'opencode' || provider.id === 'openhop' || definition.freeEligible === true)
     const models: Record<string, CatalogModelInfo> = {}
     for (const [modelID, model] of Object.entries(provider.models)) {
       if (model.status === 'deprecated' || model.catalog.status === 'deprecated') continue

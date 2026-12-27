@@ -425,9 +425,13 @@ export async function resolveOpenCodeCredential(params: {
   baseURL?: string
 }): Promise<{ token: string | undefined; source: string }> {
   const { providerID, provider, baseURL } = params
+  // OpenHop is strictly anonymous (`public` key only); never read or attach
+  // user credentials or /connect tokens to it.
+  if (providerID === 'openhop') {
+    return { token: 'public', source: 'opencode:public' }
+  }
   const untrustedEndpoint = provider?.untrusted === true && provider?.untrustedEndpoint === true
   if (untrustedEndpoint) {
-    if (providerID === 'opencode') return { token: 'public', source: 'opencode:public' }
     if (baseURL && isLocalOpenCodeUrl(baseURL)) return { token: undefined, source: 'local' }
     throw new OpenCodeAuthError(
       `Refusing to use credentials with an untrusted endpoint configured for provider "${providerID}".`,
@@ -520,12 +524,14 @@ export async function resolveOpenCodeCredential(params: {
     }
   }
 
-  if (providerID === 'opencode') {
-    return { token: 'public', source: 'opencode:public' }
+  if (providerID !== 'opencode' && baseURL && isLocalOpenCodeUrl(baseURL)) {
+    return { token: undefined, source: 'local' }
   }
 
-  if (baseURL && isLocalOpenCodeUrl(baseURL)) {
-    return { token: undefined, source: 'local' }
+  if (providerID === 'opencode') {
+    throw new OpenCodeAuthError(
+      'OpenCode requires /connect to sign in (or set OPENCODE_API_KEY). Use openhop/<model> for free models without signing in.',
+    )
   }
 
   const envHint = getProviderEnvCandidates(providerID, provider)[0]

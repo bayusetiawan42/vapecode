@@ -97,7 +97,7 @@ export function shouldGzipRequest(
     return false
   }
   const providerID = zenProviderId(resolved.providerID, resolved.provider)
-  if (providerID !== 'opencode' && providerID !== 'opencode-go') return false
+  if (providerID !== 'opencode' && providerID !== 'openhop' && providerID !== 'opencode-go') return false
   return isZenHost(endpoint)
 }
 

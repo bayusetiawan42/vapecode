@@ -30,6 +30,13 @@ export async function call(
     token === 'zen' || token === 'go' ? token : 'console'
   if (token && token !== 'console' && token !== 'zen' && token !== 'go') {
     const providerID = token.toLowerCase()
+    if (providerID === 'openhop') {
+      onDone(
+        'OpenHop does not require /connect. It serves free OpenCode models anonymously via egress rotation — pick it from /model.',
+        { display: 'system' },
+      )
+      return null
+    }
     if (providerID === NINEROUTER_PROVIDER_ID) {
       onDone(
         `9Router does not require /connect. Start 9router on ${NINEROUTER_DEFAULT_BASE_URL} (or set NINEROUTER_BASE_URL) and pick it from /model.`,

@@ -1,5 +1,9 @@
 import { getDirectConnectServerUrl, getSessionId } from '../../bootstrap/state.js'
-import { OPENCODE_DEFAULT_PROVIDER, getDefaultOpenCodeSelection } from '../../services/provider/config.js'
+import {
+  OPENCODE_DEFAULT_PROVIDER,
+  OPENHOP_PROVIDER_ID,
+  getDefaultOpenCodeSelection,
+} from '../../services/provider/config.js'
 import { stringWidth } from '../../ink/stringWidth.js'
 import type { LogOption } from '../../types/logs.js'
 import { getCwd } from '../cwd.js'
@@ -276,9 +280,11 @@ export function getLogoDisplayData(): {
   )
   const selection = getDefaultOpenCodeSelection()
   const billingType =
-    selection.providerID === OPENCODE_DEFAULT_PROVIDER
-      ? 'OpenCode'
-      : selection.providerID
+    selection.providerID === OPENHOP_PROVIDER_ID
+      ? 'OpenHop'
+      : selection.providerID === OPENCODE_DEFAULT_PROVIDER
+        ? 'OpenCode'
+        : selection.providerID
   // Sanitize untrusted display strings before any width math downstream
   // (upstream 2.1.325): control chars/newlines in a folder or agent name
   // must not render as terminal sequences or split header lines.

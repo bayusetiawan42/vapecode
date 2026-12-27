@@ -36,6 +36,7 @@ export const PROVIDER_REGISTRY: Readonly<Record<string, ProviderDefinition>> = P
  * (OpenCode first keeps existing bare-id behaviour).
  */
 export const PREFERRED_PROVIDER_ORDER: string[] = [
+  'openhop',
   'opencode',
   'opencode-go',
   'anthropic',

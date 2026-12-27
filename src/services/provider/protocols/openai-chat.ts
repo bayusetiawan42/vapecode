@@ -71,7 +71,7 @@ export function buildOpenAIRequest(
   // a lowercase `read` tool with a `path` argument must be present, and
   // Claude's `Edit` tool name/schema combination is rejected. Adapt only free
   // OpenCode requests and map wire names/arguments back for Claude Code.
-  if (resolved.providerID === 'opencode' && resolved.free) {
+  if ((resolved.providerID === 'openhop' || resolved.providerID === 'opencode') && resolved.free) {
     ensureFreeModelSystemEnv(messages)
     const compatibility = renameToolForWire(messages, tools)
     tools = compatibility.tools
@@ -86,7 +86,9 @@ export function buildOpenAIRequest(
   }
   const maxTokensField =
     resolved.compatibility?.maxTokensField ??
-    (resolved.providerID === 'opencode' || resolved.providerID === 'openai'
+    (resolved.providerID === 'openhop' ||
+    resolved.providerID === 'opencode' ||
+    resolved.providerID === 'openai'
       ? 'max_completion_tokens'
       : 'max_tokens')
   if (typeof body.max_tokens === 'number') {

@@ -139,7 +139,7 @@ export function buildProtocolHeaders(
 ): Headers {
   const headers = new Headers()
   headers.set('content-type', 'application/json')
-  mergeCustomHeaders(headers, resolved.provider)
+  mergeCustomHeaders(headers, resolved.provider, resolved.providerID === 'openhop')
   setAuthHeader(headers, resolved, token)
   headers.set('user-agent', resolveOpenCodeUserAgent())
   setOpenCodeSessionHeaders(headers)
@@ -155,9 +155,12 @@ export function getHeader(headers: HeadersInit | undefined, name: string): strin
   }
 }
 
+const AUTH_HEADER_NAMES = new Set(['authorization', 'x-api-key', 'x-goog-api-key'])
+
 export function mergeCustomHeaders(
   headers: Headers,
   provider: OpenCodeProviderConfig | undefined,
+  stripAuthHeaders = false,
 ): void {
   const custom = {
     ...((provider?.headers ?? {}) as Record<string, string>),
@@ -165,6 +168,7 @@ export function mergeCustomHeaders(
     ...(((provider?.options as any)?.headers ?? {}) as Record<string, string>),
   }
   for (const [name, value] of Object.entries(custom)) {
+    if (stripAuthHeaders && AUTH_HEADER_NAMES.has(name.toLowerCase())) continue
     if (typeof value === 'string') headers.set(name, value)
   }
 }

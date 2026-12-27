@@ -339,18 +339,22 @@ try {
   const catalogModels = catalog.getOpenCodeModels()
   const freeCount = Object.values(catalogModels).filter(model => model.free).length
   const beforeOptions = modelOptions.getModelOptions()
+  const beforeOpenHopOptions = beforeOptions.filter(option =>
+    typeof option.value === 'string' && option.value.startsWith('openhop/'),
+  )
   const beforeOpenCodeOptions = beforeOptions.filter(option =>
     typeof option.value === 'string' && option.value.startsWith('opencode/'),
   )
-  assert.equal(beforeOpenCodeOptions.length, freeCount)
+  assert.equal(beforeOpenHopOptions.length, freeCount)
   assert(
-    beforeOpenCodeOptions.every(option => {
-      const modelID = String(option.value).slice('opencode/'.length)
+    beforeOpenHopOptions.every(option => {
+      const modelID = String(option.value).slice('openhop/'.length)
       return catalogModels[modelID]?.free === true
     }),
   )
+  assert.equal(beforeOpenCodeOptions.length, 0)
   assert.match(beforeOptions[0].label, /free/i)
-  console.log('PASS model picker hides paid models until /connect')
+  console.log('PASS model picker hides opencode until /connect and exposes openhop free models')
 
   const session = await connect.startOpenCodeDeviceAuth('console')
   assert.equal(session.userCode, 'ABCD-1234')
@@ -498,11 +502,15 @@ try {
     connectedAt: Date.now(),
   })
   assert.equal(connect.hasOpenCodePaidAccess(), true)
-  const zeroExpiry = await auth.resolveOpenCodeCredential({ providerID: 'opencode' })
-  assert.equal(zeroExpiry.source, 'opencode:public')
-  assert.equal(zeroExpiry.token, 'public')
+  const zeroExpiryError = await rejectionOf(
+    auth.resolveOpenCodeCredential({ providerID: 'opencode' }),
+  )
+  assert.match(zeroExpiryError.message, /\/connect/)
   assert.equal(existsSync(connect.getOpenCodeConnectPath()), false)
   assert.equal(connect.hasOpenCodePaidAccess(), false)
+  const openHopCred = await auth.resolveOpenCodeCredential({ providerID: 'openhop' })
+  assert.equal(openHopCred.source, 'opencode:public')
+  assert.equal(openHopCred.token, 'public')
   console.log('PASS expires<=0 without refresh is treated as expired and cleared')
 
   // A dead refresh token (invalid_grant) clears credentials from disk and

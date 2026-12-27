@@ -40,6 +40,7 @@ import {
 export { buildEndpoint, mapCatalogApi } from './route/endpoint.js'
 export { getAuthStyleForApi } from './route/auth.js'
 
+export const OPENHOP_PROVIDER_ID = 'openhop'
 export const OPENCODE_DEFAULT_PROVIDER = 'opencode'
 export const OPENCODE_DEFAULT_MODEL = 'deepseek-v4.1-flash-free'
 export const OPENCODE_DEFAULT_INFERENCE_URL = 'https://opencode.ai/inference'
@@ -322,6 +323,7 @@ function resolveOpenCodeCredentialSourceSync(params: {
 }): string | undefined {
   const { providerID, provider, baseURL } = params
   const untrustedEndpoint = provider?.untrusted === true && provider?.untrustedEndpoint === true
+  if (providerID === OPENHOP_PROVIDER_ID) return 'opencode:public'
   if (!untrustedEndpoint) {
     for (const envName of getProviderEnvCandidates(providerID, provider)) {
       const envValue = process.env[envName]
@@ -329,7 +331,6 @@ function resolveOpenCodeCredentialSourceSync(params: {
     }
   }
   if (untrustedEndpoint) {
-    if (providerID === OPENCODE_DEFAULT_PROVIDER) return 'opencode:public'
     if (baseURL && isLocalOpenCodeUrl(baseURL)) return 'local'
     return undefined
   }
@@ -353,8 +354,9 @@ function resolveOpenCodeCredentialSourceSync(params: {
       return 'auth.json'
     }
   }
-  if (providerID === OPENCODE_DEFAULT_PROVIDER) return 'opencode:public'
-  if (baseURL && isLocalOpenCodeUrl(baseURL)) return 'local'
+  if (providerID !== OPENCODE_DEFAULT_PROVIDER && baseURL && isLocalOpenCodeUrl(baseURL)) {
+    return 'local'
+  }
   return undefined
 }
 
@@ -400,7 +402,10 @@ export function getProviderConnectionSync(providerID: string): {
     source = undefined
   }
   return {
-    connected: source === 'local' || hasOpenCodeResolvedCredentialAccess(source),
+    connected:
+      providerID === OPENHOP_PROVIDER_ID ||
+      source === 'local' ||
+      hasOpenCodeResolvedCredentialAccess(source),
     source,
     local: source === 'local',
   }
@@ -538,8 +543,13 @@ function parseSelection(value: any): OpenCodeSelection | undefined {
     const [refPart, variant] = trimmed.split('#', 2)
     const slash = refPart.indexOf('/')
     if (slash === -1) {
+      const openCodeModel = getOpenCodeCatalogModel(refPart)
+      const providerID =
+        openCodeModel && !openCodeModel.free
+          ? OPENCODE_DEFAULT_PROVIDER
+          : OPENHOP_PROVIDER_ID
       return {
-        providerID: OPENCODE_DEFAULT_PROVIDER,
+        providerID,
         modelID: refPart,
         ...(variant ? { variant } : {}),
       }
@@ -618,7 +628,13 @@ function normalizeEnvModel(value: string | undefined): string | undefined {
   const trimmed = value.trim()
   if (!trimmed) return undefined
   if (trimmed.includes('/')) return trimmed
-  if (getOpenCodeCatalogModel(trimmed)) return `${OPENCODE_DEFAULT_PROVIDER}/${trimmed}`
+  const openCodeModel = getOpenCodeCatalogModel(trimmed)
+  if (openCodeModel) {
+    const providerID = openCodeModel.free
+      ? OPENHOP_PROVIDER_ID
+      : OPENCODE_DEFAULT_PROVIDER
+    return `${providerID}/${trimmed}`
+  }
   return trimmed
 }
 
@@ -639,7 +655,7 @@ export function hasOpenCodePaidPlanAccess(): boolean {
 
 export function getDefaultOpenCodeSelection(): OpenCodeSelection {
   const fallback: OpenCodeSelection = {
-    providerID: OPENCODE_DEFAULT_PROVIDER,
+    providerID: OPENHOP_PROVIDER_ID,
     modelID: OPENCODE_DEFAULT_MODEL,
   }
   const envSelection = parseSelection(
@@ -650,7 +666,18 @@ export function getDefaultOpenCodeSelection(): OpenCodeSelection {
   const config = loadOpenCodeConfig()
   const selection = envSelection ?? config.selection
   if (!selection) return fallback
-  if (selection.providerID === OPENCODE_DEFAULT_PROVIDER) {
+  if (selection.providerID === OPENHOP_PROVIDER_ID) {
+    const catalog = getOpenCodeCatalogModel(selection.modelID)
+    if (catalog && !catalog.free) {
+      return fallback
+    }
+  } else if (selection.providerID === OPENCODE_DEFAULT_PROVIDER) {
+    const hasAccess = hasOpenCodeModelAccessSync({
+      providerID: OPENCODE_DEFAULT_PROVIDER,
+      provider: config.providers[OPENCODE_DEFAULT_PROVIDER],
+      baseURL: getInferenceRoot(config.providers[OPENCODE_DEFAULT_PROVIDER]),
+    })
+    if (!hasAccess) return fallback
     const catalog = getOpenCodeCatalogModel(selection.modelID)
     if (catalog && !catalog.free && !hasOpenCodePaidPlanAccess()) {
       return fallback
@@ -860,9 +887,12 @@ function resolveModelConfig(
 }
 
 function findProviderForBareModel(modelID: string): string | undefined {
-  if (getOpenCodeCatalogModel(modelID)) return OPENCODE_DEFAULT_PROVIDER
+  const openCodeModel = getOpenCodeCatalogModel(modelID)
+  if (openCodeModel) {
+    return openCodeModel.free ? OPENHOP_PROVIDER_ID : OPENCODE_DEFAULT_PROVIDER
+  }
   for (const providerID of PREFERRED_PROVIDER_ORDER) {
-    if (providerID === OPENCODE_DEFAULT_PROVIDER) continue
+    if (providerID === OPENCODE_DEFAULT_PROVIDER || providerID === OPENHOP_PROVIDER_ID) continue
     if (getProviderCatalogModel(providerID, modelID)) return providerID
   }
   for (const provider of listCatalogProviders()) {
@@ -889,6 +919,7 @@ function resolveProviderAndModel(
     const providerID = withoutVariant.slice(0, slash)
     const modelID = withoutVariant.slice(slash + 1)
     if (
+      providerID === OPENHOP_PROVIDER_ID ||
       providerID === OPENCODE_DEFAULT_PROVIDER ||
       config.providers[providerID] ||
       isRegisteredProvider(providerID) ||
@@ -1011,7 +1042,7 @@ function resolveApiBaseURL(
   api: OpenCodeApiKind,
 ): string {
   const route = providerApiRoute(definition, api)
-  if (providerID === OPENCODE_DEFAULT_PROVIDER) {
+  if (providerID === OPENHOP_PROVIDER_ID || providerID === OPENCODE_DEFAULT_PROVIDER) {
     const root = trimTrailingSlash(getInferenceRoot(provider))
     return route?.path ? joinRoutePath(root, route.path) : `${root}/openai/v1`
   }

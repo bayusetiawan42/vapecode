@@ -8,6 +8,7 @@ import { openaiCompatible } from './openai-compatible.js'
 import { openai } from './openai.js'
 import { opencode } from './opencode.js'
 import { opencodeGo } from './opencode-go.js'
+import { openhop } from './openhop.js'
 import { openrouter } from './openrouter.js'
 import { orcarouter } from './orcarouter.js'
 import { tokenrouter } from './tokenrouter.js'
@@ -33,6 +34,7 @@ export {
   openaiCompatible,
   opencode,
   opencodeGo,
+  openhop,
   openrouter,
   orcarouter,
   tokenrouter,
@@ -41,6 +43,7 @@ export {
 
 /** All declaratively registered providers, keyed by provider id. */
 export const PROVIDER_DEFINITIONS: ProviderDefinition[] = [
+  openhop,
   opencode,
   opencodeGo,
   anthropic,

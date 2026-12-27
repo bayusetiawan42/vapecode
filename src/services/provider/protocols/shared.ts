@@ -674,7 +674,7 @@ export function mapToolUseForWire(
 }
 
 export function freeModelAdaptations(resolved: ResolvedOpenCodeModel): boolean {
-  return resolved.providerID === 'opencode' && resolved.free
+  return (resolved.providerID === 'openhop' || resolved.providerID === 'opencode') && resolved.free
 }
 
 export function getSystemWithEnv(body: Json, resolved: ResolvedOpenCodeModel): string {

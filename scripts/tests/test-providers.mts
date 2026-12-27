@@ -177,16 +177,21 @@ resetCatalogState()
   assert.equal(openrouter.catalog?.zeroCost, true)
   assert.equal(openrouter.freeEligible, false)
 
-  // OpenCode provider behavior is unchanged: per-API subpaths, gateway eligibility.
+  // OpenCode provider requires /connect and never routes through OpenHop;
+  // OpenHop is the separate anonymous free-only lane with egress rotation.
   const opencode = config.resolveOpenCodeModel('opencode/claude-haiku-4-5')
   assert.equal(opencode.baseURL, 'https://opencode.ai/inference/anthropic/v1/messages')
   assert.equal(opencode.authStyle, 'x-api-key')
   assert.equal(opencode.metadataKey, 'anthropic')
-  assert.equal(opencode.freeEligible, true)
-  const free = config.resolveOpenCodeModel('opencode/deepseek-v4.1-flash-free')
-  assert.equal(free.baseURL, 'https://opencode.ai/inference/openai/v1/chat/completions')
-  assert.equal(free.free, true)
-  assert.equal(free.freeEligible, true)
+  assert.equal(opencode.freeEligible, false)
+  const opencodeFree = config.resolveOpenCodeModel('opencode/deepseek-v4.1-flash-free')
+  assert.equal(opencodeFree.baseURL, 'https://opencode.ai/inference/openai/v1/chat/completions')
+  assert.equal(opencodeFree.free, true)
+  assert.equal(opencodeFree.freeEligible, false)
+  const openhopFree = config.resolveOpenCodeModel('openhop/deepseek-v4.1-flash-free')
+  assert.equal(openhopFree.baseURL, 'https://opencode.ai/inference/openai/v1/chat/completions')
+  assert.equal(openhopFree.free, true)
+  assert.equal(openhopFree.freeEligible, true)
   // Per-API route resolution (api.with parity): the Zen definition declares
   // google/responses/mistral routes; resolution follows them when the
   // catalog picks those APIs (messages is asserted above via claude-haiku,
@@ -240,9 +245,12 @@ resetCatalogState()
   assert.equal(unknown.baseURL, 'http://127.0.0.1:9997/v1/chat/completions')
   assert.equal(unknown.baseURL.length > 0, true)
 
-  // Bare model IDs resolve across providers (opencode preferred).
+  // Bare model IDs resolve across providers (free OpenCode model -> openhop
+  // before /connect; non-free -> opencode).
   const bare = config.resolveOpenCodeModel('claude-haiku-4-5')
   assert.equal(bare.providerID, 'opencode')
+  const bareFree = config.resolveOpenCodeModel('deepseek-v4.1-flash-free')
+  assert.equal(bareFree.providerID, 'openhop')
   const bareAnthropic = config.resolveOpenCodeModel('deepseek-chat')
   assert.equal(bareAnthropic.providerID, 'deepseek')
   const unknownBare = config.resolveOpenCodeModel('totally-unknown-model')
@@ -675,7 +683,8 @@ try {
   assert(headers.some((option: any) => option.label === 'Anthropic'))
   assert(options.some((option: any) => option.value === 'anthropic/claude-haiku-4-5'))
   assert(options.some((option: any) => option.value === 'openai/gpt-4.1'))
-  assert(options.some((option: any) => option.value === 'opencode/deepseek-v4.1-flash-free'))
+  assert(options.some((option: any) => option.value === 'openhop/deepseek-v4.1-flash-free'))
+  assert(!options.some((option: any) => option.value === 'opencode/deepseek-v4.1-flash-free'))
   // Zero-cost models without a `-free` id stay hidden until the provider has
   // credentials, and are labelled `$0` rather than `(free)`.
   assert(!options.some((option: any) => option.value === 'openrouter/openrouter/auto'))
@@ -704,8 +713,12 @@ try {
     'google header must not list before the provider is connected',
   )
   assert(
-    noGoogleKey.some((option: any) => option.value === 'opencode/deepseek-v4.1-flash-free'),
-    'opencode free lane stays listed without sign-in',
+    noGoogleKey.some((option: any) => option.value === 'openhop/deepseek-v4.1-flash-free'),
+    'openhop free lane stays listed without sign-in',
+  )
+  assert(
+    !noGoogleKey.some((option: any) => option.value === 'opencode/deepseek-v4.1-flash-free'),
+    'opencode requires /connect even for free models',
   )
   const googleStatus = config.getProviderConnectionSync('google')
   assert.equal(googleStatus.connected, false)
@@ -717,17 +730,23 @@ try {
   assert(googleRow, 'google provider row exists')
   assert.equal(googleRow.connected, true)
   assert(googleRow.selectableModelCount > 0, 'connected google row has models')
+  const openhopRow = providerRows.find((row: any) => row.providerID === 'openhop')
+  assert(openhopRow, 'openhop provider row exists')
+  assert.equal(openhopRow.connected, true)
+  assert.equal(openhopRow.statusLabel, 'Free')
+  assert(openhopRow.selectableModelCount > 0, 'openhop free lane has models')
+  assert.equal(openhopRow.connectable, false)
   const opencodeRow = providerRows.find((row: any) => row.providerID === 'opencode')
   assert(opencodeRow, 'opencode provider row exists')
-  assert.equal(opencodeRow.connected, true)
-  assert.equal(opencodeRow.statusLabel, 'Free')
-  assert(opencodeRow.selectableModelCount > 0, 'opencode free lane has models')
-  assert.equal(providerRows[0].providerID, 'opencode', 'connected providers sort first')
+  assert.equal(opencodeRow.connected, false)
+  assert.equal(opencodeRow.statusLabel, 'Not connected')
+  assert.equal(opencodeRow.selectableModelCount, 0)
+  assert.equal(providerRows[0].providerID, 'openhop', 'connected providers sort first')
   delete process.env.GOOGLE_GENERATIVE_AI_API_KEY
 
   // Deprecated catalog models are excluded from the picker (defense in depth).
   assert(
-    !options.some((option: any) => option.value === 'opencode/exo-free'),
+    !options.some((option: any) => option.value === 'openhop/exo-free'),
     'deprecated model must not be offered',
   )
   assert(
@@ -780,7 +799,7 @@ try {
     !options.some((option: any) => typeof option.value === 'string' && option.value.startsWith('provider-')),
     'unlisted catalog providers stay out of the picker',
   )
-  assert(options.some((option: any) => option.value === 'opencode/deepseek-v4.1-flash-free'))
+  assert(options.some((option: any) => option.value === 'openhop/deepseek-v4.1-flash-free'))
   process.env.VAPECODE_MODELS_PATH = join(process.cwd(), 'scripts', 'fixtures', 'models-catalog.json')
   catalog.resetCatalogState()
   console.log(`PASS picker skips huge catalog (${elapsed}ms, ${options.length} options)`)
