@@ -38,52 +38,48 @@ function canCycleToAuto(ctx: ToolPermissionContext): boolean {
 
 /**
  * Determines the next permission mode when cycling through modes with Shift+Tab.
+ *
+ * Vapecode cycle order: no mode (default) -> auto -> acceptEdits -> plan
+ * -> accept everything (bypassPermissions) -> back to default. Unavailable
+ * modes are skipped in place (the cycle continues to the next entry).
  */
 export function getNextPermissionMode(
   toolPermissionContext: ToolPermissionContext,
   _teamContext?: { leadAgentId: string },
 ): PermissionMode {
-  switch (toolPermissionContext.mode) {
-    case 'default':
-      // Ants skip acceptEdits and plan — auto mode replaces them
-      if (process.env.USER_TYPE === 'ant') {
-        if (toolPermissionContext.isBypassPermissionsModeAvailable) {
-          return 'bypassPermissions'
-        }
-        if (canCycleToAuto(toolPermissionContext)) {
-          return 'auto'
-        }
-        return 'default'
-      }
-      return 'acceptEdits'
+  // Full cycle in order. Each entry names the mode that follows it.
+  const CYCLE: Array<PermissionMode> = [
+    'default',
+    'auto',
+    'acceptEdits',
+    'plan',
+    'bypassPermissions',
+  ]
 
-    case 'acceptEdits':
-      return 'plan'
-
-    case 'plan':
-      if (canCycleToYolo(toolPermissionContext)) {
-        return 'bypassPermissions'
-      }
-      if (canCycleToAuto(toolPermissionContext)) {
-        return 'auto'
-      }
-      return 'default'
-
-    case 'bypassPermissions':
-      if (canCycleToAuto(toolPermissionContext)) {
-        return 'auto'
-      }
-      return 'default'
-
-    case 'dontAsk':
-      // Not exposed in UI cycle yet, but return default if somehow reached
-      return 'default'
-
-
-    default:
-      // Covers auto (when TRANSCRIPT_CLASSIFIER is enabled) and any future modes — always fall back to default
-      return 'default'
+  const canVisit = (mode: PermissionMode): boolean => {
+    switch (mode) {
+      case 'auto':
+        return canCycleToAuto(toolPermissionContext)
+      case 'bypassPermissions':
+        return canCycleToYolo(toolPermissionContext)
+      default:
+        return true
+    }
   }
+
+  const current =
+    toolPermissionContext.mode && CYCLE.includes(toolPermissionContext.mode)
+      ? toolPermissionContext.mode
+      : 'default'
+  const startIndex = CYCLE.indexOf(current)
+  // Walk the cycle forward from the current mode, skipping unavailable
+  // entries, and wrap back to default when nothing ahead is reachable.
+  for (let offset = 1; offset <= CYCLE.length; offset++) {
+    const candidate = CYCLE[(startIndex + offset) % CYCLE.length]!
+    if (candidate === 'default') return 'default'
+    if (canVisit(candidate)) return candidate
+  }
+  return 'default'
 }
 
 /**

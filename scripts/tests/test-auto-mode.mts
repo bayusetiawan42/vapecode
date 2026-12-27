@@ -414,23 +414,29 @@ try {
   pass('transition strips/restores dangerous rules')
 
   // ===== 4. Cycle & initialize =====
+  // Vapecode cycle order: default -> auto -> acceptEdits -> plan ->
+  // bypassPermissions -> default. Unavailable modes are skipped in place.
   resetAll()
   {
     const ctx = autoCtx({ mode: 'default' })
     assert.equal(process.env.USER_TYPE, undefined)
-    assert.equal(nextMode.getNextPermissionMode(emptyCtx({ mode: 'default' })), 'acceptEdits', 'non-ant default cycles to acceptEdits')
-    assert.equal(nextMode.getNextPermissionMode(ctx), 'acceptEdits')
+    assert.equal(nextMode.getNextPermissionMode(emptyCtx({ mode: 'default' })), 'acceptEdits', 'default without auto availability skips to acceptEdits')
+    assert.equal(nextMode.getNextPermissionMode(ctx), 'auto', 'default cycles to auto first')
+    assert.equal(nextMode.getNextPermissionMode({ ...ctx, mode: 'auto' }), 'acceptEdits', 'auto cycles to acceptEdits')
+    assert.equal(nextMode.getNextPermissionMode({ ...ctx, mode: 'acceptEdits' }), 'plan', 'acceptEdits cycles to plan')
     const planCtx = { ...ctx, mode: 'plan', isBypassPermissionsModeAvailable: true }
-    assert.equal(nextMode.getNextPermissionMode(planCtx), 'bypassPermissions')
+    assert.equal(nextMode.getNextPermissionMode(planCtx), 'bypassPermissions', 'plan cycles to accept everything')
     const planCtxNoBypass = { ...ctx, mode: 'plan', isBypassPermissionsModeAvailable: false }
     assert.equal(nextMode.getNextPermissionMode(planCtxNoBypass), 'bypassPermissions', 'YOLO cycle is always offered when not disabled')
     const bypassCtx = { ...ctx, mode: 'bypassPermissions', isAutoModeAvailable: true }
-    assert.equal(nextMode.getNextPermissionMode(bypassCtx), 'auto')
-    assert.equal(nextMode.getNextPermissionMode({ ...ctx, mode: 'auto' }), 'default')
+    assert.equal(nextMode.getNextPermissionMode(bypassCtx), 'default', 'accept everything wraps to no mode')
+    // Skip-in-place behavior when a mode is unavailable.
+    const noAutoCtx = { ...ctx, mode: 'default', isAutoModeAvailable: false }
+    assert.equal(nextMode.getNextPermissionMode(noAutoCtx), 'acceptEdits', 'unavailable auto is skipped from default')
     writeUserSettings({ permissions: { disableBypassPermissionsMode: 'disable' } })
-    assert.equal(nextMode.getNextPermissionMode(planCtxNoBypass), 'auto')
+    assert.equal(nextMode.getNextPermissionMode(planCtxNoBypass), 'default', 'YOLO disabled wraps plan to default')
     writeUserSettings({ permissions: { disableAutoMode: 'disable', disableBypassPermissionsMode: 'disable' } })
-    assert.equal(nextMode.getNextPermissionMode(planCtxNoBypass), 'default')
+    assert.equal(nextMode.getNextPermissionMode(noAutoCtx), 'acceptEdits', 'both disabled still reaches acceptEdits')
   }
   resetAll()
   {
