@@ -12,6 +12,7 @@ import { burnedBlockCount, clearBurnedBlocks, isBurnedBlock, markBurnedBlock, me
 import { markPoolEntryBurned, mineEgress, pickFreshEgress, refillPool, reviveExpiredPoolBurns, verifyPoolEndpointBlock } from './pool.js'
 import { isSharedBurnEnabled, noteSharedBurnSkip, reportSharedBurnHit, resetSharedBurnState, sharedBurnCanon, sharedBurnListed, sharedBurnLiveCount, sharedBurnSync } from './sharedBurn.js'
 import { getWarpKeeperSnapshot, isWarpKeeperEnabled, runWarpKeeperCheck } from './warpKeeper.js'
+import { getCleanEndpointSnapshot } from './cleanEndpoint.js'
 import {
   paceForBlock,
   pacingEnabled,
@@ -185,6 +186,10 @@ export interface OpenHopStats {
   warpKeeperConnected?: boolean
   warpKeeperLastCheckAt?: number
   warpKeeperRepairs: number
+  cleanEndpointEnabled: boolean
+  cleanEndpoint?: string
+  cleanEndpointLatencyMs?: number
+  cleanEndpointHeals: number
   sharedBurnEnabled: boolean
   sharedListedBlocks: number
   bytesUp: number
@@ -217,6 +222,7 @@ const hopStats = {
   pacingWaits: 0,
   pacingWaitedMs: 0,
   warpKeeperRepairs: 0,
+  cleanEndpointHeals: 0,
   /** Terminal user-visible outcomes: fetches that ultimately succeeded
    * (including after retries) vs fetches that surfaced an error. */
   userSuccesses: 0,
@@ -2215,10 +2221,18 @@ function scheduleWarpKeeperCheck(): void {
       if (!result.checked || result.action === 'none') return
       if (result.ok) {
         hopStats.warpKeeperRepairs += 1
-        recordEvent(
-          'rotation',
-          `WARP keeper: reconnected WARP${result.message ? ` (${result.message})` : ''}`,
-        )
+        if (result.endpoint) {
+          hopStats.cleanEndpointHeals += 1
+          recordEvent(
+            'rotation',
+            `Clean WARP endpoint: ${result.message ?? `WARP now uses ${result.endpoint}`}`,
+          )
+        } else {
+          recordEvent(
+            'rotation',
+            `WARP keeper: reconnected WARP${result.message ? ` (${result.message})` : ''}`,
+          )
+        }
       } else {
         recordEvent(
           'error',
@@ -4131,6 +4145,7 @@ export function getOpenHopStatus(): {
 export function getOpenHopStats(): OpenHopStats {
   const mode = isOpenHopDisabled() ? 'none' : rotationMode()
   const warpKeeper = getWarpKeeperSnapshot()
+  const cleanEndpoint = getCleanEndpointSnapshot()
   return {
     enabled: !isOpenHopDisabled(),
     gatewayUrl: gatewayPort ? `http://127.0.0.1:${gatewayPort}` : undefined,
@@ -4170,6 +4185,10 @@ export function getOpenHopStats(): OpenHopStats {
     warpKeeperConnected: warpKeeper.connected,
     warpKeeperLastCheckAt: warpKeeper.checkedAt || undefined,
     warpKeeperRepairs: hopStats.warpKeeperRepairs,
+    cleanEndpointEnabled: cleanEndpoint.enabled,
+    cleanEndpoint: cleanEndpoint.endpoint,
+    cleanEndpointLatencyMs: cleanEndpoint.latencyMs,
+    cleanEndpointHeals: hopStats.cleanEndpointHeals,
     sharedBurnEnabled: isSharedBurnEnabled(),
     sharedListedBlocks: sharedBurnLiveCount(),
     bytesUp: hopStats.bytesUp,

@@ -2,6 +2,7 @@ import net from 'node:net'
 import { getGlobalConfig } from '../../utils/settings/config.js'
 import { parseHostPort } from './tor.js'
 import { findWarpCli, getWarpConnectionStatus, repairWarpConnection } from './warp.js'
+import { healWarpEndpoint, isCleanEndpointEnabled } from './cleanEndpoint.js'
 
 /**
  * WARP keeper: keep the WARP tunnel alive while OpenHop traffic is flowing.
@@ -23,6 +24,7 @@ export interface WarpKeeperSnapshot {
   action?: 'none' | 'repaired' | 'failed'
   ok?: boolean
   message?: string
+  endpoint?: string
 }
 
 export interface WarpKeeperResult {
@@ -33,6 +35,7 @@ export interface WarpKeeperResult {
   message?: string
   connected?: boolean
   proxyReachable?: boolean
+  endpoint?: string
 }
 
 const DEFAULT_INTERVAL_MS = 60_000
@@ -156,24 +159,39 @@ export async function runWarpKeeperCheck(
       })
       // A repair that reports ok must also leave the proxy answering; probe
       // once more when WARP says connected to catch the settle race.
-      const reachableAfter = repaired.ok ? await tcpReachable(proxyAddress) : false
-      const ok = repaired.ok && (reachableAfter || proxyReachable)
-      const action: WarpKeeperResult['action'] = ok ? 'repaired' : 'failed'
-      const message = ok
+      let reachableAfter = repaired.ok ? await tcpReachable(proxyAddress) : false
+      let ok = repaired.ok && (reachableAfter || proxyReachable)
+      let endpoint: string | undefined
+      let message = ok
         ? repaired.output
           ? repaired.output.slice(0, 200)
           : 'WARP reconnected'
         : repaired.output
           ? repaired.output.slice(0, 200)
           : 'WARP did not reconnect'
+      // Normal repair failed: try the clean endpoint switcher (restricted
+      // countries where the default WARP entry point is blocked).
+      if (!ok && isCleanEndpointEnabled()) {
+        const healed = await healWarpEndpoint()
+        if (healed.ok) {
+          ok = true
+          endpoint = healed.endpoint
+          reachableAfter = await tcpReachable(proxyAddress)
+          message = healed.message
+        } else if (healed.message) {
+          message = `${message}; ${healed.message}`
+        }
+      }
+      const action: WarpKeeperResult['action'] = ok ? 'repaired' : 'failed'
       snapshot = {
         enabled: true,
         checkedAt: now,
-        connected: repaired.ok,
+        connected: ok,
         proxyReachable: reachableAfter,
         action,
         ok,
         message,
+        endpoint,
       }
       return {
         enabled: true,
@@ -181,8 +199,9 @@ export async function runWarpKeeperCheck(
         action,
         ok,
         message,
-        connected: repaired.ok,
+        connected: ok,
         proxyReachable: reachableAfter,
+        endpoint,
       }
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)

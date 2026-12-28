@@ -233,6 +233,8 @@ export type GlobalConfig = {
   openhopPacing?: boolean
   /** Keep WARP connected and its proxy alive while OpenHop traffic flows (on by default). */
   openhopWarpKeeper?: boolean
+  /** When normal WARP repair fails, switch to the fastest reachable clean Cloudflare endpoint (on by default). */
+  openhopCleanEndpoint?: boolean
   customApiKeyResponses?: {
     approved?: string[]
     rejected?: string[]
@@ -610,6 +612,7 @@ function createDefaultGlobalConfig(): GlobalConfig {
     openhopSharedBurn: true,
     openhopPacing: true,
     openhopWarpKeeper: true,
+    openhopCleanEndpoint: true,
     editorMode: 'normal',
     autoCompactEnabled: true,
     showTurnDuration: true,
@@ -658,6 +661,7 @@ export const GLOBAL_CONFIG_KEYS = [
   'openhopSharedBurn',
   'openhopPacing',
   'openhopWarpKeeper',
+  'openhopCleanEndpoint',
   'preferredNotifChannel',
   'shiftEnterKeyBindingInstalled',
   'editorMode',

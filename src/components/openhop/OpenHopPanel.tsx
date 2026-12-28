@@ -23,6 +23,7 @@ import {
 import { isSharedBurnEnabled } from '../../services/openhop/sharedBurn.js'
 import { pacingEnabled } from '../../services/openhop/telemetry.js'
 import { isWarpKeeperEnabled } from '../../services/openhop/warpKeeper.js'
+import { isCleanEndpointEnabled } from '../../services/openhop/cleanEndpoint.js'
 import { saveGlobalConfig } from '../../utils/settings/config.js'
 import { useAppState, useSetAppState } from '../../state/AppState.js'
 import type { LocalJSXCommandContext, LocalJSXCommandOnDone } from '../../types/command.js'
@@ -253,6 +254,16 @@ function OpenHopStatsTab(): React.ReactNode {
           color={stats.warpKeeperConnected === false ? 'warning' : undefined}
         />
         <Stat
+          label="Clean endpoint"
+          value={
+            !stats.cleanEndpointEnabled
+              ? 'off'
+              : stats.cleanEndpoint
+                ? `${stats.cleanEndpoint}${stats.cleanEndpointLatencyMs ? ` (${stats.cleanEndpointLatencyMs} ms)` : ''}${stats.cleanEndpointHeals > 0 ? ` · ${stats.cleanEndpointHeals} switch${stats.cleanEndpointHeals === 1 ? '' : 'es'}` : ''}`
+                : 'auto when WARP repair fails'
+          }
+        />
+        <Stat
           label="Tor control"
           value={stats.torControlAddress || 'not configured'}
         />
@@ -309,8 +320,8 @@ function OpenHopStatsTab(): React.ReactNode {
   )
 }
 
-type ToggleTarget = 'turbo' | 'torFallback' | 'sharedBurn' | 'pacing' | 'warpKeeper' | 'resetCache'
-const TOGGLE_ORDER: ToggleTarget[] = ['turbo', 'torFallback', 'sharedBurn', 'pacing', 'warpKeeper', 'resetCache']
+type ToggleTarget = 'turbo' | 'torFallback' | 'sharedBurn' | 'pacing' | 'warpKeeper' | 'cleanEndpoint' | 'resetCache'
+const TOGGLE_ORDER: ToggleTarget[] = ['turbo', 'torFallback', 'sharedBurn', 'pacing', 'warpKeeper', 'cleanEndpoint', 'resetCache']
 
 function ToggleRow({
   label,
@@ -362,6 +373,7 @@ function OpenHopConfigTab(): React.ReactNode {
   const sharedBurnOn = isSharedBurnEnabled()
   const pacingOn = pacingEnabled()
   const warpKeeperOn = isWarpKeeperEnabled()
+  const cleanEndpointOn = isCleanEndpointEnabled()
   const stats = getOpenHopStats()
   const torAvailable = Boolean(stats.torControlAddress)
 
@@ -420,9 +432,18 @@ function OpenHopConfigTab(): React.ReactNode {
             ? 'WARP keeper on: WARP is checked while requests run and reconnected if it drops.'
             : 'WARP keeper off: WARP is only touched when a rotation needs it.',
         })
+      } else if (target === 'cleanEndpoint') {
+        const want = !cleanEndpointOn
+        saveGlobalConfig(current => ({ ...current, openhopCleanEndpoint: want }))
+        setMessage({
+          color: 'suggestion',
+          text: want
+            ? 'Clean endpoint on: if WARP repair fails, the fastest reachable Cloudflare entry point is used.'
+            : 'Clean endpoint off: WARP keeps its normal entry point.',
+        })
       }
     },
-    [pacingOn, setAppState, sharedBurnOn, torAvailable, torFallbackOn, turboOn, warpKeeperOn],
+    [cleanEndpointOn, pacingOn, setAppState, sharedBurnOn, torAvailable, torFallbackOn, turboOn, warpKeeperOn],
   )
 
   useInput((input, key, event) => {
@@ -513,6 +534,12 @@ function OpenHopConfigTab(): React.ReactNode {
         value={warpKeeperOn}
         selected={selected === 'warpKeeper'}
         hint="check and reconnect WARP while traffic runs"
+      />
+      <ToggleRow
+        label="Clean WARP Endpoint"
+        value={cleanEndpointOn}
+        selected={selected === 'cleanEndpoint'}
+        hint="alternate entry point when WARP is blocked"
       />
       <Text wrap="truncate-end">
         <Text color={selected === 'resetCache' ? 'claude' : undefined} dimColor={selected !== 'resetCache'}>
