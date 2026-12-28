@@ -10,6 +10,7 @@ import { readManagedTorPid } from './torManager.js'
 import { isWarpKeeperEnabled } from './warpKeeper.js'
 import { isCleanEndpointEnabled, getCleanEndpointSnapshot } from './cleanEndpoint.js'
 import { resolveVpnBindAddress } from './vpn.js'
+import { getEdgePinSnapshot } from './edgePin.js'
 
 /**
  * `vapecode openhop doctor`: health check for the OpenHop egress stack —
@@ -173,10 +174,11 @@ export async function runOpenHopDoctor(
     status: 'info',
     detail: pacingEnabled() ? `on (${stats.pacingWaits} waits so far)` : 'off',
   })
+  const edgePin = getEdgePinSnapshot()
   checks.push({
     name: 'Keeper',
     status: 'info',
-    detail: `WARP keeper ${isWarpKeeperEnabled() ? 'on' : 'off'} · clean endpoint ${isCleanEndpointEnabled() ? (clean.endpoint ? `using ${clean.endpoint}` : 'auto on WARP failure') : 'off'}`,
+    detail: `WARP keeper ${isWarpKeeperEnabled() ? 'on' : 'off'} · clean endpoint ${isCleanEndpointEnabled() ? (clean.endpoint ? `using ${clean.endpoint}` : 'auto on WARP failure') : 'off'} · edge pin ${edgePin.enabled ? (edgePin.localAddress ? `on (${edgePin.localAddress})` : 'on (no local IPv6 found)') : 'off'}`,
   })
 
   // 8. State directory

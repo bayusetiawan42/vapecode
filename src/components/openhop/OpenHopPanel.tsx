@@ -29,6 +29,7 @@ import {
   listWireguardProfiles,
   selectedWireguardProfile,
 } from '../../services/openhop/wireguard.js'
+import { getEdgePinSnapshot, isEdgePinEnabled } from '../../services/openhop/edgePin.js'
 import { getGlobalConfig, saveGlobalConfig } from '../../utils/settings/config.js'
 import { useAppState, useSetAppState } from '../../state/AppState.js'
 import type { LocalJSXCommandContext, LocalJSXCommandOnDone } from '../../types/command.js'
@@ -277,6 +278,21 @@ function OpenHopStatsTab(): React.ReactNode {
           color={stats.warpKeeperConnected === false ? 'warning' : undefined}
         />
         <Stat
+          label="IPv6 edge pin"
+          value={
+            stats.edgePin
+              ? [
+                  stats.edgePinnedEdge ? `edge ${stats.edgePinnedEdge}` : 'edge auto',
+                  stats.edgePinLocalAddress ? `local ${stats.edgePinLocalAddress}` : 'no local IPv6',
+                  stats.edgePinnedConnections > 0 ? `${stats.edgePinnedConnections} pinned connection${stats.edgePinnedConnections === 1 ? '' : 's'}` : '',
+                ]
+                  .filter(Boolean)
+                  .join(' · ')
+              : 'off'
+          }
+          color={stats.edgePin && !stats.edgePinLocalAddress ? 'warning' : undefined}
+        />
+        <Stat
           label="WireGuard"
           value={(() => {
             const wg = getWireguardSnapshot()
@@ -370,6 +386,7 @@ type ToggleTarget =
   | 'cleanEndpoint'
   | 'egressMode'
   | 'wgProfile'
+  | 'edgePin'
   | 'resetCache'
 const TOGGLE_ORDER: ToggleTarget[] = [
   'turbo',
@@ -380,6 +397,7 @@ const TOGGLE_ORDER: ToggleTarget[] = [
   'cleanEndpoint',
   'egressMode',
   'wgProfile',
+  'edgePin',
   'resetCache',
 ]
 const EGRESS_MODE_CYCLE = ['auto', 'warp', 'tor', 'vpn', 'custom', 'wireguard'] as const
@@ -435,7 +453,9 @@ function OpenHopConfigTab(): React.ReactNode {
   const pacingOn = pacingEnabled()
   const warpKeeperOn = isWarpKeeperEnabled()
   const cleanEndpointOn = isCleanEndpointEnabled()
+  const edgePinOn = isEdgePinEnabled()
   const stats = getOpenHopStats()
+  const edgePin = getEdgePinSnapshot()
   const torAvailable = Boolean(stats.torControlAddress)
   let egressModeSetting = 'auto'
   try {
@@ -525,6 +545,15 @@ function OpenHopConfigTab(): React.ReactNode {
                   ? 'Egress mode wireguard: put .conf files in ~/.vapecode/wireguard/profiles and install wireproxy.'
                   : `Egress mode: ${next}.`,
         })
+      } else if (target === 'edgePin') {
+        const want = !edgePinOn
+        saveGlobalConfig(current => ({ ...current, openhopEdgePin: want }))
+        setMessage({
+          color: 'suggestion',
+          text: want
+            ? 'IPv6 edge pin on: OpenCode hosts connect to a pinned Cloudflare edge IPv6 from your local IPv6 address.'
+            : 'IPv6 edge pin off: OpenCode hosts use the normal egress route.',
+        })
       } else if (target === 'wgProfile') {
         const profiles = listWireguardProfiles()
         if (profiles.length === 0) {
@@ -546,6 +575,7 @@ function OpenHopConfigTab(): React.ReactNode {
     },
     [
       cleanEndpointOn,
+      edgePinOn,
       egressModeSetting,
       pacingOn,
       setAppState,
@@ -651,6 +681,17 @@ function OpenHopConfigTab(): React.ReactNode {
         value={cleanEndpointOn}
         selected={selected === 'cleanEndpoint'}
         hint="alternate entry point when WARP is blocked"
+      />
+      <ToggleRow
+        label="IPv6 Edge Pin"
+        value={edgePinOn}
+        selected={selected === 'edgePin'}
+        disabled={!edgePin.localAddress && !edgePin.enabled}
+        hint={
+          edgePin.localAddress
+            ? `pin OpenCode hosts to ${edgePin.localAddress}`
+            : 'no local IPv6 address found (set VAPECODE_OPENHOP_PIN_LOCAL)'
+        }
       />
       <Text wrap="truncate-end">
         <Text color={selected === 'egressMode' ? 'claude' : undefined} dimColor={selected !== 'egressMode'}>

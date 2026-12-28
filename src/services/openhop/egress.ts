@@ -16,6 +16,7 @@ import { getCleanEndpointSnapshot } from './cleanEndpoint.js'
 import { applySharedBurnTorExclusions, getTorExcludeLastResult } from './torManager.js'
 import { resolveVpnBindAddress, vpnAddressOverride } from './vpn.js'
 import { ensureWireguardProxy, rotateWireguardProfile, wireguardProxyAddress } from './wireguard.js'
+import { getEdgePinSnapshot, resolveEdgePinTarget } from './edgePin.js'
 import {
   paceForBlock,
   pacingEnabled,
@@ -195,6 +196,10 @@ export interface OpenHopStats {
   cleanEndpoint?: string
   cleanEndpointLatencyMs?: number
   cleanEndpointHeals: number
+  edgePin: boolean
+  edgePinnedEdge?: string
+  edgePinLocalAddress?: string
+  edgePinnedConnections: number
   sharedBurnEnabled: boolean
   sharedListedBlocks: number
   bytesUp: number
@@ -228,6 +233,7 @@ const hopStats = {
   pacingWaitedMs: 0,
   warpKeeperRepairs: 0,
   cleanEndpointHeals: 0,
+  edgePinnedConnections: 0,
   /** Terminal user-visible outcomes: fetches that ultimately succeeded
    * (including after retries) vs fetches that surfaced an error. */
   userSuccesses: 0,
@@ -1148,6 +1154,22 @@ async function connectEgress(
     const socket = await connectDirect(host, port, signal, { localAddress: bindAddress })
     hopStats.proxyConnections += 1
     return trackUpstream(socket)
+  }
+  // IPv6 edge pinning (opt-in): OpenCode hosts connect straight to a pinned
+  // Cloudflare edge IPv6 from the chosen local IPv6 address, bypassing the
+  // proxy chain for those hosts.
+  if (!isOpenHopDisabled() && rotationMode() !== 'vpn') {
+    const pinned = await resolveEdgePinTarget(host).catch(() => undefined)
+    if (pinned) {
+      const socket = await connectDirect(
+        pinned.address,
+        port,
+        signal,
+        pinned.localAddress ? { localAddress: pinned.localAddress } : undefined,
+      )
+      hopStats.edgePinnedConnections += 1
+      return trackUpstream(socket)
+    }
   }
   // WireGuard mode rides wireproxy's local SOCKS5 listener: make sure the
   // selected profile's wireproxy is running before probing the proxy port.
@@ -4330,6 +4352,7 @@ export function getOpenHopStats(): OpenHopStats {
   const warpKeeper = getWarpKeeperSnapshot()
   const cleanEndpoint = getCleanEndpointSnapshot()
   const torExclude = getTorExcludeLastResult()
+  const edgePin = getEdgePinSnapshot()
   return {
     enabled: !isOpenHopDisabled(),
     gatewayUrl: gatewayPort ? `http://127.0.0.1:${gatewayPort}` : undefined,
@@ -4375,6 +4398,10 @@ export function getOpenHopStats(): OpenHopStats {
     cleanEndpoint: cleanEndpoint.endpoint,
     cleanEndpointLatencyMs: cleanEndpoint.latencyMs,
     cleanEndpointHeals: hopStats.cleanEndpointHeals,
+    edgePin: edgePin.enabled,
+    edgePinnedEdge: edgePin.pinnedEdge,
+    edgePinLocalAddress: edgePin.localAddress,
+    edgePinnedConnections: hopStats.edgePinnedConnections,
     sharedBurnEnabled: isSharedBurnEnabled(),
     sharedListedBlocks: sharedBurnLiveCount(),
     bytesUp: hopStats.bytesUp,

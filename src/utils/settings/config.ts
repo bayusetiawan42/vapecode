@@ -243,6 +243,8 @@ export type GlobalConfig = {
   openhopVpnAddress?: string
   /** WireGuard profile name (file without .conf) used by wireguard egress mode. */
   openhopWireguardProfile?: string
+  /** Pin OpenCode host connections to a Cloudflare edge IPv6 from a local IPv6 address (opt-in, default off). */
+  openhopEdgePin?: boolean
   customApiKeyResponses?: {
     approved?: string[]
     rejected?: string[]
@@ -625,6 +627,7 @@ function createDefaultGlobalConfig(): GlobalConfig {
     openhopCustomProxy: '',
     openhopVpnAddress: '',
     openhopWireguardProfile: '',
+    openhopEdgePin: false,
     editorMode: 'normal',
     autoCompactEnabled: true,
     showTurnDuration: true,
@@ -678,6 +681,7 @@ export const GLOBAL_CONFIG_KEYS = [
   'openhopCustomProxy',
   'openhopVpnAddress',
   'openhopWireguardProfile',
+  'openhopEdgePin',
   'preferredNotifChannel',
   'shiftEnterKeyBindingInstalled',
   'editorMode',

@@ -9,6 +9,7 @@ OpenHop started from one assumption: the anonymous free quota follows the egress
 OpenHop is Vapecode's local egress gateway (`src/services/openhop/`, about 8,200 lines of source plus about 3,400 lines of tests):
 
 - **WARP rotation**: `warp-cli` hops that move the egress off the current /64 block, backed by a mined pool (`pool.ts`), connection repair, clean Cloudflare endpoint fallback (`cleanEndpoint.ts`), and a cross-process rotation lease in the broker (`broker.ts`).
+- **IPv6 edge pin (opt-in)**: `edgePin.ts` pins OpenCode host connections to a Cloudflare edge IPv6 from a local IPv6 source (reference Zen Lane/`zen_proxy`).
 - **VPN / custom / WireGuard egress**: `vpn.ts` binds sockets to a detected VPN adapter address, `custom` uses a configured SOCKS proxy list, and `wireguard.ts` runs `wireproxy` on `.conf` profiles (ports of the reference VPN detection and WireGuard manager; `wireproxy` is not auto-downloaded).
 - **Tor rotation**: `SIGNAL NEWNYM` to a local Tor, a managed restart chain, and since 0.5.21 an automatic download of the pinned, SHA256-verified Tor Expert Bundle (`torManager.ts`), mirroring the reference OpenHop.
 - **Turbo Mode**: unbounded rotation, bounded only by the phase 0 circuit breaker (below), a GoActive refusal, a non-replayable body, or user abort. Budgets grow per rotation. This was the mechanism behind the "unlimited coding" promise.
