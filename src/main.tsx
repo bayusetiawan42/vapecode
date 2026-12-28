@@ -4375,6 +4375,18 @@ async function run(): Promise<CommanderCommand> {
     await vapecodeInstallHandler(target, options);
   });
 
+  // vapecode openhop
+  const openHopCommand = program.command('openhop').description('OpenHop egress diagnostics');
+  openHopCommand.command('doctor').description('Check OpenHop proxy, WARP, Tor, shared burn list and state files').option('--live', 'Also compare the direct and proxy egress IP').option('--json', 'Print the report as JSON').action(async (options: {
+    live?: boolean;
+    json?: boolean;
+  }) => {
+    const {
+      vapecodeOpenHopDoctorHandler
+    } = await import('./cli/handlers/vapecodeOpenHop.js');
+    await vapecodeOpenHopDoctorHandler(options);
+  });
+
   // vapecode models
   const modelsCommand = program.command('models').description('Manage the synced OpenCode models/providers catalog');
   modelsCommand.command('refresh').description('Refresh the models/providers catalog from OpenCode provider catalogs (models.dev fallback)').option('--force', 'Ignore cache freshness and ETag, always re-download').action(async (options: {
