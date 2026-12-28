@@ -5,6 +5,7 @@ import { connect as tlsConnect, type TLSSocket } from 'node:tls'
 import { hopTorOnce, parseHostPort } from './tor.js'
 import { hopWarpOnce } from './warp.js'
 import { withBrokerLease } from './broker.js'
+import { sharedBurnListed } from './sharedBurn.js'
 import {
   isBurnedBlock,
   isCloudflareAddress,
@@ -232,7 +233,7 @@ export function burnedResetAtForEntry(entry: PooledEgress): number | undefined {
 function isEntryBurned(entry: PooledEgress, now: number = Date.now()): boolean {
   const resetAt = burnedResetAtForEntry(entry)
   if (resetAt !== undefined && now < resetAt) return true
-  return isBurnedBlock(entry.block, now)
+  return isBurnedBlock(entry.block, now) || sharedBurnListed(entry.block, now)
 }
 
 function isUsable(entry: PooledEgress, now: number = Date.now()): boolean {
@@ -819,7 +820,7 @@ export async function reviveExpiredPoolBurns(
       if (entry.burnedAt === undefined) continue
       const resetAt = burnedResetAtForEntry(entry)
       if (resetAt === undefined || now < resetAt) continue
-      if (isBurnedBlock(entry.block, now)) continue
+      if (isBurnedBlock(entry.block, now) || sharedBurnListed(entry.block, now)) continue
       candidates.push(entry)
     }
     if (candidates.length === 0) return { revived, cleared, probed }
@@ -859,7 +860,7 @@ export async function reviveExpiredPoolBurns(
           current.failCount = 0
           if (identity.warp) current.warp = identity.warp
           if (identity.colo) current.colo = identity.colo
-          if (!isBurnedBlock(probedBlock, Date.now())) revived.push(probedBlock)
+          if (!isBurnedBlock(probedBlock, Date.now()) && !sharedBurnListed(probedBlock, Date.now())) revived.push(probedBlock)
         }
       } else {
         current.healthy = false

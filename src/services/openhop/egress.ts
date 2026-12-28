@@ -10,6 +10,7 @@ import { fastHopEnabled, findWarpCli, hopWarpFast, hopWarpOnce, repairWarpConnec
 import { hopTorOnce, parseHostPort, torControlAddress } from './tor.js'
 import { burnedBlockCount, clearBurnedBlocks, isBurnedBlock, markBurnedBlock, mergeBurnedBlocks, normalizeEgressBlock, openHopRootDir, openHopStateDir, parseCloudflareTrace, providerResetAtFromResponse, sweepExpiredBurnedBlocks, type EgressIdentity } from './identity.js'
 import { markPoolEntryBurned, mineEgress, pickFreshEgress, refillPool, reviveExpiredPoolBurns, verifyPoolEndpointBlock } from './pool.js'
+import { isSharedBurnEnabled, noteSharedBurnSkip, reportSharedBurnHit, resetSharedBurnState, sharedBurnCanon, sharedBurnListed, sharedBurnLiveCount, sharedBurnSync } from './sharedBurn.js'
 import {
   paceForBlock,
   pacingEnabled,
@@ -176,6 +177,8 @@ export interface OpenHopStats {
   lastGiveupReason?: string
   lastEgressBlock?: string
   burnedBlocks: number
+  sharedBurnEnabled: boolean
+  sharedListedBlocks: number
   bytesUp: number
   bytesDown: number
   turbo: boolean
@@ -487,6 +490,29 @@ function getProxyAvailable(): boolean | undefined {
 
 export function getEgressRotationEpoch(): number {
   return rotationEpoch
+}
+
+// ---------------------------------------------------------- shared burn list
+
+/**
+ * True when the shared burn list (other OpenHop users today) already used this
+ * block. Skipped addresses are logged and counted at most once per hour, like
+ * the reference client. Never counts list hits that are disabled.
+ */
+const sharedSkipNoted = new Map<string, number>()
+function isSharedBurned(block: string, now: number = Date.now()): boolean {
+  if (!sharedBurnListed(block, now)) return false
+  const key = sharedBurnCanon(block)
+  if (key && now - (sharedSkipNoted.get(key) ?? 0) > 3_600_000) {
+    sharedSkipNoted.set(key, now)
+    noteSharedBurnSkip(1, now)
+    recordEvent('limit', `Shared burn list: ${block} was already used up today by another OpenHop user — skipping it`)
+  }
+  return true
+}
+
+function isBurnedOrShared(block: string, now: number = Date.now()): boolean {
+  return isBurnedBlock(block, now) || isSharedBurned(block, now)
 }
 
 export function isOpenHopDisabled(): boolean {
@@ -2140,6 +2166,31 @@ export function scheduleExpiredBurnSweep(): Promise<void> | undefined {
   return unburnSweepInFlight
 }
 
+let sharedBurnSyncInFlight = false
+let sharedBurnScheduledAt = 0
+const SHARED_BURN_SCHEDULE_INTERVAL_MS = 60_000
+
+/**
+ * Detached refresh of the shared burn list through the current exit. Never
+ * awaited: the request path must not wait for the list service, and the
+ * shared-burn module enforces its own 90-minute cadence, 15-minute ask gap
+ * and failure backoff. Mirrors the reference guard's Turbo sync.
+ */
+function scheduleSharedBurnSync(): void {
+  if (!isSharedBurnEnabled() || sharedBurnSyncInFlight) return
+  const mode = rotationMode()
+  if (mode !== 'warp' && mode !== 'tor') return
+  const now = Date.now()
+  if (now - sharedBurnScheduledAt < SHARED_BURN_SCHEDULE_INTERVAL_MS) return
+  sharedBurnScheduledAt = now
+  sharedBurnSyncInFlight = true
+  void sharedBurnSync(mode, selectedProxyAddress())
+    .catch(() => false)
+    .finally(() => {
+      sharedBurnSyncInFlight = false
+    })
+}
+
 /** Merge the shared burned ledger, throttled so it costs at most one loopback
  * call per few seconds even on hot request paths. */
 async function mergeBrokerLedger(): Promise<void> {
@@ -2211,7 +2262,7 @@ async function tryBufferedEgressSwitch(
     standby &&
     standby.block &&
     standby.block !== currentBlock &&
-    !isBurnedBlock(standby.block)
+    !isBurnedOrShared(standby.block)
   ) {
     // Re-probe before adopting: the standby was prepared earlier (possibly
     // by another process/process lifetime) and the shared tunnel may have
@@ -2250,7 +2301,7 @@ async function tryBufferedEgressSwitch(
     return true
   }
   const entry = await pickFreshEgress(currentBlock)
-  if (!entry || entry.block === currentBlock || isBurnedBlock(entry.block)) {
+  if (!entry || entry.block === currentBlock || isBurnedOrShared(entry.block)) {
     return false
   }
   // Re-probe the pooled endpoint: its stored block is from mining time and
@@ -2260,7 +2311,7 @@ async function tryBufferedEgressSwitch(
     const probedBlock = await verifyPoolEndpointBlock(entry.endpoint).catch(
       () => undefined,
     )
-    if (!probedBlock || probedBlock === currentBlock || isBurnedBlock(probedBlock)) {
+    if (!probedBlock || probedBlock === currentBlock || isBurnedOrShared(probedBlock)) {
       recordEvent(
         'rotation',
         `Pooled egress ${entry.endpoint} no longer on ${entry.block} (probed ${probedBlock ?? 'unknown'}) — skipping switch`,
@@ -2710,7 +2761,7 @@ async function rotateForFreeLimit(
         const attemptBlock = normalizeEgressBlock(burnBlock)
         const snapshotStale =
           (attemptBlock !== '' && burnEpoch !== undefined && burnEpoch !== rotationEpoch) ||
-          (attemptBlock !== '' && isBurnedBlock(attemptBlock))
+          (attemptBlock !== '' && isBurnedOrShared(attemptBlock))
         if (
           canProbe &&
           beforeBlock &&
@@ -2719,7 +2770,7 @@ async function rotateForFreeLimit(
           before?.warp !== 'off' &&
           beforeBlock !== attemptBlock &&
           beforeBlock !== burnTarget &&
-          !isBurnedBlock(beforeBlock)
+          !isBurnedOrShared(beforeBlock)
         ) {
           applyFreshEgress()
           setCurrentEgressIdentity(before)
@@ -2857,7 +2908,7 @@ async function rotateForFreeLimit(
             await pauseBeforeNextHop(attempt, tries, shared.deadlineAt)
             continue
           }
-          if (isBurnedBlock(afterBlock)) {
+          if (isBurnedOrShared(afterBlock)) {
             lastRotationError = `rotated into a block already used up today (${afterBlock})`
             recordEvent('rotation', `Rotation try ${attempt}: ${lastRotationError}`)
             await pauseBeforeNextHop(attempt, tries, shared.deadlineAt)
@@ -3345,7 +3396,7 @@ async function currentEgressIdentity(): Promise<EgressIdentity | undefined> {
  */
 async function rotateIfCurrentBlockBurned(signal?: AbortSignal): Promise<void> {
   await mergeBrokerLedger().catch(() => undefined)
-  if (burnedBlockCount() === 0) return
+  if (burnedBlockCount() === 0 && sharedBurnLiveCount() === 0) return
   if (probeDisabled()) return
   if (rotationMode() === 'none') return
   const epochAtProbe = rotationEpoch
@@ -3354,7 +3405,7 @@ async function rotateIfCurrentBlockBurned(signal?: AbortSignal): Promise<void> {
   // (switch/burn) would target an egress nobody is on anymore.
   if (rotationEpoch !== epochAtProbe) return
   const block = normalizeEgressBlock(identity?.address)
-  if (!block || !isBurnedBlock(block)) return
+  if (!block || (!isBurnedBlock(block) && !isSharedBurned(block))) return
   if (await raceWithAbort(tryBufferedEgressSwitch(block, signal), signal).catch(() => false)) {
     recordEvent('rotation', `Current egress ${block} is used up today — switched to buffered egress`)
     return
@@ -3460,6 +3511,7 @@ async function openHopFetchInner(
   // by the time-based predicates, and the sweep only makes that durable
   // and reconsider pooled endpoints.
   scheduleExpiredBurnSweep()
+  scheduleSharedBurnSync()
   const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined)
   const refreshHeaders = init?.refreshHeaders
   throwIfAborted(signal)
@@ -3841,6 +3893,27 @@ async function openHopFetchInner(
           .catch(() => undefined)
       }
     }
+    // Share the burned exit with other OpenHop users BEFORE switching address:
+    // the report itself leaves through the exit that hit the limit, and the
+    // service checks the connecting address against the reported hash.
+    const sharedMode = rotationMode()
+    if (
+      confirmedBurn &&
+      switchBlock &&
+      (sharedMode === 'warp' || sharedMode === 'tor') &&
+      isSharedBurnEnabled()
+    ) {
+      const [sharedOk, sharedWhy] = await raceWithAbort(
+        reportSharedBurnHit(sharedMode, switchBlock, selectedProxyAddress()),
+        signal,
+      ).catch((): [boolean, string] => [false, 'aborted'])
+      recordEvent(
+        'limit',
+        sharedOk
+          ? `Shared burn list: shared that ${switchBlock} is used up (${sharedWhy})`
+          : `Shared burn list: couldn't share ${switchBlock} (${sharedWhy})`,
+      )
+    }
     // Instant switch first: a pre-warmed standby or a mined pool entry costs
     // no WARP hop. Only when both are exhausted do we pay a live rotation.
     let rotated = await raceWithAbort(
@@ -3928,6 +4001,7 @@ export async function resetOpenHopCache(): Promise<string[]> {
     // Broker unreachable: local reset below still applies.
   }
   clearBurnedBlocks()
+  resetSharedBurnState()
   try {
     const { readdirSync, unlinkSync } = await import('node:fs')
     const dir = openHopStateDir()
@@ -4039,6 +4113,8 @@ export function getOpenHopStats(): OpenHopStats {
     lastGiveupReason,
     lastEgressBlock,
     burnedBlocks: burnedBlockCount(),
+    sharedBurnEnabled: isSharedBurnEnabled(),
+    sharedListedBlocks: sharedBurnLiveCount(),
     bytesUp: hopStats.bytesUp,
     bytesDown: hopStats.bytesDown,
     turbo: isOpenHopTurboModeEnabled(),

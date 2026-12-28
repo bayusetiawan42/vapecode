@@ -20,6 +20,7 @@ import {
   type OpenHopEvent,
   type OpenHopStats,
 } from '../../services/openhop/egress.js'
+import { isSharedBurnEnabled } from '../../services/openhop/sharedBurn.js'
 import { saveGlobalConfig } from '../../utils/settings/config.js'
 import { useAppState, useSetAppState } from '../../state/AppState.js'
 import type { LocalJSXCommandContext, LocalJSXCommandOnDone } from '../../types/command.js'
@@ -237,6 +238,15 @@ function OpenHopStatsTab(): React.ReactNode {
           value={stats.turbo ? 'on (auto-retry past limits)' : 'off (bounded retries)'}
           color={stats.turbo ? 'success' : undefined}
         />
+        <Stat
+          label="Shared burn list"
+          value={
+            stats.sharedBurnEnabled
+              ? `${stats.sharedListedBlocks} used up by other users today`
+              : 'off'
+          }
+          color={stats.sharedBurnEnabled ? undefined : 'warning'}
+        />
 
         <Spacer />
 
@@ -268,8 +278,8 @@ function OpenHopStatsTab(): React.ReactNode {
   )
 }
 
-type ToggleTarget = 'turbo' | 'torFallback' | 'resetCache'
-const TOGGLE_ORDER: ToggleTarget[] = ['turbo', 'torFallback', 'resetCache']
+type ToggleTarget = 'turbo' | 'torFallback' | 'sharedBurn' | 'resetCache'
+const TOGGLE_ORDER: ToggleTarget[] = ['turbo', 'torFallback', 'sharedBurn', 'resetCache']
 
 function ToggleRow({
   label,
@@ -318,6 +328,7 @@ function OpenHopConfigTab(): React.ReactNode {
   >(undefined)
 
   const torFallbackOn = isOpenHopTorFallbackEnabled()
+  const sharedBurnOn = isSharedBurnEnabled()
   const stats = getOpenHopStats()
   const torAvailable = Boolean(stats.torControlAddress)
 
@@ -349,9 +360,18 @@ function OpenHopConfigTab(): React.ReactNode {
             ? 'Tor fallback on: if WARP runs out, requests continue over Tor while WARP recovers.'
             : 'Tor fallback off.',
         })
+      } else if (target === 'sharedBurn') {
+        const want = !sharedBurnOn
+        saveGlobalConfig(current => ({ ...current, openhopSharedBurn: want }))
+        setMessage({
+          color: 'suggestion',
+          text: want
+            ? 'Shared burn list on: used-up addresses are shared with other users and theirs are skipped.'
+            : 'Shared burn list off: used-up addresses stay on this machine only.',
+        })
       }
     },
-    [setAppState, torAvailable, torFallbackOn, turboOn],
+    [setAppState, sharedBurnOn, torAvailable, torFallbackOn, turboOn],
   )
 
   useInput((input, key, event) => {
@@ -424,6 +444,12 @@ function OpenHopConfigTab(): React.ReactNode {
             ? 'backup route while WARP recovers'
             : 'Tor control not found'
         }
+      />
+      <ToggleRow
+        label="Shared Burn List"
+        value={sharedBurnOn}
+        selected={selected === 'sharedBurn'}
+        hint="share/skip used-up exits across users"
       />
       <Text wrap="truncate-end">
         <Text color={selected === 'resetCache' ? 'claude' : undefined} dimColor={selected !== 'resetCache'}>

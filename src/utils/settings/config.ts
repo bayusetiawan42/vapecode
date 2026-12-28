@@ -227,6 +227,8 @@ export type GlobalConfig = {
   autoRotateToAvailableBucketProvider: boolean
   /** When WARP egress is exhausted, fall back to Tor as a safety net while WARP keeps mining for a usable block. */
   openhopTorFallback?: boolean
+  /** Share/skip used-up egress addresses with other OpenHop users today (openhop Turbo shared list). */
+  openhopSharedBurn?: boolean
   customApiKeyResponses?: {
     approved?: string[]
     rejected?: string[]
@@ -601,6 +603,7 @@ function createDefaultGlobalConfig(): GlobalConfig {
     openhopTurboMode: true,
     autoRotateToAvailableBucketProvider: true,
     openhopTorFallback: false,
+    openhopSharedBurn: true,
     editorMode: 'normal',
     autoCompactEnabled: true,
     showTurnDuration: true,
@@ -646,6 +649,7 @@ export const GLOBAL_CONFIG_KEYS = [
   'openhopTurboMode',
   'autoRotateToAvailableBucketProvider',
   'openhopTorFallback',
+  'openhopSharedBurn',
   'preferredNotifChannel',
   'shiftEnterKeyBindingInstalled',
   'editorMode',
