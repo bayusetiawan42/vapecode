@@ -20,6 +20,7 @@ import {
 import {
   consumeStandby,
   recordBlockRequest,
+  setActivityProvider,
   setCurrentBlockProvider,
   setIdentityProbe,
   setRotationHook,
@@ -305,6 +306,41 @@ let pendingFetches = 0
 
 function hasInFlightFetches(): boolean {
   return pendingFetches > 0 || activeFetches > 0
+}
+
+/**
+ * On-demand activity gate: background OpenHop work (pool refill, predictive
+ * standby prep, Tor safety miner) may only run while a real fetch is in
+ * flight (plus a short grace window). Without this, an idle-but-alive
+ * process keeps hopping the host-global WARP tunnel forever — observed as
+ * connect/disconnect churn breaking unrelated browsing. The foreground
+ * fetch path is never gated: a live request may always rotate on a real
+ * free-limit hit. `VAPECODE_OPENHOP_BACKGROUND=1` restores the old
+ * always-on background behavior; `VAPECODE_OPENHOP_IDLE_GRACE_MS` tunes
+ * the grace (0 = strict in-flight only).
+ */
+let lastFetchActivityAt = 0
+
+function markFetchActivity(): void {
+  lastFetchActivityAt = Date.now()
+}
+
+function backgroundEnabled(): boolean {
+  const raw = process.env.VAPECODE_OPENHOP_BACKGROUND?.trim().toLowerCase()
+  return raw === '1' || raw === 'true' || raw === 'yes' || raw === 'on'
+}
+
+function idleGraceMs(): number {
+  const raw = Number(process.env.VAPECODE_OPENHOP_IDLE_GRACE_MS)
+  if (Number.isFinite(raw) && raw >= 0) return Math.floor(raw)
+  return 2_000
+}
+
+function hasRecentFetchActivity(): boolean {
+  if (backgroundEnabled()) return true
+  if (hasInFlightFetches()) return true
+  if (lastFetchActivityAt === 0) return false
+  return Date.now() - lastFetchActivityAt < idleGraceMs()
 }
 let rotationPromise: Promise<boolean> | undefined
 /** Refcounted shared-rotation state: the underlying hop work is cancelled
@@ -1444,7 +1480,37 @@ function sanitizeForwardHeaders(
   return headers
 }
 
+/**
+ * Sync exit cleanup for background timers. `process.on('exit')` handlers run
+ * synchronously at exit, so this only clears timers — it cannot (and must
+ * not) await gateway/broker teardown. Registered once when the gateway
+ * first starts. This is what stops an exiting process from leaving armed
+ * refill/miner/predictive timers behind a still-living event loop.
+ */
+let exitCleanupRegistered = false
+function registerExitCleanup(): void {
+  if (exitCleanupRegistered) return
+  exitCleanupRegistered = true
+  try {
+    process.on('exit', () => {
+      try {
+        if (poolRefillTimer) clearTimeout(poolRefillTimer)
+      } catch {
+        // ignore
+      }
+      try {
+        if (torSafetyTimer) clearTimeout(torSafetyTimer)
+      } catch {
+        // ignore
+      }
+    })
+  } catch {
+    // ignore: cleanup is best effort
+  }
+}
+
 async function startGateway(): Promise<number> {
+  registerExitCleanup()
   if (gatewayServer && gatewayPort) return gatewayPort
   if (!gatewayStartPromise) {
     gatewayStartPromise = startGatewayServer().finally(() => {
@@ -1774,6 +1840,10 @@ export async function closeOpenHopGateway(): Promise<void> {
   if (poolRefillTimer) {
     clearTimeout(poolRefillTimer)
     poolRefillTimer = undefined
+  }
+  if (torSafetyTimer) {
+    clearTimeout(torSafetyTimer)
+    torSafetyTimer = undefined
   }
   await stopPredictiveLoop().catch(() => undefined)
   predictiveWired = false
@@ -2105,6 +2175,10 @@ function schedulePoolRefill(delayMs = 250): void {
     poolRefillTimer = setTimeout(() => {
       poolRefillTimer = undefined
       if (poolRefillInFlight) return
+      // On-demand gate: refill hops WARP up to MAX_REFILL_HOPS times, so it
+      // must never outlive the fetch that armed it. When idle, drop the
+      // refill entirely — the next rotation during a live fetch re-arms it.
+      if (!hasRecentFetchActivity()) return
       if (hasInFlightFetches()) {
         if (Date.now() < deadline) arm(500)
         return
@@ -2215,7 +2289,11 @@ function ensurePredictiveWired(): void {
       // A background standby prep must never hop WARP under an in-flight
       // request: the hop disconnects the tunnel at OS level and resets the
       // bystander fetch. The 429 path rotates on demand without this gate.
+      // On-demand gate: also never hop when idle — standby prep is only
+      // allowed while a fetch is recent (the predictive tick gates the
+      // same way; this is belt-and-braces for direct callers).
       if (hasInFlightFetches()) return Promise.resolve(false)
+      if (!hasRecentFetchActivity()) return Promise.resolve(false)
       // Standby prep is only justified by a REAL burn of the current block;
       // rotating speculatively on a healthy egress wastes a fresh address
       // and is exactly the self-inflicted churn the relay 502s come from.
@@ -2225,6 +2303,7 @@ function ensurePredictiveWired(): void {
     })
     setIdentityProbe(() => probeEgressIdentity().catch(() => undefined))
     setCurrentBlockProvider(() => lastEgressBlock)
+    setActivityProvider(() => hasRecentFetchActivity())
     startPredictiveLoop()
   } catch {
     predictiveWired = false
@@ -2388,7 +2467,9 @@ function scheduleTorSafetyMiner(delayMs = 2_000): void {
 /**
  * While Tor carries traffic, keep hunting for a usable WARP block. Runs
  * under the broker rotation lease (one hop at a time host-wide), only in
- * idle windows, and never while fetches are in flight. A candidate is
+ * the post-fetch grace window (recent activity, nothing in flight) — the
+ * on-demand gate in `hasRecentFetchActivity` — and never while fetches are
+ * in flight. A candidate is
  * usable when its trace block differs from the Tor/current block, is not
  * burned today, and WARP reports on — the same evidence the live rotation
  * loop accepts. (GET /models proves nothing here: upstream serves the
@@ -2398,6 +2479,12 @@ function scheduleTorSafetyMiner(delayMs = 2_000): void {
 async function runTorSafetyMiner(): Promise<void> {
   if (torSafetyMinerInFlight) return
   if (activeTransport !== 'tor') return
+  // On-demand gate: the miner hops WARP every round. Its window is the
+  // post-fetch grace (recent activity, nothing in flight): a fetch must be
+  // the cause. When nothing is recent, stop entirely instead of
+  // rescheduling — the next live fetch (openHopFetchInner entry) or a
+  // fresh safety-net activation re-arms it.
+  if (!hasRecentFetchActivity()) return
   if (hasInFlightFetches()) {
     scheduleTorSafetyMiner(1_000)
     return
@@ -2443,8 +2530,10 @@ async function runTorSafetyMiner(): Promise<void> {
     }
   } finally {
     torSafetyMinerInFlight = false
-    // Keep hunting until WARP is usable again (or Tor stops being active).
-    if (!flipped && activeTransport === 'tor') {
+    // Keep hunting until WARP is usable again (or Tor stops being active)
+    // — but only while fetches are recent; an idle miner must not hop WARP
+    // forever. The next live fetch re-arms via openHopFetchInner.
+    if (!flipped && activeTransport === 'tor' && hasRecentFetchActivity()) {
       scheduleTorSafetyMiner(3_000)
     }
   }
@@ -3290,11 +3379,13 @@ function trackActiveResponse(response: Response): Response {
     return response
   }
   activeFetches += 1
+  markFetchActivity()
   let released = false
   const release = () => {
     if (released) return
     released = true
     activeFetches = Math.max(0, activeFetches - 1)
+    markFetchActivity()
   }
   if (!response.body) {
     release()
@@ -3347,10 +3438,12 @@ export async function openHopFetch(
     return fetch(input, rest)
   }
   pendingFetches += 1
+  markFetchActivity()
   try {
     return await openHopFetchInner(input, init)
   } finally {
     pendingFetches = Math.max(0, pendingFetches - 1)
+    markFetchActivity()
   }
 }
 
@@ -3359,6 +3452,9 @@ async function openHopFetchInner(
   init?: OpenHopFetchInit,
 ): Promise<Response> {
   ensurePredictiveWired()
+  // A live fetch is the only thing allowed to (re)arm background work:
+  // resume the Tor safety miner hunt while this request is in flight.
+  if (activeTransport === 'tor') scheduleTorSafetyMiner()
   // Check the daily unburn boundary on every request, but never await the
   // maintenance work: expired ledger entries are already treated as fresh
   // by the time-based predicates, and the sweep only makes that durable

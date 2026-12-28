@@ -168,4 +168,9 @@ try {
   delete process.env.VAPECODE_OPENHOP_MAX_ROTATIONS
   delete process.env.VAPECODE_OPENHOP_PROBE
   rmSync(tempRoot, { recursive: true, force: true })
+  // Explicit exit: egress.ts arms unref'd background timers (pool refill,
+  // predictive loop) and a gateway listener. Without this the test process
+  // can linger as an idle zombie that keeps hopping WARP after the suite
+  // has passed (observed live: a PID survived >1 day doing exactly that).
+  process.exit(0)
 }

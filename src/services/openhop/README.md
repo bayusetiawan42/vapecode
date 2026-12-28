@@ -15,6 +15,8 @@ OpenHop is Vapecode's local egress gateway (`src/services/openhop/`, about 8,200
 
 All of it sits behind one gate: `src/services/provider/route/transport.ts:14`. Only requests with `free && freeEligible` enter `openHopFetch` — including free models sent with the `/connect` account token (phase 5), which still route through the gateway even though their quota follows the account, not the address. Everything else uses plain `fetch`.
 
+**On-demand only (the background loops are gated).** Pool refill, predictive standby prep, and the Tor safety miner used to hop the host-global WARP tunnel on their own timers while a session sat idle — observed as connect/disconnect churn breaking unrelated browsing, and as a zombie test process hopping for a day. They now run only while a fetch is in flight or within a short post-fetch grace window (`hasRecentFetchActivity` in `egress.ts`, default grace 2 s, `VAPECODE_OPENHOP_IDLE_GRACE_MS`, `0` = strict in-flight only) and are re-armed by the next live fetch; `VAPECODE_OPENHOP_BACKGROUND=1` restores always-on background behavior. Foreground rotation caused by a live request (including Turbo) is never gated. OpenHop timers are also cleared on process exit and `closeOpenHopGateway()` runs from graceful shutdown, so an exiting session never leaves hops armed behind it.
+
 ## Why it is being retired
 
 OpenHop is not ending because the code broke. It is ending because the business assumption underneath it was pulled from above.

@@ -289,6 +289,25 @@ export function setCurrentBlockProvider(fn: CurrentBlockProvider | undefined): v
   currentBlockProvider = fn
 }
 
+/** On-demand activity predicate: when it returns false the loop must not hop. */
+export type ActivityProvider = () => boolean
+let activityProvider: ActivityProvider | undefined
+
+export function setActivityProvider(fn: ActivityProvider | undefined): void {
+  activityProvider = fn
+}
+
+function hasActivity(): boolean {
+  try {
+    // No provider wired (tests/tools importing this module directly):
+    // fail open to the legacy always-on behavior.
+    if (!activityProvider) return true
+    return activityProvider()
+  } catch {
+    return true
+  }
+}
+
 /**
  * Probe the current identity; if its block is near the estimated limit (or
  * `force` is set), rotate via the injected hook and probe again, storing the
@@ -298,6 +317,10 @@ export function setCurrentBlockProvider(fn: CurrentBlockProvider | undefined): v
 export async function prepareStandby(options: { force?: boolean } = {}): Promise<StandbyIdentity | undefined> {
   try {
     if (!rotationHook || !identityProbe) return undefined
+    // On-demand gate FIRST: identity probes open SOCKS connects, so even a
+    // probe-only idle pass would churn the egress. A forced prep during a
+    // live fetch still passes via the activity provider.
+    if (!hasActivity()) return undefined
     let before: EgressIdentity | undefined
     try {
       before = await identityProbe()
@@ -405,6 +428,9 @@ function predictiveTick(): void {
   loopBusy = true
   void (async () => {
     try {
+      // On-demand gate: standby prep hops WARP, so it must never run while
+      // no fetch is recent. The interval itself is a cheap timestamp check.
+      if (!hasActivity()) return
       if (getStandby()) return
       let raw: string | undefined
       try {

@@ -251,11 +251,21 @@ try {
         'traffic must ride Tor after WARP rotation gives up',
       )
       // Miner phase: the next WARP hop lands on a fresh usable block.
+      // On-demand gate: the miner only hunts in the post-fetch grace window
+      // (recent fetch, nothing in flight) — an idle process must never hop
+      // WARP on its own timers. A short live fetch (riding Tor) re-arms it,
+      // the miner hops during the grace that follows, and flips back.
+      process.env.VAPECODE_OPENHOP_IDLE_GRACE_MS = '30000'
       sandbox.flipEgressOnNextHop(() => sandbox.setEgress({ ip: warpFresh, warp: 'on' }))
+      sandbox.sequence('miner resume', [{ status: 200 }])
+      const minerFetch = post('miner resume')
       await sandbox.waitFor(
         () => egress.getOpenHopStats().activeTransport === 'warp',
         { timeoutMs: 15000, label: 'flip back to WARP after miner finds usable block' },
       )
+      const minerResponse = await minerFetch
+      await minerResponse.text()
+      delete process.env.VAPECODE_OPENHOP_IDLE_GRACE_MS
       assert.equal(
         egress.getOpenHopStats().lastEgressBlock,
         identity.normalizeEgressBlock(warpFresh),

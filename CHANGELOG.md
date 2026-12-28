@@ -12,6 +12,8 @@ scripts/release/extract-release-notes.mjs for GitHub release notes.
 
 ## Unreleased
 
+- fix(openhop): background work is now on-demand only — pool refill, predictive standby prep, and the Tor safety miner no longer hop WARP while no fetch is recent (they run only in flight / in a short post-fetch grace, `VAPECODE_OPENHOP_IDLE_GRACE_MS`; `VAPECODE_OPENHOP_BACKGROUND=1` restores always-on), OpenHop timers are torn down on graceful exit, and graceful shutdown closes the gateway — an idle session can no longer churn the host WARP tunnel
+
 ## 0.5.23
 
 - feat(ui): the `?` shortcut palette now lists `ctrl+l` to redraw the screen and `ctrl+shift+z` to toggle zen mode (both resolved live from keybindings, so rebinding shows through)

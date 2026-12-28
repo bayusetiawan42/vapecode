@@ -510,6 +510,18 @@ export async function gracefulShutdown(
     // Ignore analytics shutdown errors
   }
 
+  // Stop OpenHop background timers (pool refill, predictive loop, Tor safety
+  // miner) so an exiting session never leaves WARP hops armed behind it.
+  // Best-effort and dynamically imported: OpenHop must never block exit.
+  try {
+    const { closeOpenHopGateway } = await import(
+      '../services/openhop/egress.js'
+    )
+    await Promise.race([closeOpenHopGateway(), sleep(1_000)])
+  } catch {
+    // Ignore OpenHop shutdown errors
+  }
+
   if (options?.finalMessage) {
     try {
       // eslint-disable-next-line custom-rules/no-sync-fs -- must flush before forceExit
