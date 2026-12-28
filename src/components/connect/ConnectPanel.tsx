@@ -452,10 +452,7 @@ export function ConnectPanel({
               {exitState.pending ? (
                 <Text>Press {exitState.keyName} again to exit</Text>
               ) : (
-                <>
-                  <KeyboardShortcutHint shortcut="←" action="back" />
-                  <KeyboardShortcutHint shortcut="Esc" action="back" />
-                </>
+                <KeyboardShortcutHint shortcut="←/Esc" action="back" />
               )}
               {!exitState.pending && <KeyboardShortcutHint shortcut="Ctrl-C" action="exit" />}
             </Byline>

@@ -676,7 +676,7 @@ export function ModelPicker({
                 fallback="Esc"
                 description={onModelStep ? 'back' : 'exit'}
               />
-              {onModelStep && !focusedSupportsEffort && (
+              {modelStepWantsBack && (
                 <KeyboardShortcutHint shortcut="←" action="back" />
               )}
             </Byline>
