@@ -24,7 +24,12 @@ import { isSharedBurnEnabled } from '../../services/openhop/sharedBurn.js'
 import { pacingEnabled } from '../../services/openhop/telemetry.js'
 import { isWarpKeeperEnabled } from '../../services/openhop/warpKeeper.js'
 import { isCleanEndpointEnabled } from '../../services/openhop/cleanEndpoint.js'
-import { saveGlobalConfig } from '../../utils/settings/config.js'
+import {
+  getWireguardSnapshot,
+  listWireguardProfiles,
+  selectedWireguardProfile,
+} from '../../services/openhop/wireguard.js'
+import { getGlobalConfig, saveGlobalConfig } from '../../utils/settings/config.js'
 import { useAppState, useSetAppState } from '../../state/AppState.js'
 import type { LocalJSXCommandContext, LocalJSXCommandOnDone } from '../../types/command.js'
 import {
@@ -58,6 +63,9 @@ function formatAge(at: number | undefined, now: number): string {
 function modeLabel(mode: OpenHopStats['rotationMode']): string {
   if (mode === 'warp') return 'WARP'
   if (mode === 'tor') return 'Tor'
+  if (mode === 'vpn') return 'VPN'
+  if (mode === 'custom') return 'Custom proxy'
+  if (mode === 'wireguard') return 'WireGuard'
   return 'Off'
 }
 
@@ -80,6 +88,21 @@ function humanStatus(stats: OpenHopStats): { text: string; color: keyof Theme } 
   }
   if (stats.rotationMode === 'tor') {
     return { text: 'Connected via Tor', color: 'success' }
+  }
+  if (stats.rotationMode === 'vpn') {
+    return { text: `Connected via VPN (${stats.proxyAddress ?? 'adapter'})`, color: 'success' }
+  }
+  if (stats.rotationMode === 'custom') {
+    return { text: `Connected via custom proxy (${stats.proxyAddress ?? 'proxy'})`, color: 'success' }
+  }
+  if (stats.rotationMode === 'wireguard') {
+    const wireguard = getWireguardSnapshot()
+    return {
+      text: wireguard.profile
+        ? `Connected via WireGuard (${wireguard.profile})`
+        : 'WireGuard mode: no profile selected',
+      color: wireguard.profile ? 'success' : 'warning',
+    }
   }
   if (stats.lastGiveupReason) {
     return { text: 'All routes hit the free limit. Try again shortly', color: 'error' }
@@ -254,6 +277,14 @@ function OpenHopStatsTab(): React.ReactNode {
           color={stats.warpKeeperConnected === false ? 'warning' : undefined}
         />
         <Stat
+          label="WireGuard"
+          value={(() => {
+            const wg = getWireguardSnapshot()
+            if (wg.profiles === 0) return 'no profiles (put .conf files in ~/.vapecode/wireguard/profiles)'
+            return `${wg.profile ?? 'none selected'} · ${wg.profiles} profile${wg.profiles === 1 ? '' : 's'}${wg.available ? ' · running' : ''}`
+          })()}
+        />
+        <Stat
           label="Clean endpoint"
           value={
             !stats.cleanEndpointEnabled
@@ -330,8 +361,28 @@ function OpenHopStatsTab(): React.ReactNode {
   )
 }
 
-type ToggleTarget = 'turbo' | 'torFallback' | 'sharedBurn' | 'pacing' | 'warpKeeper' | 'cleanEndpoint' | 'resetCache'
-const TOGGLE_ORDER: ToggleTarget[] = ['turbo', 'torFallback', 'sharedBurn', 'pacing', 'warpKeeper', 'cleanEndpoint', 'resetCache']
+type ToggleTarget =
+  | 'turbo'
+  | 'torFallback'
+  | 'sharedBurn'
+  | 'pacing'
+  | 'warpKeeper'
+  | 'cleanEndpoint'
+  | 'egressMode'
+  | 'wgProfile'
+  | 'resetCache'
+const TOGGLE_ORDER: ToggleTarget[] = [
+  'turbo',
+  'torFallback',
+  'sharedBurn',
+  'pacing',
+  'warpKeeper',
+  'cleanEndpoint',
+  'egressMode',
+  'wgProfile',
+  'resetCache',
+]
+const EGRESS_MODE_CYCLE = ['auto', 'warp', 'tor', 'vpn', 'custom', 'wireguard'] as const
 
 function ToggleRow({
   label,
@@ -386,6 +437,12 @@ function OpenHopConfigTab(): React.ReactNode {
   const cleanEndpointOn = isCleanEndpointEnabled()
   const stats = getOpenHopStats()
   const torAvailable = Boolean(stats.torControlAddress)
+  let egressModeSetting = 'auto'
+  try {
+    egressModeSetting = getGlobalConfig().openhopEgressMode ?? 'auto'
+  } catch {
+    egressModeSetting = 'auto'
+  }
 
   const applyToggle = useCallback(
     (target: ToggleTarget) => {
@@ -451,9 +508,53 @@ function OpenHopConfigTab(): React.ReactNode {
             ? 'Clean endpoint on: if WARP repair fails, the fastest reachable Cloudflare entry point is used.'
             : 'Clean endpoint off: WARP keeps its normal entry point.',
         })
+      } else if (target === 'egressMode') {
+        const index = EGRESS_MODE_CYCLE.indexOf(
+          egressModeSetting as (typeof EGRESS_MODE_CYCLE)[number],
+        )
+        const next = EGRESS_MODE_CYCLE[(index + 1) % EGRESS_MODE_CYCLE.length]
+        saveGlobalConfig(current => ({ ...current, openhopEgressMode: next }))
+        setMessage({
+          color: 'suggestion',
+          text:
+            next === 'vpn'
+              ? 'Egress mode vpn: traffic binds to your VPN adapter; connect the VPN (or set openhopVpnAddress).'
+              : next === 'custom'
+                ? 'Egress mode custom: set openhopCustomProxy or VAPECODE_OPENHOP_CUSTOM_PROXY to your SOCKS proxy list.'
+                : next === 'wireguard'
+                  ? 'Egress mode wireguard: put .conf files in ~/.vapecode/wireguard/profiles and install wireproxy.'
+                  : `Egress mode: ${next}.`,
+        })
+      } else if (target === 'wgProfile') {
+        const profiles = listWireguardProfiles()
+        if (profiles.length === 0) {
+          setMessage({
+            color: 'warning',
+            text: 'No WireGuard profiles found. Put .conf files in ~/.vapecode/wireguard/profiles.',
+          })
+          return
+        }
+        const currentName = selectedWireguardProfile()?.name
+        const index = profiles.findIndex(profile => profile.name === currentName)
+        const next = profiles[(index + 1) % profiles.length]
+        saveGlobalConfig(current => ({ ...current, openhopWireguardProfile: next.name }))
+        setMessage({
+          color: 'suggestion',
+          text: `WireGuard profile: ${next.name}.`,
+        })
       }
     },
-    [cleanEndpointOn, pacingOn, setAppState, sharedBurnOn, torAvailable, torFallbackOn, turboOn, warpKeeperOn],
+    [
+      cleanEndpointOn,
+      egressModeSetting,
+      pacingOn,
+      setAppState,
+      sharedBurnOn,
+      torAvailable,
+      torFallbackOn,
+      turboOn,
+      warpKeeperOn,
+    ],
   )
 
   useInput((input, key, event) => {
@@ -552,6 +653,40 @@ function OpenHopConfigTab(): React.ReactNode {
         hint="alternate entry point when WARP is blocked"
       />
       <Text wrap="truncate-end">
+        <Text color={selected === 'egressMode' ? 'claude' : undefined} dimColor={selected !== 'egressMode'}>
+          {selected === 'egressMode' ? '▸ ' : '  '}
+        </Text>
+        <Text
+          bold={selected === 'egressMode'}
+          color={selected === 'egressMode' ? 'claude' : undefined}
+          dimColor={selected !== 'egressMode'}
+        >
+          {'Egress mode:'.padEnd(LABEL_WIDTH - 2)}
+        </Text>
+        <Text dimColor={selected !== 'egressMode'}>
+          {`${egressModeSetting} (now ${modeLabel(stats.rotationMode)}) · space to cycle`}
+        </Text>
+      </Text>
+      <Text wrap="truncate-end">
+        <Text color={selected === 'wgProfile' ? 'claude' : undefined} dimColor={selected !== 'wgProfile'}>
+          {selected === 'wgProfile' ? '▸ ' : '  '}
+        </Text>
+        <Text
+          bold={selected === 'wgProfile'}
+          color={selected === 'wgProfile' ? 'claude' : undefined}
+          dimColor={selected !== 'wgProfile'}
+        >
+          {'WireGuard profile:'.padEnd(LABEL_WIDTH - 2)}
+        </Text>
+        <Text dimColor={selected !== 'wgProfile'}>
+          {(() => {
+            const profiles = listWireguardProfiles()
+            if (profiles.length === 0) return 'no profiles · space to check'
+            return `${selectedWireguardProfile()?.name ?? 'auto'} (${profiles.length}) · space to cycle`
+          })()}
+        </Text>
+      </Text>
+      <Text wrap="truncate-end">
         <Text color={selected === 'resetCache' ? 'claude' : undefined} dimColor={selected !== 'resetCache'}>
           {selected === 'resetCache' ? '▸ ' : '  '}
         </Text>
@@ -571,6 +706,7 @@ function OpenHopConfigTab(): React.ReactNode {
       </Text>
       <Spacer />
       <Text dimColor>Tor fallback needs a running Tor client with its control port configured.</Text>
+      <Text dimColor>VPN mode binds to the VPN adapter; custom mode uses openhopCustomProxy/VAPECODE_OPENHOP_CUSTOM_PROXY.</Text>
       <Text dimColor>Reset affects all running Vapecode sessions, not just this one.</Text>
       {message ? (
         <Box marginTop={1}>

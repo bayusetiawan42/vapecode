@@ -9,6 +9,7 @@ import { isPidAlive } from './fileLock.js'
 import { readManagedTorPid } from './torManager.js'
 import { isWarpKeeperEnabled } from './warpKeeper.js'
 import { isCleanEndpointEnabled, getCleanEndpointSnapshot } from './cleanEndpoint.js'
+import { resolveVpnBindAddress } from './vpn.js'
 
 /**
  * `vapecode openhop doctor`: health check for the OpenHop egress stack —
@@ -95,7 +96,16 @@ export async function runOpenHopDoctor(
   }
 
   // 3. Egress proxy reachability
-  if (stats.enabled && stats.proxyAddress && stats.rotationMode !== 'none') {
+  if (stats.enabled && stats.proxyAddress && stats.proxyAddress.startsWith('vpn://')) {
+    const bind = await resolveVpnBindAddress()
+    checks.push({
+      name: 'Egress proxy',
+      status: bind ? 'ok' : 'fail',
+      detail: bind
+        ? `VPN mode bound to ${bind} (adapter address)`
+        : 'VPN mode: no VPN adapter address found (connect the VPN or set VAPECODE_OPENHOP_VPN_ADDRESS)',
+    })
+  } else if (stats.enabled && stats.proxyAddress && stats.rotationMode !== 'none') {
     const { host, port } = parseHostPort(stats.proxyAddress, 40000)
     const reachable = await probeTcp(host, port, probeMs)
     checks.push({

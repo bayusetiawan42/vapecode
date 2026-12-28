@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
+import net from 'node:net'
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { openHopStateDir } from './identity.js'
@@ -447,6 +448,15 @@ function routeFlags(proxyAddress?: string): string[] | undefined {
     ''
   ).trim()
   if (!proxy) return undefined
+  // VPN mode: the exit is the VPN itself; curl binds to the adapter address
+  // when one is known and avoids any proxy.
+  if (proxy.startsWith('vpn://')) {
+    const bind = proxy.slice('vpn://'.length).trim()
+    if (bind && bind !== 'auto' && net.isIP(bind) !== 0) {
+      return ['--interface', bind, '--noproxy', '*']
+    }
+    return ['--noproxy', '*']
+  }
   // Always through the exit (the service verifies the source address against
   // the reported hash). `--noproxy ""` overrides any NO_PROXY env for curl.
   return ['-x', `socks5h://${proxy}`, '--noproxy', '']

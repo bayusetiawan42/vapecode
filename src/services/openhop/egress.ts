@@ -14,6 +14,8 @@ import { isSharedBurnEnabled, noteSharedBurnSkip, reportSharedBurnHit, resetShar
 import { getWarpKeeperSnapshot, isWarpKeeperEnabled, runWarpKeeperCheck } from './warpKeeper.js'
 import { getCleanEndpointSnapshot } from './cleanEndpoint.js'
 import { applySharedBurnTorExclusions, getTorExcludeLastResult } from './torManager.js'
+import { resolveVpnBindAddress, vpnAddressOverride } from './vpn.js'
+import { ensureWireguardProxy, rotateWireguardProfile, wireguardProxyAddress } from './wireguard.js'
 import {
   paceForBlock,
   pacingEnabled,
@@ -152,7 +154,7 @@ export interface OpenHopStats {
   gatewayUrl?: string
   gatewayPort?: number
   startedAt: number
-  rotationMode: 'warp' | 'tor' | 'none'
+  rotationMode: 'warp' | 'tor' | 'vpn' | 'custom' | 'wireguard' | 'none'
   /** Transport traffic currently rides (Tor safety net state). */
   activeTransport?: 'warp' | 'tor'
   proxyAddress?: string
@@ -438,11 +440,25 @@ function defaultWarpSocks(): string {
   return process.env.VAPECODE_OPENHOP_WARP_SOCKS?.trim() || DEFAULT_WARP_SOCKS
 }
 
-function explicitRotationMode(): 'warp' | 'tor' | 'none' | undefined {
+type RotationMode = 'warp' | 'tor' | 'vpn' | 'custom' | 'wireguard' | 'none'
+
+function explicitRotationMode(): RotationMode | undefined {
   const explicit = process.env.VAPECODE_OPENHOP_ROTATION?.trim().toLowerCase()
-  if (explicit === 'tor' || explicit === 'warp' || explicit === 'none') return explicit
+  if (
+    explicit === 'tor' ||
+    explicit === 'warp' ||
+    explicit === 'vpn' ||
+    explicit === 'custom' ||
+    explicit === 'wireguard' ||
+    explicit === 'none'
+  ) {
+    return explicit
+  }
   if (explicit === 'off' || explicit === 'disabled' || explicit === 'false') return 'none'
   if (process.env.VAPECODE_OPENHOP_TOR_CONTROL?.trim()) return 'tor'
+  const configured = configuredEgressMode()
+  if (configured) return configured
+  if (customProxyAddresses().length > 0) return 'custom'
   return undefined
 }
 
@@ -479,7 +495,65 @@ function effectiveTransport(): 'warp' | 'tor' {
   return activeTransport
 }
 
+function customProxyAddresses(): string[] {
+  let raw = process.env.VAPECODE_OPENHOP_CUSTOM_PROXY?.trim()
+  if (!raw) {
+    try {
+      raw = getGlobalConfig().openhopCustomProxy?.trim()
+    } catch {
+      raw = undefined
+    }
+  }
+  return (raw ?? '')
+    .split(',')
+    .map(entry => entry.trim())
+    .filter(Boolean)
+}
+
+function configuredEgressMode():
+  | 'warp'
+  | 'tor'
+  | 'vpn'
+  | 'custom'
+  | 'wireguard'
+  | 'none'
+  | undefined {
+  let raw = process.env.VAPECODE_OPENHOP_EGRESS_MODE?.trim().toLowerCase()
+  if (!raw) {
+    try {
+      raw = getGlobalConfig().openhopEgressMode?.trim().toLowerCase()
+    } catch {
+      raw = undefined
+    }
+  }
+  if (
+    raw === 'warp' ||
+    raw === 'tor' ||
+    raw === 'vpn' ||
+    raw === 'custom' ||
+    raw === 'wireguard' ||
+    raw === 'none'
+  ) {
+    return raw
+  }
+  return undefined
+}
+
+function vpnProxyAddress(): string {
+  const hint = vpnAddressOverride() || 'auto'
+  return `vpn://${hint}`
+}
+
 export function resolveEgressProxyAddresses(): string[] {
+  if (!isOpenHopDisabled()) {
+    const mode = rotationMode()
+    if (mode === 'custom') {
+      const custom = customProxyAddresses()
+      if (custom.length > 0) return custom
+    }
+    if (mode === 'vpn') return [vpnProxyAddress()]
+    if (mode === 'wireguard') return [wireguardProxyAddress()]
+  }
   const explicit = explicitProxyAddress()
   if (explicit) {
     const list = explicit
@@ -688,10 +762,15 @@ async function connectDirect(
   host: string,
   port: number,
   signal?: AbortSignal,
+  options?: { localAddress?: string },
 ): Promise<net.Socket> {
   if (signal?.aborted) throw abortReason(signal)
   return await new Promise((resolve, reject) => {
-    const socket = net.connect({ host, port })
+    const socket = net.connect({
+      host,
+      port,
+      ...(options?.localAddress ? { localAddress: options.localAddress } : {}),
+    })
     let settled = false
     let timer: ReturnType<typeof setTimeout> | undefined
     const cleanup = () => {
@@ -859,12 +938,18 @@ async function warpIsAvailable(
 function hasExplicitEgressProxy(): boolean {
   if (explicitProxyAddress()) return true
   const mode = explicitRotationMode()
-  return mode === 'warp' || mode === 'tor'
+  return (
+    mode === 'warp' ||
+    mode === 'tor' ||
+    mode === 'vpn' ||
+    mode === 'custom' ||
+    mode === 'wireguard'
+  )
 }
 
 function canRepairWarpProxy(proxyAddress: string): boolean {
   if (isOpenHopDisabled()) return false
-  if (rotationMode() === 'tor') return false
+  if (rotationMode() !== 'warp') return false
   if (explicitProxyAddress()) return false
   if (proxyAddress !== defaultWarpSocks()) return false
   return Boolean(findWarpCli())
@@ -1049,6 +1134,26 @@ async function connectEgress(
   forceProxy = false,
 ): Promise<net.Socket> {
   throwIfAborted(signal)
+  // VPN mode binds the outbound socket to the VPN adapter address: traffic
+  // leaves through the VPN without changing any system route. No proxy hop.
+  if (!isOpenHopDisabled() && rotationMode() === 'vpn') {
+    const bindAddress = await resolveVpnBindAddress()
+    if (!bindAddress) {
+      hopStats.proxyFailures += 1
+      recordEvent('proxy', 'VPN mode: no VPN adapter address found — refusing direct egress')
+      throw new Error(
+        `Egress proxy ${vpnProxyAddress()} is unavailable: no VPN adapter address found (connect the VPN or set VAPECODE_OPENHOP_VPN_ADDRESS)`,
+      )
+    }
+    const socket = await connectDirect(host, port, signal, { localAddress: bindAddress })
+    hopStats.proxyConnections += 1
+    return trackUpstream(socket)
+  }
+  // WireGuard mode rides wireproxy's local SOCKS5 listener: make sure the
+  // selected profile's wireproxy is running before probing the proxy port.
+  if (!isOpenHopDisabled() && rotationMode() === 'wireguard') {
+    await ensureWireguardProxy().catch(() => undefined)
+  }
   let proxyAddress = selectedProxyAddress()
   const failClosed = forceProxy || hasExplicitEgressProxy() || isOpenCodeHost(host)
   let proxyAvailable = false
@@ -1959,14 +2064,16 @@ async function waitForEgressProxy(
   return false
 }
 
-function rotationMode(): 'warp' | 'tor' | 'none' {
+function rotationMode(): RotationMode {
   const explicit = explicitRotationMode()
+  if (explicit === 'vpn' || explicit === 'custom' || explicit === 'wireguard') return explicit
   // A ROTATION env choice always wins. The TOR_CONTROL-implied 'tor' only
   // counts as a choice when the safety net is not eligible (no fallback,
   // or WARP not installed) — otherwise TOR_CONTROL merely means "Tor is
   // available as the safety net".
   const rotationEnvChosen = Boolean(process.env.VAPECODE_OPENHOP_ROTATION?.trim())
-  if (explicit && (rotationEnvChosen || !safetyNetEligible())) return explicit
+  const configuredChosen = configuredEgressMode() !== undefined
+  if (explicit && (rotationEnvChosen || configuredChosen || !safetyNetEligible())) return explicit
   if (explicit === 'none') return 'none'
   const explicitAddress = explicitProxyAddress()
   if (explicitAddress) {
@@ -1996,7 +2103,35 @@ async function hopWarp(): Promise<{ ok: boolean; output: string }> {
   return full.ok ? full : { ok: false, output: full.output || fast.output }
 }
 
-async function performEgressHop(mode: 'warp' | 'tor'): Promise<{ ok: boolean; output: string }> {
+async function performEgressHop(mode: RotationMode): Promise<{ ok: boolean; output: string }> {
+  if (mode === 'none') return { ok: false, output: 'rotation is disabled' }
+  if (mode === 'vpn') {
+    const bindAddress = await resolveVpnBindAddress()
+    if (!bindAddress) {
+      return { ok: false, output: 'VPN mode: no VPN adapter address found' }
+    }
+    // The VPN app has no changing API for every client: wait for the user to
+    // switch server; the caller probes the new IP and retries within budget.
+    return {
+      ok: true,
+      output: `VPN: waiting for the exit address to change (switch server in the VPN app; bound to ${bindAddress})`,
+    }
+  }
+  if (mode === 'custom') {
+    const list = customProxyAddresses()
+    if (list.length === 0) return { ok: false, output: 'custom proxy mode: no proxy configured' }
+    if (list.length > 1) proxyRoundRobin = (proxyRoundRobin + 1) % list.length
+    return { ok: true, output: `custom proxy: switched to ${list[proxyRoundRobin % list.length]}` }
+  }
+  if (mode === 'wireguard') {
+    const result = await rotateWireguardProfile()
+    return {
+      ok: result.ok,
+      output: result.ok
+        ? `WireGuard: switched to profile ${result.profile} (${result.output})`
+        : result.output,
+    }
+  }
   const primary = mode === 'tor' ? await hopTorOnce() : await hopWarp()
   if (primary.ok) return primary
   const fallbackMode: 'warp' | 'tor' = mode === 'tor' ? 'warp' : 'tor'
@@ -2229,12 +2364,14 @@ function scheduleTorSharedExclusions(): void {
 function scheduleSharedBurnSync(): void {
   if (!isSharedBurnEnabled() || sharedBurnSyncInFlight) return
   const mode = rotationMode()
-  if (mode !== 'warp' && mode !== 'tor') return
+  if (mode !== 'warp' && mode !== 'tor' && mode !== 'vpn' && mode !== 'wireguard') return
   const now = Date.now()
   if (now - sharedBurnScheduledAt < SHARED_BURN_SCHEDULE_INTERVAL_MS) return
   sharedBurnScheduledAt = now
   sharedBurnSyncInFlight = true
-  void sharedBurnSync(mode, selectedProxyAddress())
+  // WireGuard is a VPN exit for the service; the shared protocol uses 'vpn'.
+  const syncMode = mode === 'wireguard' ? 'vpn' : mode
+  void sharedBurnSync(syncMode, selectedProxyAddress())
     .then(synced => {
       if (synced) scheduleTorSharedExclusions()
       return synced
@@ -2916,7 +3053,10 @@ async function rotateForFreeLimit(
             break
           }
           const proxyAddress = selectedProxyAddress()
-          let ready = await waitForEgressProxy(proxyAddress)
+          let ready =
+            mode === 'vpn'
+              ? (await resolveVpnBindAddress()) !== undefined
+              : await waitForEgressProxy(proxyAddress)
           if (!ready) {
             // warp-cli reporting Connected (hop.ok) does not mean the local
             // SOCKS proxy accepts connections again; say exactly that instead
@@ -4001,11 +4141,15 @@ async function openHopFetchInner(
     if (
       confirmedBurn &&
       switchBlock &&
-      (sharedMode === 'warp' || sharedMode === 'tor') &&
+      (sharedMode === 'warp' ||
+        sharedMode === 'tor' ||
+        sharedMode === 'vpn' ||
+        sharedMode === 'wireguard') &&
       isSharedBurnEnabled()
     ) {
+      const reportMode = sharedMode === 'wireguard' ? 'vpn' : sharedMode
       const [sharedOk, sharedWhy] = await raceWithAbort(
-        reportSharedBurnHit(sharedMode, switchBlock, selectedProxyAddress()),
+        reportSharedBurnHit(reportMode, switchBlock, selectedProxyAddress()),
         signal,
       ).catch((): [boolean, string] => [false, 'aborted'])
       recordEvent(

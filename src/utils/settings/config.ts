@@ -235,6 +235,14 @@ export type GlobalConfig = {
   openhopWarpKeeper?: boolean
   /** When normal WARP repair fails, switch to the fastest reachable clean Cloudflare endpoint (on by default). */
   openhopCleanEndpoint?: boolean
+  /** OpenHop egress mode: auto (default), warp, tor, vpn, custom, wireguard, or none. */
+  openhopEgressMode?: 'auto' | 'warp' | 'tor' | 'vpn' | 'custom' | 'wireguard' | 'none'
+  /** Comma-separated SOCKS proxy addresses used by the custom egress mode. */
+  openhopCustomProxy?: string
+  /** Local address to bind sockets to in vpn egress mode (empty = detect VPN adapter). */
+  openhopVpnAddress?: string
+  /** WireGuard profile name (file without .conf) used by wireguard egress mode. */
+  openhopWireguardProfile?: string
   customApiKeyResponses?: {
     approved?: string[]
     rejected?: string[]
@@ -613,6 +621,10 @@ function createDefaultGlobalConfig(): GlobalConfig {
     openhopPacing: true,
     openhopWarpKeeper: true,
     openhopCleanEndpoint: true,
+    openhopEgressMode: 'auto',
+    openhopCustomProxy: '',
+    openhopVpnAddress: '',
+    openhopWireguardProfile: '',
     editorMode: 'normal',
     autoCompactEnabled: true,
     showTurnDuration: true,
@@ -662,6 +674,10 @@ export const GLOBAL_CONFIG_KEYS = [
   'openhopPacing',
   'openhopWarpKeeper',
   'openhopCleanEndpoint',
+  'openhopEgressMode',
+  'openhopCustomProxy',
+  'openhopVpnAddress',
+  'openhopWireguardProfile',
   'preferredNotifChannel',
   'shiftEnterKeyBindingInstalled',
   'editorMode',

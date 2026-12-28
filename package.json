@@ -32,6 +32,8 @@
     "test:clean-endpoint": "bun scripts/tests/test-openhop-clean-endpoint.mts",
     "test:tor-prefilter": "bun scripts/tests/test-openhop-tor-prefilter.mts",
     "test:doctor": "bun scripts/tests/test-openhop-doctor.mts",
+    "test:vpn-custom": "bun scripts/tests/test-openhop-vpn-custom.mts",
+    "test:wireguard": "bun scripts/tests/test-openhop-wireguard.mts",
     "test:quota": "bun scripts/tests/test-free-quota.mts",
     "test:e2e": "bun scripts/tests/test-cli-mock.mjs",
     "test:auto": "bun --feature=TRANSCRIPT_CLASSIFIER scripts/tests/test-auto-mode.mts",
