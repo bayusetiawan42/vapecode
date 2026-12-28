@@ -16,6 +16,8 @@ const { resolveInitialConnectStep } = await import(
 )
 
 const panelSource = read('src/components/connect/ConnectPanel.tsx')
+const helpMenuSource = read('src/components/PromptInput/PromptInputHelpMenu.tsx')
+const bindingsSource = read('src/keybindings/defaultBindings.ts')
 const pickerSource = read('src/components/ModelPicker.tsx')
 const modelCommandSource = read('src/commands/model/model.tsx')
 const connectCommandSource = read('src/commands/connect/connect.tsx')
@@ -132,6 +134,17 @@ check('dimmed options stay navigable in Select', () => {
   assert.match(selectSource, /option_1\.dimmed === true && !isFocused/)
   assert.match(selectSource, /option_3\.dimmed === true && !isFocused_1/)
   assert.match(selectSource, /option_4\.dimmed === true && !isFocused_3/)
+})
+
+check('? palette lists redraw and zen-mode shortcuts with live bindings', () => {
+  // Bindings exist and are Global (defaultBindings), help menu resolves
+  // them via useShortcutDisplay so user rebinding is reflected.
+  assert.match(bindingsSource, /'ctrl\+l': 'app:redraw'/)
+  assert.match(bindingsSource, /'ctrl\+shift\+z': 'app:toggleZenMode'/)
+  assert.match(helpMenuSource, /useShortcutDisplay\("app:redraw", "Global", "ctrl\+l"\)/)
+  assert.match(helpMenuSource, /useShortcutDisplay\("app:toggleZenMode", "Global", "ctrl\+shift\+z"\)/)
+  assert.match(helpMenuSource, /to redraw screen/)
+  assert.match(helpMenuSource, /to toggle zen mode/)
 })
 
 await checkChain

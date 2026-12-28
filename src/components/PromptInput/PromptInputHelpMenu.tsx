@@ -20,7 +20,7 @@ type Props = {
   paddingX?: number;
 };
 export function PromptInputHelpMenu(props) {
-  const $ = _c(99);
+  const $ = _c(111);
   const {
     dimColor,
     fixedWidth,
@@ -127,6 +127,12 @@ export function PromptInputHelpMenu(props) {
     t19 = $[19];
   }
   const imagePasteShortcut = t19;
+  // Redraw (ctrl+l) + zen mode (ctrl+shift+z): display-only lines appended
+  // at the end of the memo cache instead of shifting existing slots.
+  const redrawShortcutRaw = useShortcutDisplay("app:redraw", "Global", "ctrl+l");
+  const redrawShortcut = formatShortcut(redrawShortcutRaw);
+  const zenModeShortcutRaw = useShortcutDisplay("app:toggleZenMode", "Global", "ctrl+shift+z");
+  const zenModeShortcut = formatShortcut(zenModeShortcutRaw);
   let t20;
   if ($[20] !== dimColor || $[21] !== terminalShortcut) {
     t20 = feature("TERMINAL_PANEL") ? getFeatureValue_CACHED_MAY_BE_STALE("tengu_terminal_panel", false) ? <Box><Text dimColor={dimColor}>{terminalShortcut} for terminal</Text></Box> : null : null;
@@ -353,5 +359,26 @@ export function PromptInputHelpMenu(props) {
   } else {
     t45 = $[98];
   }
-  return t45;
+  // Appended rows (cache slots 99..110): keep them out of the memoized
+  // t35 column so existing slots stay put; render as extra lines under
+  // the second column via a wrapper only when they change meaningfully.
+  if ($[99] !== dimColor || $[100] !== redrawShortcut) {
+    $[101] = <Box><Text dimColor={dimColor}>{redrawShortcut} to redraw screen</Text></Box>;
+    $[99] = dimColor;
+    $[100] = redrawShortcut;
+  }
+  if ($[102] !== dimColor || $[103] !== zenModeShortcut) {
+    $[104] = <Box><Text dimColor={dimColor}>{zenModeShortcut} to toggle zen mode</Text></Box>;
+    $[102] = dimColor;
+    $[103] = zenModeShortcut;
+  }
+  if ($[105] !== gap || $[106] !== paddingX || $[107] !== t45 || $[108] !== $[101] || $[109] !== $[104]) {
+    $[110] = <Box paddingX={paddingX} flexDirection="column" gap={gap}>{t45}{$[101]}{$[104]}</Box>;
+    $[105] = gap;
+    $[106] = paddingX;
+    $[107] = t45;
+    $[108] = $[101];
+    $[109] = $[104];
+  }
+  return $[110];
 }
