@@ -12,6 +12,8 @@ scripts/release/extract-release-notes.mjs for GitHub release notes.
 
 ## Unreleased
 
+## 0.5.23
+
 - feat(ui): the `?` shortcut palette now lists `ctrl+l` to redraw the screen and `ctrl+shift+z` to toggle zen mode (both resolved live from keybindings, so rebinding shows through)
 - fix(provider): a third OpenCode sign-in now becomes a bucket instead of getting stranded in the connect store — sign-in mirrors the new OAuth account into `vapecode-buckets.json`, the `/connect` bucket list and request resolution heal any already-stranded accounts once, so every signed-in account joins rotation
 - fix(ui): `/connect` footer no longer renders `← to backEsc to back` — the two back hints were grouped in one fragment, so `Byline`'s separator missed them; they are now a single `←/Esc to back` hint
