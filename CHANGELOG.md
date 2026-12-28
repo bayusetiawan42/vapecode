@@ -12,6 +12,7 @@ scripts/release/extract-release-notes.mjs for GitHub release notes.
 
 ## Unreleased
 
+- fix(provider): a third OpenCode sign-in now becomes a bucket instead of getting stranded in the connect store — sign-in mirrors the new OAuth account into `vapecode-buckets.json`, the `/connect` bucket list and request resolution heal any already-stranded accounts once, so every signed-in account joins rotation
 - fix(ui): `/connect` footer no longer renders `← to backEsc to back` — the two back hints were grouped in one fragment, so `Byline`'s separator missed them; they are now a single `←/Esc to back` hint
 - fix(ui): dark diff backgrounds now match Claude Code (`rgb(2,40,0)` green / `rgb(61,1,0)` red instead of the brighter 256-color cube values) — syntax diffs detect truecolor terminals without `COLORTERM` (Windows Terminal `WT_SESSION`, VS Code xterm.js, chalk level 3) instead of falling back to `rgb(0,95,0)`/`rgb(95,0,0)`, while `NO_COLOR`/`FORCE_COLOR=0` and the tmux clamp still force 256-color output
 - fix(openhop): panel polish — `--json` works again (the command wrapper forwards args to the panel's `call`), the starting status uses a readable color, footers match the real keys (`q`/`Esc` close, Enter toggles only in Config), focused Config rows are bold, messages use semantic colors, missing Tor control shows "not configured" instead of "(undefined)", the panel fits narrow terminals, Stats/Logs skip unchanged re-renders, and Logs shows a color legend

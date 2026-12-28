@@ -12,6 +12,7 @@ import {
   getActiveBucketId,
   getExplicitActiveBucket,
   hasExplicitProviderBuckets,
+  syncOpenCodeOAuthBucketsFromConnect,
   isBucketAutoRotateEnabled,
   logBucketRotation,
   recordBucketFailure,
@@ -643,6 +644,16 @@ async function resolveResolvedAndToken(
   // /connect tokens or OPENCODE_API_KEY can never touch OpenHop.
   if (resolved.providerID === 'openhop') {
     return { resolved, token: 'public', credentialSource: 'opencode:public' }
+  }
+  // Heal once per request: accounts signed in after explicit buckets
+  // already existed (before the post-sign-in sync landed) join the
+  // rotation set instead of staying stranded in the connect store.
+  if (resolved.providerID === 'opencode') {
+    try {
+      syncOpenCodeOAuthBucketsFromConnect()
+    } catch {
+      // Best-effort; the explicit list still resolves below.
+    }
   }
   // Explicit buckets take precedence over the legacy single config key:
   // once a provider has bucket entries, the sticky active bucket is the

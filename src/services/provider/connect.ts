@@ -483,7 +483,19 @@ export function removeOpenCodeConnectCredential(id: string): boolean {
     }
     ok = true
   })
-  if (ok) clearOpenCodePlanCache()
+  if (ok) {
+    clearOpenCodePlanCache()
+    // Drop the mirrored opencode bucket for this account (same id):
+    // sync gating reads buckets as connected, and the bucket heal must
+    // not resurrect a removed account. Best-effort, lazy-required to
+    // avoid a connect<->buckets import cycle at module init.
+    try {
+      const { removeBucket } = require('./buckets.js') as typeof import('./buckets.js')
+      removeBucket('opencode', id)
+    } catch {
+      // The connect store is authoritative; a stale bucket is inert.
+    }
+  }
   return ok
 }
 
@@ -558,6 +570,18 @@ function closeFdSync(fd: number): void {
 export function clearOpenCodeConnectCredential(): void {
   pendingConnectCredentials.delete(connectFilePath())
   clearOpenCodePlanCache()
+  // Disconnect also drops the opencode OAuth buckets mirrored from the
+  // connect store: sync gating reads buckets as connected, so leaving
+  // them would resurrect "connected" after every disconnect. API-key
+  // buckets (and other providers) are untouched.
+  try {
+    const { listProviderBuckets, removeBucket } = require('./buckets.js') as typeof import('./buckets.js')
+    for (const bucket of listProviderBuckets('opencode')) {
+      if (bucket.kind === 'oauth') removeBucket('opencode', bucket.id)
+    }
+  } catch {
+    // Best-effort: the connect store below is authoritative.
+  }
   // Take the store lock so a concurrent refresh in another process
   // cannot resurrect the file after the delete, and never delete a
   // lock file owned by another process (that would unlock its holder).
@@ -1033,7 +1057,18 @@ async function completeToken(
   // Append + activate: a second sign-in adds an account instead of
   // discarding the first; re-signing the same identity settles in place
   // (label inherited) inside createOpenCodeConnectCredential.
-  return createOpenCodeConnectCredential(credential)
+  const saved = createOpenCodeConnectCredential(credential)
+  // Mirror the new account into the bucket store so it becomes a
+  // rotatable bucket immediately (explicit buckets win over the
+  // connect-store migration view once they exist).
+  try {
+    const { addOAuthBucket } = await import('./buckets.js')
+    addOAuthBucket('opencode', saved)
+  } catch {
+    // Bucket mirroring is best-effort; the connect store is durable and
+    // the next sync (UI list / request resolve) heals the mirror.
+  }
+  return saved
 }
 
 export async function pollOpenCodeDeviceAuth(

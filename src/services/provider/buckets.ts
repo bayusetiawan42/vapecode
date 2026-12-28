@@ -397,6 +397,35 @@ export function listProviderBuckets(providerID: string): ProviderBucketEntry[] {
   return virtual
 }
 
+/**
+ * Buckets for display and selection. For `opencode` this heals accounts
+ * that exist in the connect store but were never mirrored into explicit
+ * buckets (signed in before the post-sign-in sync existed), so a third
+ * account actually shows up instead of being silently stranded.
+ */
+export function listProviderBucketsForUi(providerID: string): ProviderBucketEntry[] {
+  if (providerID === 'opencode' && hasExplicitProviderBuckets(providerID)) {
+    try {
+      return syncOpenCodeOAuthBucketsFromConnect()
+    } catch {
+      // Healing is best-effort; fall through to the explicit list.
+    }
+  }
+  return listProviderBuckets(providerID)
+}
+
+export function listProviderBucketViewsForUi(
+  providerID: string,
+): Array<{ bucket: ProviderBucketEntry; health: BucketHealthState; active: boolean }> {
+  const bucketsList = listProviderBucketsForUi(providerID)
+  const activeId = getActiveBucketId(providerID)
+  return bucketsList.map((bucket) => ({
+    bucket,
+    health: getBucketHealth(bucket.id),
+    active: bucket.id === activeId,
+  }))
+}
+
 export function getActiveBucketId(providerID: string): string | undefined {
   if (providerID === 'openhop') return undefined
   const store = readBucketFileRaw()
@@ -485,6 +514,42 @@ export function addApiKeyBucket(
     result = { bucket: entry, duplicate: false }
   })
   return result!
+}
+
+/**
+ * Mirror every connect-store account into an explicit opencode bucket.
+ * Used after a fresh device sign-in and as a one-shot heal for accounts
+ * that were stranded in the connect store before this sync existed
+ * (once explicit buckets exist, the connect store is otherwise ignored,
+ * so a newly signed-in account would never become a rotatable bucket).
+ * Idempotent: existing bucket ids win, order and active are preserved,
+ * and nothing is ever removed here — removal stays an explicit action.
+ */
+export function syncOpenCodeOAuthBucketsFromConnect(): ProviderBucketEntry[] {
+  if (!hasExplicitProviderBuckets('opencode')) return listProviderBuckets('opencode')
+  const accounts = migratedOpenCodeBuckets()
+  if (accounts.length === 0) return listProviderBuckets('opencode')
+  let added = false
+  mutateBucketStore((store) => {
+    materializeMigratedBuckets('opencode', store)
+    const list = store.providers.opencode ?? (store.providers.opencode = [])
+    for (const account of accounts) {
+      if (list.some((e) => e.id === account.id)) continue
+      list.push(account)
+      added = true
+    }
+  })
+  if (added) {
+    try {
+      logForDebugging(
+        `provider buckets: mirrored ${accounts.length} OpenCode connect account(s) into buckets`,
+        { level: 'info' },
+      )
+    } catch {
+      // Debug logging must never break sign-in.
+    }
+  }
+  return listProviderBuckets('opencode')
 }
 
 /** Persist an opencode OAuth credential as a bucket (mirrors the connect

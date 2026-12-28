@@ -148,6 +148,56 @@ function pass(label: string) {
 }
 
 // ---------------------------------------------------------------------------
+// 1c. Stranded connect account heals into explicit buckets (regression)
+// ---------------------------------------------------------------------------
+{
+  buckets.resetBucketHealthState()
+  rmSync(buckets.getBucketsFilePath(), { force: true })
+  connect.clearOpenCodeConnectCredential()
+  const cred = (access: string, email: string, label: string): any => ({
+    version: 1,
+    providerID: 'opencode',
+    target: 'console',
+    server: 'https://opencode.ai/console',
+    access,
+    refresh: `refresh-${access}`,
+    expires: Date.now() + 3600_000,
+    email,
+    connectedAt: Date.now() - 1000,
+    label,
+  })
+  // Two explicit opencode buckets (the pre-existing state)…
+  const first = connect.createOpenCodeConnectCredential(cred('acc-one-aaaa', 'one@example.com', 'One'))
+  const second = connect.createOpenCodeConnectCredential(cred('acc-two-bbbb', 'two@example.com', 'Two'))
+  buckets.addOAuthBucket('opencode', first)
+  buckets.addOAuthBucket('opencode', second)
+  assert.equal(buckets.listProviderBuckets('opencode').length, 2)
+  // …then a third sign-in lands in the CONNECT store only (the old
+  // behavior — completeToken wrote there but never mirrored buckets).
+  const third = connect.createOpenCodeConnectCredential(cred('acc-three-cccc', 'three@example.com', 'Three'))
+  assert.equal(buckets.listProviderBuckets('opencode').length, 2, 'raw list still hides the stranded account')
+  // Heal: UI view + explicit sync mirror it in, preserving order/active.
+  const ui = buckets.listProviderBucketsForUi('opencode')
+  assert.equal(ui.length, 3, 'third account healed into buckets')
+  assert(ui.some((e: any) => e.id === third.id))
+  assert.equal(ui[0]!.id, first.id, 'existing order preserved')
+  assert.equal(buckets.listProviderBuckets('opencode').length, 3, 'heal persisted to the bucket file')
+  // Idempotent: a second heal adds nothing.
+  buckets.syncOpenCodeOAuthBucketsFromConnect()
+  assert.equal(buckets.listProviderBuckets('opencode').length, 3)
+  // Removal contract: deleting a bucket revokes its connect account, so
+  // the heal never resurrects it.
+  await connect.removeOpenCodeConnectCredential(third.id)
+  buckets.removeBucket('opencode', third.id)
+  buckets.syncOpenCodeOAuthBucketsFromConnect()
+  assert.equal(buckets.listProviderBuckets('opencode').length, 2, 'removed bucket stays removed')
+  connect.clearOpenCodeConnectCredential()
+  buckets.resetBucketHealthState()
+  rmSync(buckets.getBucketsFilePath(), { force: true })
+  pass('stranded connect account heals on sync (UI + request path)')
+}
+
+// ---------------------------------------------------------------------------
 // 2. openhop isolation + env precedence
 // ---------------------------------------------------------------------------
 {

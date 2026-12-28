@@ -62,8 +62,7 @@ import {
   getBucketMaxRotations,
   getProviderRotationStateForUi,
   isBucketAutoRotateEnabled,
-  listProviderBuckets,
-  listProviderBucketViews,
+  listProviderBucketViewsForUi,
   removeBucket,
   renameBucket,
   setBucketEnabled,
@@ -127,7 +126,7 @@ function providerStatusLabel(row: ProviderRow): string {
 
 /** Bucket summary for a provider-list detail (e.g. "3 buckets · 2 ready"). */
 function bucketSummaryDetail(providerID: string): string | undefined {
-  const views = listProviderBucketViews(providerID);
+  const views = listProviderBucketViewsForUi(providerID);
   if (views.length === 0) return undefined;
   const now = Date.now();
   const ready = views.filter(v => v.bucket.enabled && isBucketViewReady(v.bucket, v.health, now)).length;
@@ -168,7 +167,7 @@ function discoverProviders(): ProviderRow[] {
   const connectStatus = getOpenCodeConnectStatus();
   const config = loadOpenCodeConfig();
 
-  const openCodeBuckets = listProviderBuckets('opencode');
+  const openCodeBuckets = listProviderBucketViewsForUi('opencode').map(v => v.bucket);
   const opencodeConnected = connectStatus.connected || openCodeBuckets.length > 0;
   rows.push({
     id: 'opencode',
@@ -703,7 +702,7 @@ function ManageStep({
   // accounts, implicit opencode.json key) until the user mutates the
   // provider once. `openhop` never reaches here (not listed).
   void bucketsVersion;
-  const views = listProviderBucketViews(providerID);
+  const views = listProviderBucketViewsForUi(providerID);
   const buckets = views.map(v => v.bucket);
   const current = views[Math.min(selected, Math.max(0, views.length - 1))];
   const maxRotations = getBucketMaxRotations();
@@ -807,7 +806,7 @@ function ManageStep({
           }
           removeBucket(providerID, target.id);
           setBusy(false);
-          const fresh = listProviderBuckets(providerID);
+          const fresh = listProviderBucketViewsForUi(providerID).map(v => v.bucket);
           refreshBuckets();
           setSelected(s => Math.min(s, Math.max(0, fresh.length - 1)));
           if (fresh.length === 0) onDisconnected();
@@ -1072,7 +1071,7 @@ function KeyPromptStep({
       }
       // Ask for an optional label only when this provider already has
       // buckets; the first key keeps the quiet single-step flow.
-      if (listProviderBuckets(providerID).length > 0) {
+      if (listProviderBucketViewsForUi(providerID).length > 0) {
         setStep('label');
         return;
       }

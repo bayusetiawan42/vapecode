@@ -27,6 +27,8 @@ delete process.env.VAPECODE_OPENCODE_PLAN
 delete process.env.VAPECODE_OPENCODE_PLAN_TTL_MS
 delete process.env.VAPECODE_OPENCODE_PLAN_TIMEOUT_MS
 delete process.env.VAPECODE_SKIP_AUTH
+delete process.env.VAPECODE_BUCKET_AUTOROTATE
+delete process.env.VAPECODE_BUCKET_MAX_ROTATIONS
 
 let pollCount = 0
 let refreshCount = 0
@@ -325,6 +327,12 @@ try {
   const config = await import('../../src/services/provider/config.ts')
   const bridge = await import('../../src/services/provider/bridge.ts')
   const bridgeFetch = bridge.createOpenCodeFetch()
+  // Isolated bucket store: completeToken mirrors sign-ins into buckets,
+  // and hasOpenCodePaidAccess reads them — a leftover bucket file from
+  // another suite must not leak paid access into the disconnect checks.
+  const buckets = await import('../../src/services/provider/buckets.ts')
+  rmSync(buckets.getBucketsFilePath(), { force: true })
+  buckets.resetBucketHealthState()
 
   await plan.getOpenCodePlanStatus().then(status => assert.equal(status, 'unknown'))
   assert.equal(existsSync(planCachePath), false)
