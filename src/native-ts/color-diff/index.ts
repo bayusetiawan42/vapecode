@@ -94,8 +94,34 @@ const DEFAULT_BG: Color = { r: 0, g: 0, b: 0, a: 1 }
 
 function detectColorMode(theme: string): ColorMode {
   if (theme.includes('ansi')) return 'ansi'
+  // NO_COLOR / FORCE_COLOR=0 mean "no color" — never upgrade to truecolor.
+  // Checked first so it wins over every signal below (WT_SESSION, vscode,
+  // COLORTERM), mirroring the gated boost in ink/colorize.ts which only
+  // fires at chalk level === 2 (never level 0).
+  if (process.env.NO_COLOR !== undefined || process.env.FORCE_COLOR === '0') return 'color256'
   const ct = process.env.COLORTERM ?? ''
-  return ct === 'truecolor' || ct === '24bit' ? 'truecolor' : 'color256'
+  if (ct === 'truecolor' || ct === '24bit') return 'truecolor'
+  // Windows Terminal (and other modern Windows terminals) support truecolor
+  // but do not set COLORTERM. Without this, their diff backgrounds fall back
+  // to the 256-color cube (ansiIdx(22) = rgb(0,95,0)), which renders far
+  // brighter than the Claude Code dark palette rgb(2,40,0).
+  // WT_SESSION is set by Windows Terminal; TERM_PROGRAM=vscode is xterm.js.
+  // The tmux clamp still wins below (tmux without Tc overrides drops
+  // truecolor backgrounds), mirroring ink/colorize.ts.
+  if (process.env.TMUX && !process.env.CLAUDE_CODE_TMUX_TRUECOLOR) return 'color256'
+  if (process.env.WT_SESSION || process.env.TERM_PROGRAM === 'vscode') return 'truecolor'
+  // Trust chalk's own detection (supports-color) when available: on Windows
+  // 10+ with build >= 14931 it reports level 3 even without COLORTERM.
+  // Dynamic require keeps this module free of a top-level chalk import cost
+  // and stays correct under Bun's module resolution.
+  try {
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const chalk = require('chalk').default ?? require('chalk')
+    if (chalk && typeof chalk.level === 'number' && chalk.level >= 3) return 'truecolor'
+  } catch {
+    // chalk unavailable — fall through to the safe 256-color default.
+  }
+  return 'color256'
 }
 
 // Port of ansi_colours::ansi256_from_rgb — approximates RGB to the xterm-256

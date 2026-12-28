@@ -476,12 +476,12 @@ const darkTheme: Theme = {
   warning: 'rgb(255,193,7)', // Bright amber
   merged: 'rgb(175,135,255)', // Electric violet (matches autoAccept)
   warningShimmer: 'rgb(255,223,57)', // Lighter amber for shimmer
-  diffAdded: 'rgb(34,92,43)', // Dark green
-  diffRemoved: 'rgb(122,41,54)', // Dark red
-  diffAddedDimmed: 'rgb(71,88,74)', // Very dark green
-  diffRemovedDimmed: 'rgb(105,72,77)', // Very dark red
-  diffAddedWord: 'rgb(56,166,96)', // Medium green
-  diffRemovedWord: 'rgb(179,89,107)', // Softer red (less intense than bright red)
+  diffAdded: 'rgb(2,40,0)', // Dark green (matches Claude Code dark + color-diff addLine)
+  diffRemoved: 'rgb(61,1,0)', // Dark red (matches Claude Code dark + color-diff deleteLine)
+  diffAddedDimmed: 'rgb(2,40,0)', // Very dark green (same as diffAdded; only used when dim)
+  diffRemovedDimmed: 'rgb(61,1,0)', // Very dark red (same as diffRemoved; only used when dim)
+  diffAddedWord: 'rgb(4,71,0)', // Medium green (word-level highlight, matches color-diff addWord)
+  diffRemovedWord: 'rgb(92,2,0)', // Medium red (word-level highlight, matches color-diff deleteWord)
   // Agent colors
   red_FOR_SUBAGENTS_ONLY: 'rgb(220,38,38)', // Red 600
   blue_FOR_SUBAGENTS_ONLY: 'rgb(37,99,235)', // Blue 600
