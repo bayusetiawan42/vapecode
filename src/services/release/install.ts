@@ -24,6 +24,7 @@ import { promisify } from 'node:util';
 import { createGunzip } from 'node:zlib';
 import { whichSync } from '../../utils/shell/which.js';
 import type { VapecodeProgress } from './progress.js';
+import { configuredReleasePublicKeys, verifyReleaseManifestSignature } from './signing.js';
 import { ensureWarp, isWarpSetupSkipped } from './warpSetup.js';
 
 const execFileAsync = promisify(execFile);
@@ -164,10 +165,16 @@ async function downloadFile(
 
 type ChecksumMap = Map<string, string>;
 
+// Set when SHA256SUMS.sig exists but fails verification against the configured
+// release public keys: every checksum verification then fails closed.
+let checksumSignatureError: string | undefined;
+
 // Fetch and parse the release's GNU-format SHA256SUMS file. Returns undefined
 // when the release predates checksums or the network is unavailable, making
-// verification best-effort for old releases.
+// verification best-effort for old releases. When public keys are configured
+// and SHA256SUMS.sig is present, the signature is verified first.
 async function fetchChecksums(releaseUrl: string): Promise<ChecksumMap | undefined> {
+  checksumSignatureError = undefined;
   try {
     const response = await fetch(`${releaseUrl}/SHA256SUMS`, {
       redirect: 'follow',
@@ -175,6 +182,26 @@ async function fetchChecksums(releaseUrl: string): Promise<ChecksumMap | undefin
     });
     if (!response.ok) return undefined;
     const text = await response.text();
+    const keys = configuredReleasePublicKeys();
+    if (keys.length > 0) {
+      try {
+        const sigResponse = await fetch(`${releaseUrl}/SHA256SUMS.sig`, {
+          redirect: 'follow',
+          signal: AbortSignal.timeout(15_000),
+        });
+        if (sigResponse.ok) {
+          const signature = (await sigResponse.text()).trim();
+          if (!verifyReleaseManifestSignature(text, signature, keys)) {
+            checksumSignatureError =
+              'Release manifest signature verification failed (SHA256SUMS.sig)';
+            return undefined;
+          }
+        }
+      } catch {
+        // A missing or unreachable signature file keeps the old best-effort
+        // behavior for releases that do not publish one.
+      }
+    }
     const sums: ChecksumMap = new Map();
     for (const rawLine of text.split(/\r?\n/)) {
       const match = rawLine.trim().match(/^([a-fA-F0-9]{64})\s+\*?(.+?)\s*$/);
@@ -201,6 +228,10 @@ async function verifyChecksum(
   fileName: string,
   sums: ChecksumMap | undefined,
 ): Promise<{ ok: true } | { ok: false; error: string }> {
+  if (checksumSignatureError) {
+    await rm(filePath, { force: true }).catch(() => {});
+    return { ok: false, error: checksumSignatureError };
+  }
   const expected = sums?.get(fileName.toLowerCase());
   if (!expected) return { ok: true };
   const actual = await sha256File(filePath).catch(() => undefined);

@@ -4386,6 +4386,14 @@ async function run(): Promise<CommanderCommand> {
     } = await import('./cli/handlers/vapecodeOpenHop.js');
     await vapecodeOpenHopDoctorHandler(options);
   });
+  openHopCommand.command('report').description('Print a redacted OpenHop diagnostic report bundle').option('--json', 'Print the report as JSON').action(async (options: {
+    json?: boolean;
+  }) => {
+    const {
+      vapecodeOpenHopReportHandler
+    } = await import('./cli/handlers/vapecodeOpenHop.js');
+    await vapecodeOpenHopReportHandler(options);
+  });
 
   // vapecode models
   const modelsCommand = program.command('models').description('Manage the synced OpenCode models/providers catalog');

@@ -300,6 +300,18 @@ jobs:
           ls -lh artifacts
           cat artifacts/SHA256SUMS
 
+      - name: Sign SHA256SUMS (Ed25519)
+        env:
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -n "${RELEASE_SIGNING_KEY}" ]; then
+            bun scripts/release/sign-release.mjs sign artifacts
+            bun scripts/release/check-release-assets.mjs artifacts
+          else
+            echo "RELEASE_SIGNING_KEY not set; skipping SHA256SUMS.sig"
+          fi
+
       - name: Extract release notes from CHANGELOG
         run: |
           set -euo pipefail

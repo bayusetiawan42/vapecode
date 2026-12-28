@@ -35,6 +35,8 @@
     "test:vpn-custom": "bun scripts/tests/test-openhop-vpn-custom.mts",
     "test:wireguard": "bun scripts/tests/test-openhop-wireguard.mts",
     "test:edge-pin": "bun scripts/tests/test-openhop-edge-pin.mts",
+    "test:signing": "bun scripts/tests/test-release-signing.mts",
+    "test:report": "bun scripts/tests/test-openhop-report.mts",
     "test:quota": "bun scripts/tests/test-free-quota.mts",
     "test:e2e": "bun scripts/tests/test-cli-mock.mjs",
     "test:auto": "bun --feature=TRANSCRIPT_CLASSIFIER scripts/tests/test-auto-mode.mts",

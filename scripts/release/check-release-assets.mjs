@@ -21,6 +21,8 @@ const REQUIRED = [
   "vapecode.mjs.gz",
 ];
 
+const OPTIONAL = ["SHA256SUMS.sig"];
+
 const LEGACY_RAW = [
   "vapecode-darwin-arm64",
   "vapecode-darwin-x64",
@@ -61,8 +63,14 @@ for (const name of LEGACY_RAW) {
 }
 
 for (const name of files) {
-  if (!requiredSet.has(name) && !LEGACY_RAW.includes(name)) {
+  if (!requiredSet.has(name) && !LEGACY_RAW.includes(name) && !OPTIONAL.includes(name)) {
     errors.push(`unexpected asset in release directory: ${name}`);
+  }
+}
+
+for (const name of OPTIONAL) {
+  if (fileSet.has(name) && statSync(join(dirPath, name)).size === 0) {
+    errors.push(`empty optional asset: ${name}`);
   }
 }
 
@@ -108,7 +116,7 @@ if (!errors.length) {
     expectedSums.set(match[2], match[1]);
   }
 
-  const expectedFiles = REQUIRED.filter((name) => name !== "SHA256SUMS");
+  const expectedFiles = REQUIRED.filter((name) => name !== "SHA256SUMS" && !OPTIONAL.includes(name));
   for (const name of expectedFiles) {
     if (!expectedSums.has(name)) {
       errors.push(`SHA256SUMS missing entry for: ${name}`);
