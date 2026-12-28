@@ -11,6 +11,7 @@ import { hopTorOnce, parseHostPort, torControlAddress } from './tor.js'
 import { burnedBlockCount, clearBurnedBlocks, isBurnedBlock, markBurnedBlock, mergeBurnedBlocks, normalizeEgressBlock, openHopRootDir, openHopStateDir, parseCloudflareTrace, providerResetAtFromResponse, sweepExpiredBurnedBlocks, type EgressIdentity } from './identity.js'
 import { markPoolEntryBurned, mineEgress, pickFreshEgress, refillPool, reviveExpiredPoolBurns, verifyPoolEndpointBlock } from './pool.js'
 import { isSharedBurnEnabled, noteSharedBurnSkip, reportSharedBurnHit, resetSharedBurnState, sharedBurnCanon, sharedBurnListed, sharedBurnLiveCount, sharedBurnSync } from './sharedBurn.js'
+import { getWarpKeeperSnapshot, isWarpKeeperEnabled, runWarpKeeperCheck } from './warpKeeper.js'
 import {
   paceForBlock,
   pacingEnabled,
@@ -180,6 +181,10 @@ export interface OpenHopStats {
   pacing: boolean
   pacingWaits: number
   pacingWaitedMs: number
+  warpKeeperEnabled: boolean
+  warpKeeperConnected?: boolean
+  warpKeeperLastCheckAt?: number
+  warpKeeperRepairs: number
   sharedBurnEnabled: boolean
   sharedListedBlocks: number
   bytesUp: number
@@ -211,6 +216,7 @@ const hopStats = {
   rotationsFailed: 0,
   pacingWaits: 0,
   pacingWaitedMs: 0,
+  warpKeeperRepairs: 0,
   /** Terminal user-visible outcomes: fetches that ultimately succeeded
    * (including after retries) vs fetches that surfaced an error. */
   userSuccesses: 0,
@@ -2196,6 +2202,33 @@ function scheduleSharedBurnSync(): void {
     })
 }
 
+/**
+ * Detached WARP keeper tick: while traffic is flowing, verify WARP is still
+ * connected and its proxy port answers, and repair it when it is not.
+ * The module enforces its own throttle (60s default) and single-flight.
+ */
+function scheduleWarpKeeperCheck(): void {
+  if (!isWarpKeeperEnabled()) return
+  if (rotationMode() !== 'warp' || !findWarpCli()) return
+  void runWarpKeeperCheck(selectedProxyAddress())
+    .then(result => {
+      if (!result.checked || result.action === 'none') return
+      if (result.ok) {
+        hopStats.warpKeeperRepairs += 1
+        recordEvent(
+          'rotation',
+          `WARP keeper: reconnected WARP${result.message ? ` (${result.message})` : ''}`,
+        )
+      } else {
+        recordEvent(
+          'error',
+          `WARP keeper: couldn't restore WARP (${result.message ?? 'unknown'})`,
+        )
+      }
+    })
+    .catch(() => undefined)
+}
+
 /** Merge the shared burned ledger, throttled so it costs at most one loopback
  * call per few seconds even on hot request paths. */
 async function mergeBrokerLedger(): Promise<void> {
@@ -3517,6 +3550,7 @@ async function openHopFetchInner(
   // and reconsider pooled endpoints.
   scheduleExpiredBurnSweep()
   scheduleSharedBurnSync()
+  scheduleWarpKeeperCheck()
   const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined)
   const refreshHeaders = init?.refreshHeaders
   throwIfAborted(signal)
@@ -4096,6 +4130,7 @@ export function getOpenHopStatus(): {
 
 export function getOpenHopStats(): OpenHopStats {
   const mode = isOpenHopDisabled() ? 'none' : rotationMode()
+  const warpKeeper = getWarpKeeperSnapshot()
   return {
     enabled: !isOpenHopDisabled(),
     gatewayUrl: gatewayPort ? `http://127.0.0.1:${gatewayPort}` : undefined,
@@ -4131,6 +4166,10 @@ export function getOpenHopStats(): OpenHopStats {
     pacing: pacingEnabled(),
     pacingWaits: hopStats.pacingWaits,
     pacingWaitedMs: hopStats.pacingWaitedMs,
+    warpKeeperEnabled: warpKeeper.enabled,
+    warpKeeperConnected: warpKeeper.connected,
+    warpKeeperLastCheckAt: warpKeeper.checkedAt || undefined,
+    warpKeeperRepairs: hopStats.warpKeeperRepairs,
     sharedBurnEnabled: isSharedBurnEnabled(),
     sharedListedBlocks: sharedBurnLiveCount(),
     bytesUp: hopStats.bytesUp,

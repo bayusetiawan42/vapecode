@@ -22,6 +22,7 @@ import {
 } from '../../services/openhop/egress.js'
 import { isSharedBurnEnabled } from '../../services/openhop/sharedBurn.js'
 import { pacingEnabled } from '../../services/openhop/telemetry.js'
+import { isWarpKeeperEnabled } from '../../services/openhop/warpKeeper.js'
 import { saveGlobalConfig } from '../../utils/settings/config.js'
 import { useAppState, useSetAppState } from '../../state/AppState.js'
 import type { LocalJSXCommandContext, LocalJSXCommandOnDone } from '../../types/command.js'
@@ -231,6 +232,27 @@ function OpenHopStatsTab(): React.ReactNode {
         />
         <Stat label="WARP" value={stats.warpCliFound ? 'installed' : 'not found'} color={stats.warpCliFound ? undefined : 'warning'} />
         <Stat
+          label="WARP keeper"
+          value={
+            !stats.warpKeeperEnabled
+              ? 'off'
+              : [
+                  stats.warpKeeperConnected === undefined
+                    ? 'idle'
+                    : stats.warpKeeperConnected
+                      ? 'connected'
+                      : 'not connected',
+                  stats.warpKeeperLastCheckAt
+                    ? `checked ${formatAge(stats.warpKeeperLastCheckAt, now)}`
+                    : '',
+                  stats.warpKeeperRepairs > 0 ? `${stats.warpKeeperRepairs} repair${stats.warpKeeperRepairs === 1 ? '' : 's'}` : '',
+                ]
+                  .filter(Boolean)
+                  .join(' · ')
+          }
+          color={stats.warpKeeperConnected === false ? 'warning' : undefined}
+        />
+        <Stat
           label="Tor control"
           value={stats.torControlAddress || 'not configured'}
         />
@@ -287,8 +309,8 @@ function OpenHopStatsTab(): React.ReactNode {
   )
 }
 
-type ToggleTarget = 'turbo' | 'torFallback' | 'sharedBurn' | 'pacing' | 'resetCache'
-const TOGGLE_ORDER: ToggleTarget[] = ['turbo', 'torFallback', 'sharedBurn', 'pacing', 'resetCache']
+type ToggleTarget = 'turbo' | 'torFallback' | 'sharedBurn' | 'pacing' | 'warpKeeper' | 'resetCache'
+const TOGGLE_ORDER: ToggleTarget[] = ['turbo', 'torFallback', 'sharedBurn', 'pacing', 'warpKeeper', 'resetCache']
 
 function ToggleRow({
   label,
@@ -339,6 +361,7 @@ function OpenHopConfigTab(): React.ReactNode {
   const torFallbackOn = isOpenHopTorFallbackEnabled()
   const sharedBurnOn = isSharedBurnEnabled()
   const pacingOn = pacingEnabled()
+  const warpKeeperOn = isWarpKeeperEnabled()
   const stats = getOpenHopStats()
   const torAvailable = Boolean(stats.torControlAddress)
 
@@ -388,9 +411,18 @@ function OpenHopConfigTab(): React.ReactNode {
             ? 'Pacing on: a fresh address waits a little between requests so it lasts longer.'
             : 'Pacing off: requests are sent without waiting.',
         })
+      } else if (target === 'warpKeeper') {
+        const want = !warpKeeperOn
+        saveGlobalConfig(current => ({ ...current, openhopWarpKeeper: want }))
+        setMessage({
+          color: 'suggestion',
+          text: want
+            ? 'WARP keeper on: WARP is checked while requests run and reconnected if it drops.'
+            : 'WARP keeper off: WARP is only touched when a rotation needs it.',
+        })
       }
     },
-    [pacingOn, setAppState, sharedBurnOn, torAvailable, torFallbackOn, turboOn],
+    [pacingOn, setAppState, sharedBurnOn, torAvailable, torFallbackOn, turboOn, warpKeeperOn],
   )
 
   useInput((input, key, event) => {
@@ -475,6 +507,12 @@ function OpenHopConfigTab(): React.ReactNode {
         value={pacingOn}
         selected={selected === 'pacing'}
         hint="space requests on a fresh address"
+      />
+      <ToggleRow
+        label="WARP Keeper"
+        value={warpKeeperOn}
+        selected={selected === 'warpKeeper'}
+        hint="check and reconnect WARP while traffic runs"
       />
       <Text wrap="truncate-end">
         <Text color={selected === 'resetCache' ? 'claude' : undefined} dimColor={selected !== 'resetCache'}>

@@ -229,6 +229,10 @@ export type GlobalConfig = {
   openhopTorFallback?: boolean
   /** Share/skip used-up egress addresses with other OpenHop users today (openhop Turbo shared list). */
   openhopSharedBurn?: boolean
+  /** Pace new-address requests with a local token bucket (on by default). */
+  openhopPacing?: boolean
+  /** Keep WARP connected and its proxy alive while OpenHop traffic flows (on by default). */
+  openhopWarpKeeper?: boolean
   customApiKeyResponses?: {
     approved?: string[]
     rejected?: string[]
@@ -604,6 +608,8 @@ function createDefaultGlobalConfig(): GlobalConfig {
     autoRotateToAvailableBucketProvider: true,
     openhopTorFallback: false,
     openhopSharedBurn: true,
+    openhopPacing: true,
+    openhopWarpKeeper: true,
     editorMode: 'normal',
     autoCompactEnabled: true,
     showTurnDuration: true,
@@ -650,6 +656,8 @@ export const GLOBAL_CONFIG_KEYS = [
   'autoRotateToAvailableBucketProvider',
   'openhopTorFallback',
   'openhopSharedBurn',
+  'openhopPacing',
+  'openhopWarpKeeper',
   'preferredNotifChannel',
   'shiftEnterKeyBindingInstalled',
   'editorMode',

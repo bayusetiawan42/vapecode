@@ -261,6 +261,14 @@ async function runWarp(
   return await runCommand(warpBin, args, timeoutMs)
 }
 
+export async function getWarpConnectionStatus(): Promise<
+  { connected: boolean; raw: string } | undefined
+> {
+  const warpBin = findWarpCli()
+  if (!warpBin) return undefined
+  return await readWarpStatus(warpBin)
+}
+
 async function readWarpStatus(
   warpBin: string,
 ): Promise<{ connected: boolean; raw: string }> {
