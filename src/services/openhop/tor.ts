@@ -7,6 +7,8 @@ export interface TorHopResult {
 
 const TOR_CONTROL_TIMEOUT_MS = 8_000
 const DEFAULT_TOR_WAIT_MS = 11_000
+const RELAY_CACHE_TTL_MS = 3_600_000
+const MAX_RELAY_RESPONSE_BYTES = 8 * 1024 * 1024
 
 function sleep(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms))
@@ -136,6 +138,83 @@ export async function ownsTorControl(
   if (!expectedPid || !Number.isInteger(expectedPid) || expectedPid <= 0) return false
   const info = await probeTorControl(address)
   return info?.pid === expectedPid
+}
+
+/**
+ * Parse relay IPv4 addresses from a Tor `GETINFO ns/all` answer. A relay
+ * line is `r nickname id digest published ip orport dirport`; only the IP
+ * (field 5) is kept, deduplicated.
+ */
+export function parseTorRelayAddresses(output: string): string[] {
+  const addrs = new Set<string>()
+  for (const line of (output ?? '').split(/\r?\n/)) {
+    if (!line.startsWith('r ')) continue
+    const parts = line.trim().split(/\s+/)
+    const ip = parts[5]
+    if (ip && /^\d{1,3}(?:\.\d{1,3}){3}$/.test(ip) && ip.split('.').every(p => Number(p) <= 255)) {
+      addrs.add(ip)
+    }
+  }
+  return [...addrs].sort()
+}
+
+/** Control command for large answers (consensus), no 16 KB tail cut. */
+function torControlLargeCommand(
+  address: string,
+  command: string,
+  timeoutMs: number,
+): Promise<string> {
+  const { host, port } = parseHostPort(address, 9051)
+  return new Promise(resolve => {
+    const socket = net.connect({ host, port })
+    let output = ''
+    let settled = false
+    const finish = () => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      socket.destroy()
+      resolve(output)
+    }
+    const timer = setTimeout(finish, timeoutMs)
+    socket.on('connect', () => {
+      socket.write(`AUTHENTICATE ""\r\n${command}\r\nQUIT\r\n`)
+    })
+    socket.on('data', chunk => {
+      output += chunk.toString()
+      if (output.length > MAX_RELAY_RESPONSE_BYTES) {
+        output = output.slice(-MAX_RELAY_RESPONSE_BYTES)
+      }
+      if (/\r?\n250 OK\r?\n/.test(output) || /\r?\n250 OK\s*$/.test(output)) finish()
+    })
+    socket.on('error', finish)
+    socket.on('close', finish)
+  })
+}
+
+let relayCache: { at: number; addrs: string[] } = { at: 0, addrs: [] }
+
+export function resetTorRelayCache(): void {
+  relayCache = { at: 0, addrs: [] }
+}
+
+/**
+ * IPv4 addresses of every relay the querying Tor knows (GETINFO ns/all),
+ * cached for an hour. Callers gate this on owning the Tor control port
+ * (torManager.torRelayAddresses). Empty on failure.
+ */
+export async function getTorRelayAddresses(
+  address: string = torControlAddress(),
+  maxAgeMs: number = RELAY_CACHE_TTL_MS,
+): Promise<string[]> {
+  if (relayCache.addrs.length > 0 && Date.now() - relayCache.at < maxAgeMs) {
+    return [...relayCache.addrs]
+  }
+  const output = await torControlLargeCommand(address, 'GETINFO ns/all', 15_000)
+  if (!/^250/m.test(output)) return relayCache.addrs.length > 0 ? [...relayCache.addrs] : []
+  const addrs = parseTorRelayAddresses(output)
+  if (addrs.length > 0) relayCache = { at: Date.now(), addrs }
+  return addrs.length > 0 ? [...addrs] : [...relayCache.addrs]
 }
 
 const MAX_EXCLUDE_EXIT_NODES = 200

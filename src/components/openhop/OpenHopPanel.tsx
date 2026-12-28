@@ -289,6 +289,16 @@ function OpenHopStatsTab(): React.ReactNode {
           }
           color={stats.sharedBurnEnabled ? undefined : 'warning'}
         />
+        <Stat
+          label="Tor exit filter"
+          value={
+            stats.torRelaysChecked > 0
+              ? `${stats.torSharedExcluded} excluded of ${stats.torRelaysChecked} relays`
+              : stats.sharedBurnEnabled
+                ? 'no managed Tor relay list yet'
+                : 'off'
+          }
+        />
 
         <Spacer />
 

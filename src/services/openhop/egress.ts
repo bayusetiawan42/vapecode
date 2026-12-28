@@ -13,6 +13,7 @@ import { markPoolEntryBurned, mineEgress, pickFreshEgress, refillPool, reviveExp
 import { isSharedBurnEnabled, noteSharedBurnSkip, reportSharedBurnHit, resetSharedBurnState, sharedBurnCanon, sharedBurnListed, sharedBurnLiveCount, sharedBurnSync } from './sharedBurn.js'
 import { getWarpKeeperSnapshot, isWarpKeeperEnabled, runWarpKeeperCheck } from './warpKeeper.js'
 import { getCleanEndpointSnapshot } from './cleanEndpoint.js'
+import { applySharedBurnTorExclusions, getTorExcludeLastResult } from './torManager.js'
 import {
   paceForBlock,
   pacingEnabled,
@@ -186,6 +187,8 @@ export interface OpenHopStats {
   warpKeeperConnected?: boolean
   warpKeeperLastCheckAt?: number
   warpKeeperRepairs: number
+  torRelaysChecked: number
+  torSharedExcluded: number
   cleanEndpointEnabled: boolean
   cleanEndpoint?: string
   cleanEndpointLatencyMs?: number
@@ -2186,6 +2189,36 @@ export function scheduleExpiredBurnSweep(): Promise<void> | undefined {
 let sharedBurnSyncInFlight = false
 let sharedBurnScheduledAt = 0
 const SHARED_BURN_SCHEDULE_INTERVAL_MS = 60_000
+let torExclusionInFlight = false
+let torExclusionLastLogSignature = ''
+
+/**
+ * Turn the shared burn list into Tor ExcludeExitNodes for the managed Tor.
+ * Detached and best effort: foreign Tor is never touched (torManager owns
+ * the PID/control-port gate). Logs only when the excluded set changes.
+ */
+function scheduleTorSharedExclusions(): void {
+  if (!isSharedBurnEnabled() || torExclusionInFlight) return
+  if (rotationMode() !== 'tor') return
+  torExclusionInFlight = true
+  void applySharedBurnTorExclusions()
+    .then(result => {
+      if (!result.ok) return
+      const signature = result.excluded.join(',')
+      if (signature === torExclusionLastLogSignature) return
+      torExclusionLastLogSignature = signature
+      recordEvent(
+        'rotation',
+        result.excluded.length > 0
+          ? `Shared burn list: excluded ${result.excluded.length} used-up Tor exit relay${result.excluded.length === 1 ? '' : 's'} (${result.relays} relays checked)`
+          : `Shared burn list: no Tor exit relay is listed today (${result.relays} relays checked)`,
+      )
+    })
+    .catch(() => undefined)
+    .finally(() => {
+      torExclusionInFlight = false
+    })
+}
 
 /**
  * Detached refresh of the shared burn list through the current exit. Never
@@ -2202,6 +2235,10 @@ function scheduleSharedBurnSync(): void {
   sharedBurnScheduledAt = now
   sharedBurnSyncInFlight = true
   void sharedBurnSync(mode, selectedProxyAddress())
+    .then(synced => {
+      if (synced) scheduleTorSharedExclusions()
+      return synced
+    })
     .catch(() => false)
     .finally(() => {
       sharedBurnSyncInFlight = false
@@ -3564,6 +3601,7 @@ async function openHopFetchInner(
   // and reconsider pooled endpoints.
   scheduleExpiredBurnSweep()
   scheduleSharedBurnSync()
+  scheduleTorSharedExclusions()
   scheduleWarpKeeperCheck()
   const signal = init?.signal ?? (input instanceof Request ? input.signal : undefined)
   const refreshHeaders = init?.refreshHeaders
@@ -3976,6 +4014,7 @@ async function openHopFetchInner(
           ? `Shared burn list: shared that ${switchBlock} is used up (${sharedWhy})`
           : `Shared burn list: couldn't share ${switchBlock} (${sharedWhy})`,
       )
+      if (sharedOk && sharedMode === 'tor') scheduleTorSharedExclusions()
     }
     // Instant switch first: a pre-warmed standby or a mined pool entry costs
     // no WARP hop. Only when both are exhausted do we pay a live rotation.
@@ -4146,6 +4185,7 @@ export function getOpenHopStats(): OpenHopStats {
   const mode = isOpenHopDisabled() ? 'none' : rotationMode()
   const warpKeeper = getWarpKeeperSnapshot()
   const cleanEndpoint = getCleanEndpointSnapshot()
+  const torExclude = getTorExcludeLastResult()
   return {
     enabled: !isOpenHopDisabled(),
     gatewayUrl: gatewayPort ? `http://127.0.0.1:${gatewayPort}` : undefined,
@@ -4185,6 +4225,8 @@ export function getOpenHopStats(): OpenHopStats {
     warpKeeperConnected: warpKeeper.connected,
     warpKeeperLastCheckAt: warpKeeper.checkedAt || undefined,
     warpKeeperRepairs: hopStats.warpKeeperRepairs,
+    torRelaysChecked: torExclude.relays,
+    torSharedExcluded: torExclude.excluded,
     cleanEndpointEnabled: cleanEndpoint.enabled,
     cleanEndpoint: cleanEndpoint.endpoint,
     cleanEndpointLatencyMs: cleanEndpoint.latencyMs,

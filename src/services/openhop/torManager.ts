@@ -16,11 +16,13 @@ import { tryAcquirePidFileLock, isPidAlive } from './fileLock.js'
 import { openHopRootDir } from './identity.js'
 import {
   clearTorExcludeExitNodes,
+  getTorRelayAddresses,
   ownsTorControl,
   probeTorControl,
   setTorExcludeExitNodes,
   torControlAddress,
 } from './tor.js'
+import { sharedBurnListedAmong } from './sharedBurn.js'
 
 /**
  * Automatic managed Tor for the App, modeled on the reference OpenHop's
@@ -541,6 +543,97 @@ export async function restartManagedTor(): Promise<StartTorResult> {
     await new Promise(r => setTimeout(r, 250))
   }
   return startPortableTor()
+}
+
+/**
+ * IPv4 addresses of the relays the managed Tor knows, cached. Empty when
+ * the control port is not owned by our managed Tor (same ownership gate as
+ * the reference tor_relay_addresses), so a foreign Tor is never queried.
+ */
+export async function torRelayAddresses(): Promise<string[]> {
+  const pid = readManagedTorPid()
+  if (!pid || !isPidAlive(pid)) return []
+  if (!(await ownsTorControl(pid, torControlAddress()))) return []
+  try {
+    return await getTorRelayAddresses(torControlAddress())
+  } catch {
+    return []
+  }
+}
+
+/** Pure half of the pre-filter: which relay IPv4s are on the shared burn list today. */
+export function filterSharedListedRelays(relays: string[], now: number = Date.now()): string[] {
+  return sharedBurnListedAmong(relays, now)
+}
+
+let torExcludeInFlight: Promise<{
+  ok: boolean
+  relays: number
+  excluded: string[]
+  reason?: string
+}> | undefined
+let torExcludeAppliedSignature = ''
+let torExcludeLastResult = { relays: 0, excluded: 0 }
+
+export function getTorExcludeLastResult(): { relays: number; excluded: number } {
+  return { ...torExcludeLastResult }
+}
+
+/**
+ * Turn the shared burn list (hashes only) back into exits Tor can skip:
+ * listed relay IPv4s from the managed Tor consensus are applied with
+ * SETCONF ExcludeExitNodes (session-only; an empty list clears it).
+ * Best effort: foreign Tor is left alone.
+ */
+export async function applySharedBurnTorExclusions(
+  now: number = Date.now(),
+): Promise<{ ok: boolean; relays: number; excluded: string[]; reason?: string }> {
+  if (torExcludeInFlight) return await torExcludeInFlight
+  torExcludeInFlight = (async () => {
+    try {
+      const relays = await torRelayAddresses()
+      if (relays.length === 0) {
+        return {
+          ok: false,
+          relays: 0,
+          excluded: [],
+          reason: 'managed Tor relay list unavailable (not running or control port not owned)',
+        }
+      }
+      const listed = filterSharedListedRelays(relays, now).slice(0, 200)
+      const signature = listed.join(',')
+      if (signature === torExcludeAppliedSignature) {
+        return { ok: true, relays: relays.length, excluded: listed }
+      }
+      const result = await setManagedTorExcludeExits(listed)
+      if (result.ok) {
+        torExcludeAppliedSignature = signature
+        torExcludeLastResult = { relays: relays.length, excluded: listed.length }
+      }
+      return {
+        ok: result.ok,
+        relays: relays.length,
+        excluded: listed,
+        reason: result.output,
+      }
+    } catch (error) {
+      return {
+        ok: false,
+        relays: 0,
+        excluded: [],
+        reason: error instanceof Error ? error.message : String(error),
+      }
+    } finally {
+      torExcludeInFlight = undefined
+    }
+  })()
+  return await torExcludeInFlight
+}
+
+export function resetTorExcludeState(): void {
+  torExcludeInFlight = undefined
+  torExcludeAppliedSignature = ''
+  torExcludeLastResult = { relays: 0, excluded: 0 }
 }
 
 /**
