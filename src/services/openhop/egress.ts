@@ -177,6 +177,9 @@ export interface OpenHopStats {
   lastGiveupReason?: string
   lastEgressBlock?: string
   burnedBlocks: number
+  pacing: boolean
+  pacingWaits: number
+  pacingWaitedMs: number
   sharedBurnEnabled: boolean
   sharedListedBlocks: number
   bytesUp: number
@@ -206,6 +209,8 @@ const hopStats = {
   coalescedWaits: 0,
   rotationsSucceeded: 0,
   rotationsFailed: 0,
+  pacingWaits: 0,
+  pacingWaitedMs: 0,
   /** Terminal user-visible outcomes: fetches that ultimately succeeded
    * (including after retries) vs fetches that surfaced an error. */
   userSuccesses: 0,
@@ -3574,7 +3579,17 @@ async function openHopFetchInner(
     if (pacingEnabled()) {
       const paceBlock = getCurrentEgressBlock()
       if (paceBlock) {
-        await raceWithAbort(paceForBlock(paceBlock, signal), signal).catch(() => undefined)
+        const paced = await raceWithAbort(paceForBlock(paceBlock, signal), signal).catch(
+          () => undefined,
+        )
+        if (paced && paced.waitedMs > 0) {
+          hopStats.pacingWaits += 1
+          hopStats.pacingWaitedMs += paced.waitedMs
+          recordEvent(
+            'rotation',
+            `Pacing: waited ${Math.round(paced.waitedMs / 100) / 10}s before spending this address again`,
+          )
+        }
       }
     }
     hopStats.fetchRequests += 1
@@ -4113,6 +4128,9 @@ export function getOpenHopStats(): OpenHopStats {
     lastGiveupReason,
     lastEgressBlock,
     burnedBlocks: burnedBlockCount(),
+    pacing: pacingEnabled(),
+    pacingWaits: hopStats.pacingWaits,
+    pacingWaitedMs: hopStats.pacingWaitedMs,
     sharedBurnEnabled: isSharedBurnEnabled(),
     sharedListedBlocks: sharedBurnLiveCount(),
     bytesUp: hopStats.bytesUp,

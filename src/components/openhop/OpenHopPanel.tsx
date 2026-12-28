@@ -21,6 +21,7 @@ import {
   type OpenHopStats,
 } from '../../services/openhop/egress.js'
 import { isSharedBurnEnabled } from '../../services/openhop/sharedBurn.js'
+import { pacingEnabled } from '../../services/openhop/telemetry.js'
 import { saveGlobalConfig } from '../../utils/settings/config.js'
 import { useAppState, useSetAppState } from '../../state/AppState.js'
 import type { LocalJSXCommandContext, LocalJSXCommandOnDone } from '../../types/command.js'
@@ -239,6 +240,14 @@ function OpenHopStatsTab(): React.ReactNode {
           color={stats.turbo ? 'success' : undefined}
         />
         <Stat
+          label="Pacing"
+          value={
+            stats.pacing
+              ? `on (${stats.pacingWaits} wait${stats.pacingWaits === 1 ? '' : 's'}, ${Math.round(stats.pacingWaitedMs / 1000)}s total)`
+              : 'off'
+          }
+        />
+        <Stat
           label="Shared burn list"
           value={
             stats.sharedBurnEnabled
@@ -278,8 +287,8 @@ function OpenHopStatsTab(): React.ReactNode {
   )
 }
 
-type ToggleTarget = 'turbo' | 'torFallback' | 'sharedBurn' | 'resetCache'
-const TOGGLE_ORDER: ToggleTarget[] = ['turbo', 'torFallback', 'sharedBurn', 'resetCache']
+type ToggleTarget = 'turbo' | 'torFallback' | 'sharedBurn' | 'pacing' | 'resetCache'
+const TOGGLE_ORDER: ToggleTarget[] = ['turbo', 'torFallback', 'sharedBurn', 'pacing', 'resetCache']
 
 function ToggleRow({
   label,
@@ -329,6 +338,7 @@ function OpenHopConfigTab(): React.ReactNode {
 
   const torFallbackOn = isOpenHopTorFallbackEnabled()
   const sharedBurnOn = isSharedBurnEnabled()
+  const pacingOn = pacingEnabled()
   const stats = getOpenHopStats()
   const torAvailable = Boolean(stats.torControlAddress)
 
@@ -369,9 +379,18 @@ function OpenHopConfigTab(): React.ReactNode {
             ? 'Shared burn list on: used-up addresses are shared with other users and theirs are skipped.'
             : 'Shared burn list off: used-up addresses stay on this machine only.',
         })
+      } else if (target === 'pacing') {
+        const want = !pacingOn
+        saveGlobalConfig(current => ({ ...current, openhopPacing: want }))
+        setMessage({
+          color: 'suggestion',
+          text: want
+            ? 'Pacing on: a fresh address waits a little between requests so it lasts longer.'
+            : 'Pacing off: requests are sent without waiting.',
+        })
       }
     },
-    [setAppState, sharedBurnOn, torAvailable, torFallbackOn, turboOn],
+    [pacingOn, setAppState, sharedBurnOn, torAvailable, torFallbackOn, turboOn],
   )
 
   useInput((input, key, event) => {
@@ -450,6 +469,12 @@ function OpenHopConfigTab(): React.ReactNode {
         value={sharedBurnOn}
         selected={selected === 'sharedBurn'}
         hint="share/skip used-up exits across users"
+      />
+      <ToggleRow
+        label="Pacing"
+        value={pacingOn}
+        selected={selected === 'pacing'}
+        hint="space requests on a fresh address"
       />
       <Text wrap="truncate-end">
         <Text color={selected === 'resetCache' ? 'claude' : undefined} dimColor={selected !== 'resetCache'}>

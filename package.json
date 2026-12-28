@@ -27,6 +27,7 @@
     "test:tor-auto": "bun scripts/tests/test-tor-auto.mts",
     "test:openhop-sandbox": "bun scripts/tests/test-openhop-sandbox.mts",
     "test:shared-burn": "bun scripts/tests/test-openhop-shared-burn.mts",
+    "test:pacing": "bun scripts/tests/test-openhop-pacing.mts",
     "test:quota": "bun scripts/tests/test-free-quota.mts",
     "test:e2e": "bun scripts/tests/test-cli-mock.mjs",
     "test:auto": "bun --feature=TRANSCRIPT_CLASSIFIER scripts/tests/test-auto-mode.mts",

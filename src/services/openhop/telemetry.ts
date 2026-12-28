@@ -1,6 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { normalizeEgressBlock, openHopStateDir } from './identity.js'
+import { getGlobalConfig } from '../../utils/settings/config.js'
 
 /**
  * Cross-session telemetry and quota-aware pacing for the OpenHop gateway.
@@ -271,11 +272,18 @@ export function pacingConfig(): PacingConfig {
 }
 
 export function pacingEnabled(): boolean {
-  // Pacing is opt-in (VAPECODE_OPENHOP_PACING=1). A local token bucket must
-  // not throttle an address that upstream has not limited: volume alone is
-  // not exhaustion, and delaying a healthy address only wastes time.
+  // On by default (config `openhopPacing`, like the reference OpenHop pacing)
+  // so a fresh shared address is not spent in one burst. Env overrides win;
+  // unreadable config or tests default off so unit tests never sleep.
   const raw = process.env.VAPECODE_OPENHOP_PACING?.trim().toLowerCase()
-  return raw === '1' || raw === 'true' || raw === 'on' || raw === 'yes'
+  if (raw === '1' || raw === 'true' || raw === 'on' || raw === 'yes') return true
+  if (raw === '0' || raw === 'false' || raw === 'off' || raw === 'no') return false
+  if (process.env.NODE_ENV === 'test') return false
+  try {
+    return getGlobalConfig().openhopPacing !== false
+  } catch {
+    return false
+  }
 }
 
 function pruneBuckets(now: number): void {
