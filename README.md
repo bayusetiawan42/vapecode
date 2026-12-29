@@ -24,30 +24,6 @@ irm https://github.com/bayusetiawan42/vapecode/releases/latest/download/install.
 
 Then run `vapecode`. Upgrade with `vapecode update`. Installs older than 0.4.1 cannot self-update; rerun the installer. The installer can set up Cloudflare WARP for the egress gateway (skip with `VAPECODE_SKIP_WARP=1`). The native binary needs no runtime; without one, the bundle needs Bun 1.5+.
 
-## Commands
-
-```sh
-vapecode                                     # interactive TUI
-vapecode -p "fix the tests"                  # one-shot prompt
-vapecode -p "review" --model openrouter/anthropic/claude-sonnet-4
-vapecode models refresh                      # sync the provider/model catalog
-vapecode models list [provider]              # list synced providers and models
-vapecode install                             # install or repair the runtime
-vapecode update                              # upgrade to the latest release
-```
-
-Inside the TUI:
-
-| Command | Action |
-|---|---|
-| `/model` | Pick a model or provider |
-| `/config` | Settings |
-| `/connect` | Sign in to a provider |
-| `/disconnect` | Sign out |
-| `/openhop` | Egress gateway panel |
-| `/yolo` | Accept-everything permission mode |
-| `Shift+Tab` | Cycle permission modes |
-
 ## Providers
 
 Supported: Anthropic, OpenAI, Google, OpenRouter, DeepSeek, OpenCode, and OpenAI-compatible or Anthropic-compatible endpoints configured in `opencode.json`. Authentication is an API key from the environment or config, or `/connect` (device OAuth).
