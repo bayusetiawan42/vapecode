@@ -557,9 +557,13 @@ export async function loginFreebuff(
       page.on('response', onResponse)
 
       await page.goto(`${baseUrl}/login`, { waitUntil: 'domcontentloaded', timeout: 60_000 })
+      // Resolve form controls from the live DOM, not the URL: SPA navigation
+      // can move the URL and re-render the form before the page settles, so
+      // an element handle found early may be detached by the time we fill it.
+      const emailInput = () => page.locator('input[placeholder="Email"]')
+      const codeInput = () => page.locator('input[name="code"]')
       const emailReady = async (): Promise<boolean> =>
-        page
-          .locator('input[placeholder="Email"]')
+        emailInput()
           .isVisible()
           .catch(() => false)
       if (!(await emailReady())) {
@@ -582,20 +586,22 @@ export async function loginFreebuff(
           return { ok: false, attempts: attempt, authFile, reason: lastReason }
         }
       }
-      await page.locator('input[placeholder="Email"]').waitFor({ state: 'visible', timeout: 45_000 })
+      await emailInput().waitFor({ state: 'visible', timeout: 45_000 })
       // Let React hydrate so the Continue button runs the API flow instead of
       // the browser's native form submit (/login?email=...).
       await page.waitForTimeout(1200)
-      await page.locator('input[placeholder="Email"]').fill(email)
+      await emailInput().waitFor({ state: 'visible', timeout: 45_000 })
+      await emailInput().fill(email)
       await page.waitForTimeout(300)
       await page.getByRole('button', { name: 'Continue', exact: true }).click()
       // The signup challenge (Turnstile + reCAPTCHA) can take ~20-30s to
       // settle. If Cloudflare puts a human check on screen, bring Chrome
       // forward and wait for the user to finish it; never click it for them.
       const codeReady = async (): Promise<boolean> => {
-        if (!/\/login\/email/.test(page.url())) return false
-        return page
-          .locator('input[name="code"]')
+        // Element-first readiness: the code input itself is the signal. A
+        // URL check can pass during SPA navigation and then the re-render
+        // replaces the node, so never gate the form on the current URL.
+        return codeInput()
           .isVisible()
           .catch(() => false)
       }
@@ -704,7 +710,10 @@ export async function loginFreebuff(
           { timeout: 30_000 },
         )
         .catch(() => null)
-      await page.locator('input[name="code"]').fill(code)
+      // Re-resolve immediately before filling: the node readiness saw may
+      // have been replaced by a late hydration/render pass.
+      await codeInput().waitFor({ state: 'visible', timeout: 45_000 })
+      await codeInput().fill(code)
       const verifyResponse = await verifyPromise
       const status: number = verifyResponse ? verifyResponse.status() : 0
       let bodyText = ''
