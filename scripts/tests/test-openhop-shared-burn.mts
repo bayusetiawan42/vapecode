@@ -20,6 +20,8 @@ interface HitRecord {
 
 const hits: HitRecord[] = []
 const lists: string[] = []
+let hitStatusOverride: number | undefined
+let hitDelayMs = 0
 const server = createServer((req: IncomingMessage, res: ServerResponse) => {
   const url = req.url ?? '/'
   let raw = ''
@@ -30,6 +32,16 @@ const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     if (req.method === 'POST' && url === '/api/turbo/hit') {
       const body = JSON.parse(raw) as Record<string, unknown>
       hits.push({ body, path: url })
+      if (hitStatusOverride !== undefined) {
+        const status = hitStatusOverride
+        const respond = () => {
+          res.writeHead(status, { 'content-type': 'application/json' })
+          res.end(status === 404 ? '' : JSON.stringify({ ok: false, code: 'server_error' }))
+        }
+        if (hitDelayMs > 0) setTimeout(respond, hitDelayMs)
+        else respond()
+        return
+      }
       const expect = String(body.expect ?? '')
       const day = new Date(Number(body.at)).toISOString().slice(0, 10)
       const entries = expect ? [[expect, day, String(body.mode ?? 'w'), Number(body.at)]] : []
@@ -138,7 +150,41 @@ assert.equal(lists.length, listBeforeOff)
 process.env.VAPECODE_OPENHOP_SHARED_BURN = '1'
 console.log('PASS disable switch turns listing, reporting and sync off')
 
-// 6. Reset clears the cached list but keeps the install id.
+// 6. Concurrent reports for the same block share one POST (dedupe).
+hitStatusOverride = undefined
+hitDelayMs = 150
+const concurrentBlock = '2a09:bac5:d564:25cd::'
+const hitsBeforeConcurrent = hits.length
+const concurrent = await Promise.all([
+  sharedBurn.reportSharedBurnHit('warp', concurrentBlock),
+  sharedBurn.reportSharedBurnHit('warp', concurrentBlock),
+  sharedBurn.reportSharedBurnHit('warp', concurrentBlock),
+])
+assert.equal(hits.length, hitsBeforeConcurrent + 1, 'concurrent reports must share one POST')
+assert(concurrent.every(([ok]) => ok === true))
+hitDelayMs = 0
+console.log('PASS concurrent reports for one block share a single POST')
+
+// 7. A 404 write route (service paused) backs off: the next report is refused
+// locally without another POST, and the reason carries the numeric status.
+hitStatusOverride = 404
+const failedBlock = '2a09:bac5:d567:25af::'
+const hitsBefore404 = hits.length
+const [failOk, failWhy] = await sharedBurn.reportSharedBurnHit('warp', failedBlock)
+assert.equal(failOk, false)
+assert.match(failWhy, /404/)
+assert.equal(hits.length, hitsBefore404 + 1)
+const [coolOk, coolWhy] = await sharedBurn.reportSharedBurnHit('warp', failedBlock)
+assert.equal(coolOk, false)
+assert.match(coolWhy, /recently failed/)
+assert.equal(hits.length, hitsBefore404 + 1, 'cooldown report must not POST again')
+const [otherOk] = await sharedBurn.reportSharedBurnHit('warp', '2a09:bac5:d560:137d::')
+assert.equal(otherOk, false)
+assert.equal(hits.length, hitsBefore404 + 1, 'global backoff must refuse before POST')
+hitStatusOverride = undefined
+console.log('PASS 404 hit route backs off and suppresses repeat POSTs')
+
+// 8. Reset clears the cached list but keeps the install id.
 const instBefore = sharedBurn.sharedBurnStatus().listed
 assert(instBefore > 0)
 sharedBurn.resetSharedBurnState()

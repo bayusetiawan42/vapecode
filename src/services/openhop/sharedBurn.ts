@@ -42,6 +42,10 @@ const MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 const STATE_FILE = 'openhop-shared-burn.json'
 const LOCK_FILE = 'openhop-shared-burn.lock'
 const STATE_RECHECK_MS = 250
+// A block whose report just failed is not POSTed again until this elapses:
+// concurrent 429s from the same exit would otherwise pile identical hits on
+// the service (the live service answers 404 while paused).
+const REPORT_FAIL_COOLDOWN_MS = 60_000
 // Mirrors the reference client's UA so the shared service identifies the
 // protocol the same way it does for OpenHop installs.
 const CLIENT_UA = 'openhop/4.1.4'
@@ -410,7 +414,10 @@ function markFailed(state: SharedBurnState, _why: string, nowMs: number): void {
 }
 
 function serverTrouble(status: number): boolean {
-  return status === 0 || status === 429 || status >= 500
+  // 404 counts too: the live service answers the write route with 404 while
+  // paused, and retrying it on every 429 just spams the log. Treating it as
+  // trouble routes it into the same backoff as 5xx / no-answer.
+  return status === 0 || status === 404 || status === 429 || status >= 500
 }
 
 function mergeBody(state: SharedBurnState, body: Record<string, unknown>, nowMs: number): void {
@@ -622,6 +629,12 @@ export async function sharedBurnSync(
  * BEFORE the egress changes, because the request itself goes through that
  * exit. Returns [stored-or-already-listed, short reason].
  */
+// In-flight hit reports keyed by day-salted hash, so concurrent 429s from the
+// same exit share one POST instead of stacking identical reports. Entries are
+// dropped when the report settles; failures leave a short per-block cooldown.
+const inflightReports = new Map<string, Promise<[boolean, string]>>()
+const failedReportAt = new Map<string, number>()
+
 export async function reportSharedBurnHit(
   mode: string,
   block: string,
@@ -634,30 +647,50 @@ export async function reportSharedBurnHit(
   if (!canon) return [false, 'no exit address']
   const now = Date.now()
   const at = Math.min(now, Math.max(now - 600_000, atMs))
+  const reportKey = sharedBurnKey(sharedBurnUtcDay(at), block)
+  const inflight = inflightReports.get(reportKey)
+  if (inflight) return inflight
+  const lastFailedAt = failedReportAt.get(reportKey) ?? 0
+  if (lastFailedAt > 0 && now - lastFailedAt < REPORT_FAIL_COOLDOWN_MS) {
+    return [false, 'recently failed for this exit']
+  }
   const state = loadState()
-  if (backingOff(state, now)) return [false, "openhop.cfd didn't answer a moment ago"]
+  if (backingOff(state, now)) return [false, "openhop.cfd didn't answer a moment ago (backing off)"]
   if (!routeFlags(proxyAddress)) return [false, 'no way to send it through the exit']
   const hasEntries = Object.keys(state.entries).length > 0
   const body = {
     mode,
     inst: state.inst,
-    expect: sharedBurnKey(sharedBurnUtcDay(at), block),
+    expect: reportKey,
     at: Math.floor(at),
     since: hasEntries ? Math.floor(state.next ?? 0) : 0,
   }
-  const result = await requestJson('POST', '/api/turbo/hit', body, proxyAddress)
-  const current = loadState()
-  const nowAfter = Date.now()
-  if (result.status === 200 && result.body.ok) {
-    mergeBody(current, result.body, nowAfter)
-    bumpToday(current, 'reported', nowAfter)
+  const promise = (async (): Promise<[boolean, string]> => {
+    const result = await requestJson('POST', '/api/turbo/hit', body, proxyAddress)
+    const current = loadState()
+    const nowAfter = Date.now()
+    if (result.status === 200 && result.body.ok) {
+      mergeBody(current, result.body, nowAfter)
+      bumpToday(current, 'reported', nowAfter)
+      saveState(current)
+      failedReportAt.delete(reportKey)
+      return [true, result.body.stored ? 'listed' : 'already listed']
+    }
+    // Keep the numeric status even when the server sends a code: the live
+    // service answers 404 with an empty body, and "404" alone hid that.
+    const code = typeof result.body.code === 'string' ? result.body.code : ''
+    const reason = code ? `${result.status || 'no answer'} ${code}` : String(result.status || 'no answer')
+    failedReportAt.set(reportKey, nowAfter)
+    if (serverTrouble(result.status)) markFailed(current, `report ${reason}`, nowAfter)
     saveState(current)
-    return [true, result.body.stored ? 'listed' : 'already listed']
+    return [false, reason]
+  })()
+  inflightReports.set(reportKey, promise)
+  try {
+    return await promise
+  } finally {
+    if (inflightReports.get(reportKey) === promise) inflightReports.delete(reportKey)
   }
-  const reason = String(result.body.code ?? (result.status || 'no answer'))
-  if (serverTrouble(result.status)) markFailed(current, `report ${reason}`, nowAfter)
-  saveState(current)
-  return [false, reason]
 }
 
 export function sharedBurnStatus(now: number = Date.now()): SharedBurnStatus {

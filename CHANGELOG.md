@@ -12,6 +12,8 @@ scripts/release/extract-release-notes.mjs for GitHub release notes.
 
 ## Unreleased
 
+- fix(openhop): shared burn report failures now back off instead of repeating on every 429 — a 404 from the write route (live service paused) counts as server trouble and enters the same exponential backoff, concurrent reports for one block share a single POST, a failed block is suppressed for 60s, and the logged reason keeps the numeric status when the server sends no error code. Test: `bun run test:shared-burn`.
+
 ## 0.5.24
 
 - feat(freebuff): mark the provider `Freebuff (experimental)` everywhere its name is shown (model picker provider rows and headers, `/connect`, `vapecode models list`), since the upstream chat gate and temp.tf sign-in are still evolving.
