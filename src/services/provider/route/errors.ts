@@ -216,6 +216,32 @@ export function isFreeTierGateError(status: number, text: string, parsed: any, e
   return false
 }
 
+/**
+ * Freebuff upstream free-mode gate: the server refuses direct API chat
+ * completions with `403 free_mode_cli_required`, limiting free mode to its
+ * official CLI. Vapecode surfaces this as a terminal, explained refusal
+ * instead of forwarding the terse upstream wording (or retrying it).
+ */
+export function isFreebuffCliGateError(
+  status: number,
+  text: string,
+  parsed: any,
+  error: any,
+): boolean {
+  if (status !== 403) return false
+  const haystack = [
+    text,
+    typeof parsed?.error === 'string' ? parsed.error : '',
+    typeof error?.code === 'string' ? error.code : '',
+    typeof error?.type === 'string' ? error.type : '',
+    typeof parsed?.error?.code === 'string' ? parsed.error.code : '',
+    typeof parsed?.error?.type === 'string' ? parsed.error.type : '',
+  ].join(' ')
+  return /free_mode_cli_required|free mode is only available through the freebuff cli/i.test(
+    haystack,
+  )
+}
+
 function isGoActiveRefusalError(text: string, parsed: any, error: any): boolean {
   return (
     /freelimitgoactiveerror|go_active/i.test(
@@ -320,8 +346,12 @@ export async function translateUpstreamError(
   }
   const rotationIneffective = response.headers.get('x-openhop-giveup') === 'rotation-ineffective'
   const freeTierGate = isFreeTierGateError(response.status, text, parsed, error)
+  const freebuffGate = isFreebuffCliGateError(response.status, text, parsed, error)
   const goActive = isGoActiveRefusalError(text, parsed, error)
-  if (rotationIneffective) {
+  if (freebuffGate) {
+    message +=
+      ' Freebuff upstream is refusing this direct API request: free mode is limited to the official Freebuff CLI, so vapecode cannot complete chat through the freebuff provider right now. Use the official Freebuff CLI for freebuff models, or switch to an OpenCode/OpenHop model. (WARP/Playwright only affect sign-in and egress; they do not lift this upstream gate.)'
+  } else if (rotationIneffective) {
     message +=
       ' Vapecode rotated egress several times and the free limit persisted on every network address, so the free quota now appears to follow your account instead of your IP: run /connect for free models via your account, wait for the daily reset, or configure your own API key for a provider.'
   } else if (freeTierGate) {
@@ -381,6 +411,9 @@ export async function translateUpstreamError(
     if (value) preserved.set(name, value)
   }
   if (goActive && !preserved.has('x-should-retry')) {
+    preserved.set('x-should-retry', 'false')
+  }
+  if (freebuffGate && !preserved.has('x-should-retry')) {
     preserved.set('x-should-retry', 'false')
   }
   // An OpenHop give-up 502 (transient-exhausted) is self-inflicted terminal:

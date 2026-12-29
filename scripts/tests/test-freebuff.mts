@@ -13,6 +13,7 @@ const temptf = await import('../../src/utils/temptf/index.ts')
 const freebuff = await import('../../src/services/freebuff/api.ts')
 const login = await import('../../src/services/freebuff/login.ts')
 const registry = await import('../../src/services/provider/registry.ts')
+const routeErrors = await import('../../src/services/provider/route/errors.ts')
 
 function listen(handler: (req: IncomingMessage, res: ServerResponse, body: string) => void): Promise<{ url: string; close: () => Promise<void> }> {
   return new Promise((resolve) => {
@@ -168,6 +169,55 @@ assert.equal(definition?.baseURL, 'https://www.codebuff.com/api/v1')
 assert.deepEqual(definition?.apis, ['chat-completions'])
 assert.equal(definition?.auth.header, 'authorization')
 assert.ok(registry.PREFERRED_PROVIDER_ORDER.includes('freebuff'))
+
+// --- browser proxy normalization -----------------------------------------
+assert.equal(login.freebuffBrowserProxyServer(undefined), undefined)
+assert.equal(login.freebuffBrowserProxyServer(false), undefined)
+assert.equal(login.freebuffBrowserProxyServer('  '), undefined)
+assert.equal(login.freebuffBrowserProxyServer('direct'), undefined)
+assert.equal(login.freebuffBrowserProxyServer('OFF'), undefined)
+assert.equal(login.freebuffBrowserProxyServer('127.0.0.1:40000'), 'socks5://127.0.0.1:40000')
+assert.equal(login.freebuffBrowserProxyServer('socks5://127.0.0.1:40000/'), 'socks5://127.0.0.1:40000')
+assert.equal(login.freebuffBrowserProxyServer('http://127.0.0.1:8080'), 'http://127.0.0.1:8080')
+assert.equal(login.freebuffBrowserProxyServer('not-a-proxy'), undefined)
+
+// --- upstream free_mode_cli_required gate --------------------------------
+const gateBody = {
+  error: 'free_mode_cli_required',
+  message:
+    'Free mode is only available through the freebuff CLI. Install it with `npm i -g freebuff`, then run `freebuff`. Calling the API directly is not supported and may get your account banned.',
+}
+assert.equal(
+  routeErrors.isFreebuffCliGateError(403, JSON.stringify(gateBody), gateBody, gateBody),
+  true,
+)
+assert.equal(
+  routeErrors.isFreebuffCliGateError(401, JSON.stringify(gateBody), gateBody, gateBody),
+  false,
+)
+assert.equal(
+  routeErrors.isFreebuffCliGateError(
+    403,
+    JSON.stringify({ error: 'account_suspended', message: 'suspended' }),
+    { error: 'account_suspended' },
+    { error: 'account_suspended' },
+  ),
+  false,
+)
+
+const gateResponse = await routeErrors.translateUpstreamError(
+  new Response(JSON.stringify(gateBody), {
+    status: 403,
+    headers: { 'content-type': 'application/json' },
+  }),
+  'freebuff',
+)
+assert.equal(gateResponse.status, 403)
+assert.equal(gateResponse.headers.get('x-should-retry'), 'false')
+const gateJson: any = await gateResponse.json()
+assert.match(gateJson.error.message, /direct API request/)
+assert.match(gateJson.error.message, /official Freebuff CLI/)
+assert.match(gateJson.error.message, /OpenHop/)
 
 rmSync(tempRoot, { recursive: true, force: true })
 console.log('freebuff tests passed')

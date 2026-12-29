@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { connect } from 'node:net'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { getLatestCode, getNewAddress, type TempTfProvider } from '../../utils/temptf/index.js'
@@ -51,6 +52,12 @@ export interface FreebuffLoginOptions {
   providers?: TempTfProvider[]
   rotateIp?: boolean
   headless?: boolean
+  /**
+   * Browser egress proxy for the sign-in Chrome. `undefined` uses
+   * `VAPECODE_FREEBUFF_PROXY` or the local WARP SOCKS proxy when reachable;
+   * `false` (or env `direct`/`0`/`off`/`none`) keeps the browser direct.
+   */
+  proxy?: string | false
   profileDir?: string
   authFile?: string
   baseUrl?: string
@@ -135,6 +142,59 @@ async function loadChromium(): Promise<any> {
   throw new Error(
     'playwright-core is required for `vapecode freebuff login`. Install it first: bun add playwright-core',
   )
+}
+
+const DEFAULT_FREEBUFF_WARP_PROXY = '127.0.0.1:40000'
+
+/**
+ * Normalize a browser proxy setting for Playwright/Chromium. Accepts a full
+ * proxy URL (`socks5://host:port`, `http://...`) or a bare `host:port`
+ * (treated as SOCKS5, which is what the local WARP proxy speaks).
+ * `false`, empty, and `direct`/`0`/`off`/`none` all mean "no proxy".
+ */
+export function freebuffBrowserProxyServer(value: string | false | undefined): string | undefined {
+  if (value === false) return undefined
+  const raw = value?.trim()
+  if (!raw) return undefined
+  if (/^(direct|0|off|none)$/i.test(raw)) return undefined
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) return raw.replace(/\/+$/, '')
+  if (/^.+:\d+$/.test(raw)) return `socks5://${raw}`
+  return undefined
+}
+
+function tcpReachable(host: string, port: number, timeoutMs = 800): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = connect({ host, port })
+    const done = (ok: boolean) => {
+      socket.destroy()
+      resolve(ok)
+    }
+    socket.once('connect', () => done(true))
+    socket.once('error', () => done(false))
+    socket.setTimeout(timeoutMs, () => done(false))
+  })
+}
+
+/**
+ * Resolve the proxy for the sign-in browser: an explicit option wins, then
+ * `VAPECODE_FREEBUFF_PROXY`, then the local WARP SOCKS proxy when it is
+ * listening (so WARP rotation actually changes the browser egress IP).
+ */
+async function resolveFreebuffLoginProxy(
+  option: string | false | undefined,
+): Promise<{ server: string } | undefined> {
+  if (option === false) return undefined
+  const fromOption = freebuffBrowserProxyServer(option)
+  if (option !== undefined) return fromOption ? { server: fromOption } : undefined
+  const envRaw = process.env.VAPECODE_FREEBUFF_PROXY
+  if (envRaw !== undefined && envRaw.trim()) {
+    const fromEnv = freebuffBrowserProxyServer(envRaw)
+    return fromEnv ? { server: fromEnv } : undefined
+  }
+  if (await tcpReachable('127.0.0.1', 40000)) {
+    return { server: `socks5://${DEFAULT_FREEBUFF_WARP_PROXY}` }
+  }
+  return undefined
 }
 
 function isBlockedHost(hostname: string): boolean {
@@ -327,12 +387,14 @@ export async function loginFreebuff(
   mkdirSync(profileDir, { recursive: true })
 
   const chromium = await loadChromium()
+  const proxy = await resolveFreebuffLoginProxy(options.proxy)
   const context = await chromium.launchPersistentContext(profileDir, {
     channel: 'chrome',
     headless,
     viewport: { width: 1280, height: 900 },
     locale: 'en-US',
     args: ['--disable-blink-features=AutomationControlled'],
+    ...(proxy ? { proxy } : {}),
   })
 
   let lastReason = 'login failed'

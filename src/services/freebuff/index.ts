@@ -1,5 +1,6 @@
 export {
   freebuffAuthFile,
+  freebuffBrowserProxyServer,
   freebuffProfileDir,
   freebuffRootDir,
   loginFreebuff,
