@@ -90,6 +90,45 @@ try {
   assert.equal(login.isEmailRateLimited('Too many emails to this address'), true)
   assert.equal(login.isEmailRateLimited('Check your email / Enter the 6-digit code we sent to x@gmail.com'), false)
   assert.equal(login.isEmailRateLimited('{"ok":true,"next":"code"}'), false)
+
+  // Cloudflare challenge detection routes the login to a human instead of
+  // waiting passively for a page that will never appear on its own.
+  assert.equal(
+    login.freebuffCloudflareChallengeReason({
+      url: 'https://freebuff.com/cdn-cgi/challenge-platform/h/b/xyz',
+      title: 'Just a moment...',
+      bodyText: 'Just a moment...',
+      html: '',
+    }),
+    'Cloudflare challenge page',
+  )
+  assert.equal(
+    login.freebuffCloudflareChallengeReason({
+      url: 'https://freebuff.com/login',
+      title: 'Verify you are human',
+      bodyText: 'Verify you are human',
+      html: '<div class="cf-turnstile"></div>',
+    }),
+    'Cloudflare human verification',
+  )
+  assert.equal(
+    login.freebuffCloudflareChallengeReason({
+      url: 'https://freebuff.com/login',
+      title: 'Login',
+      bodyText: 'Welcome back',
+      html: '<iframe src="https://challenges.cloudflare.com/turnstile/v0/api.js"></iframe>',
+    }),
+    'Cloudflare Turnstile verification',
+  )
+  assert.equal(
+    login.freebuffCloudflareChallengeReason({
+      url: 'https://freebuff.com/login',
+      title: 'Login',
+      bodyText: 'Enter the 6-digit code we sent to x@gmail.com',
+      html: '<main>login</main>',
+    }),
+    undefined,
+  )
 } finally {
   await temptfServer.close()
 }

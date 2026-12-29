@@ -1,6 +1,7 @@
 export {
   FREEBUFF_PROVIDER_DISPLAY_NAME,
   ensureFreebuffToken,
+  freebuffCloudflareChallengeReason,
   freebuffAuthFile,
   freebuffAutoLoginEnabled,
   freebuffBrowserProxyServer,

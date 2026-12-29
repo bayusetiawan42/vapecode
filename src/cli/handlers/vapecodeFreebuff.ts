@@ -30,6 +30,11 @@ export async function vapecodeFreebuffLoginHandler(options: FreebuffLoginCliOpti
             process.stdout.write(`[attempt ${event.attempt}] WARP rotated: ${event.ok ? 'ok' : 'failed'}\n`)
           }
           break
+        case 'challenge':
+          process.stdout.write(
+            `[attempt ${event.attempt}] Cloudflare verification needed (${event.reason}). Complete it in the Chrome window \u2014 login continues automatically.\n`,
+          )
+          break
         case 'address':
           process.stdout.write(`[attempt ${event.attempt}] temp.tf (${event.provider}): ${event.email}\n`)
           break

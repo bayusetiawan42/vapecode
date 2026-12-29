@@ -39,6 +39,7 @@ export interface FreebuffCliToken {
 
 export type FreebuffLoginProgress =
   | { phase: 'rotate'; attempt: number; ok: boolean; detail?: string }
+  | { phase: 'challenge'; attempt: number; reason: string }
   | { phase: 'address'; attempt: number; email: string; provider: TempTfProvider }
   | { phase: 'code-requested'; attempt: number; email: string }
   | { phase: 'rate-limited'; attempt: number; email: string; detail: string }
@@ -52,6 +53,8 @@ export interface FreebuffLoginOptions {
   providers?: TempTfProvider[]
   rotateIp?: boolean
   headless?: boolean
+  /** How long to wait for a human to finish a Cloudflare check. */
+  challengeTimeoutMs?: number
   /**
    * Browser egress proxy for the sign-in Chrome. `undefined` uses
    * `VAPECODE_FREEBUFF_PROXY` or the local WARP SOCKS proxy when reachable;
@@ -80,6 +83,8 @@ const DEFAULT_BASE_URL = 'https://freebuff.com'
 const DEFAULT_ATTEMPTS = 6
 const DEFAULT_PROVIDERS: TempTfProvider[] = ['gmail', 'outlook', 'hotmail']
 const CODE_TIMEOUT_MS = 90_000
+const CHALLENGE_TIMEOUT_MS = 10 * 60_000
+const CHALLENGE_NAV_TIMEOUT_MS = 90_000
 const TRACKER_HOSTS = [
   'fonts.googleapis.com',
   'fonts.gstatic.com',
@@ -222,6 +227,99 @@ export function isEmailRateLimited(text: string): boolean {
 
 interface RateLimitHit {
   detail: string
+}
+
+export interface FreebuffChallengeSnapshot {
+  url: string
+  title: string
+  bodyText: string
+  html: string
+}
+
+export function freebuffCloudflareChallengeReason(snapshot: FreebuffChallengeSnapshot): string | undefined {
+  const url = snapshot.url.toLowerCase()
+  const title = snapshot.title.toLowerCase()
+  const body = snapshot.bodyText
+  const html = snapshot.html.toLowerCase()
+  if (url.includes('/cdn-cgi/challenge-platform/')) return 'Cloudflare challenge page'
+  if (/just a moment/.test(title) || /just a moment/.test(body.toLowerCase())) {
+    return 'Cloudflare "Just a moment" interstitial'
+  }
+  if (/verify you are human|verify you are not a robot/i.test(body)) {
+    return 'Cloudflare human verification'
+  }
+  if (/challenges\.cloudflare\.com|turnstile|cf-turnstile/.test(html)) {
+    return 'Cloudflare Turnstile verification'
+  }
+  if (/attention required.*cloudflare|cloudflare.*attention required/i.test(body)) {
+    return 'Cloudflare attention-required page'
+  }
+  return undefined
+}
+
+async function readFreebuffChallengeSnapshot(page: any): Promise<FreebuffChallengeSnapshot> {
+  const fallback: FreebuffChallengeSnapshot = { url: '', title: '', bodyText: '', html: '' }
+  try {
+    fallback.url = String(page.url() ?? '')
+  } catch {}
+  try {
+    const data = await page.evaluate(() => ({
+      title: document.title ?? '',
+      bodyText: document.body?.innerText ?? '',
+      html: document.documentElement?.outerHTML ?? '',
+    }))
+    return {
+      url: fallback.url,
+      title: typeof data?.title === 'string' ? data.title : '',
+      bodyText: typeof data?.bodyText === 'string' ? data.bodyText : '',
+      html: typeof data?.html === 'string' ? data.html : '',
+    }
+  } catch {
+    return fallback
+  }
+}
+
+async function waitForFreebuffChallengeClearance(params: {
+  page: any
+  attempt: number
+  timeoutMs: number
+  signal?: AbortSignal
+  onProgress: (event: FreebuffLoginProgress) => void
+  isReady: () => Promise<boolean>
+}): Promise<boolean> {
+  let notified = false
+  const deadline = Date.now() + params.timeoutMs
+  while (Date.now() < deadline) {
+    if (params.signal?.aborted) throw new Error('Login cancelled')
+    const snapshot = await readFreebuffChallengeSnapshot(params.page)
+    const reason = freebuffCloudflareChallengeReason(snapshot)
+    if (!reason) {
+      if (await params.isReady().catch(() => false)) return true
+      if (!notified) {
+        notified = true
+        params.onProgress({
+          phase: 'challenge',
+          attempt: params.attempt,
+          reason: 'Cloudflare verification is pending',
+        })
+      }
+    } else if (!notified || reason === 'Cloudflare Turnstile verification') {
+      // Bring Chrome forward whenever a challenge is on screen; the user
+      // completes Turnstile ("Verify you are human") themselves. Never
+      // click or fill the challenge automatically.
+      await params.page.bringToFront().catch(() => {})
+      if (!notified) {
+        notified = true
+        params.onProgress({
+          phase: 'challenge',
+          attempt: params.attempt,
+          reason,
+        })
+      }
+    }
+    await params.page.waitForTimeout(750).catch(() => sleep(750, params.signal))
+  }
+  return false
 }
 
 function saveAuthFile(path: string, payload: FreebuffAuthFile): void {
@@ -380,8 +478,17 @@ export async function loginFreebuff(
   const authFile = options.authFile ?? freebuffAuthFile()
   const profileDir = options.profileDir ?? freebuffProfileDir()
   const codeTimeoutMs = options.codeTimeoutMs ?? CODE_TIMEOUT_MS
+  const challengeTimeoutMs =
+    options.challengeTimeoutMs ??
+    (Number.isFinite(Number(process.env.VAPECODE_FREEBUFF_CHALLENGE_TIMEOUT_MS))
+      ? Number(process.env.VAPECODE_FREEBUFF_CHALLENGE_TIMEOUT_MS)
+      : CHALLENGE_TIMEOUT_MS)
   const headless = options.headless ?? process.env.VAPECODE_FREEBUFF_HEADLESS === '1'
   const report = (event: FreebuffLoginProgress) => options.onProgress?.(event)
+  // A headed browser is required whenever a human may need to finish a
+  // Cloudflare check. Headless auto-login can still try the fast path, but
+  // it must never burn the full retry loop on a challenge nobody can click.
+  const challengeWaitMs = headless ? 0 : challengeTimeoutMs
 
   mkdirSync(freebuffRootDir(), { recursive: true })
   mkdirSync(profileDir, { recursive: true })
@@ -450,6 +557,31 @@ export async function loginFreebuff(
       page.on('response', onResponse)
 
       await page.goto(`${baseUrl}/login`, { waitUntil: 'domcontentloaded', timeout: 60_000 })
+      const emailReady = async (): Promise<boolean> =>
+        page
+          .locator('input[placeholder="Email"]')
+          .isVisible()
+          .catch(() => false)
+      if (!(await emailReady())) {
+        const cleared = await waitForFreebuffChallengeClearance({
+          page,
+          attempt,
+          timeoutMs: challengeWaitMs,
+          signal: options.signal,
+          onProgress: report,
+          isReady: emailReady,
+        })
+        if (!cleared) {
+          lastReason = headless
+            ? 'Cloudflare verification requires a visible browser; run `vapecode freebuff login` without --headless'
+            : 'Cloudflare verification was not completed in time'
+          report({ phase: 'retry', attempt, reason: lastReason })
+          page.off('response', onResponse)
+          await page.close().catch(() => {})
+          await context.close().catch(() => {})
+          return { ok: false, attempts: attempt, authFile, reason: lastReason }
+        }
+      }
       await page.locator('input[placeholder="Email"]').waitFor({ state: 'visible', timeout: 45_000 })
       // Let React hydrate so the Continue button runs the API flow instead of
       // the browser's native form submit (/login?email=...).
@@ -457,29 +589,63 @@ export async function loginFreebuff(
       await page.locator('input[placeholder="Email"]').fill(email)
       await page.waitForTimeout(300)
       await page.getByRole('button', { name: 'Continue', exact: true }).click()
-      // The signup challenge (Turnstile + reCAPTCHA) can take ~20-30s to settle.
-      // Wait for the code page, but bail early when the email throttle appears.
-      const navDeadline = Date.now() + 90_000
+      // The signup challenge (Turnstile + reCAPTCHA) can take ~20-30s to
+      // settle. If Cloudflare puts a human check on screen, bring Chrome
+      // forward and wait for the user to finish it; never click it for them.
+      const codeReady = async (): Promise<boolean> => {
+        if (!/\/login\/email/.test(page.url())) return false
+        return page
+          .locator('input[name="code"]')
+          .isVisible()
+          .catch(() => false)
+      }
+      const navDeadline = Date.now() + CHALLENGE_NAV_TIMEOUT_MS
       let codePageReady = false
+      let challengeTimedOut = false
       while (Date.now() < navDeadline) {
         if (options.signal?.aborted) throw new Error('Login cancelled')
         if (rateLimitHit) break
-        if (/\/login\/email/.test(page.url())) {
-          const visible = await page
-            .locator('input[name="code"]')
-            .isVisible()
-            .catch(() => false)
-          if (visible) {
-            codePageReady = true
+        if (await codeReady()) {
+          codePageReady = true
+          break
+        }
+        const snapshot = await readFreebuffChallengeSnapshot(page)
+        const challengeReason = freebuffCloudflareChallengeReason(snapshot)
+        if (challengeReason) {
+          if (challengeWaitMs <= 0) {
+            challengeTimedOut = true
             break
           }
+          const cleared = await waitForFreebuffChallengeClearance({
+            page,
+            attempt,
+            timeoutMs: challengeWaitMs,
+            signal: options.signal,
+            onProgress: report,
+            isReady: codeReady,
+          })
+          if (!cleared) {
+            challengeTimedOut = true
+            break
+          }
+          codePageReady = await codeReady()
+          break
         }
-        const body = await page.evaluate(() => document.body?.innerText ?? '').catch(() => '')
-        if (isEmailRateLimited(body)) {
-          rateLimitHit = { detail: body.slice(0, 240) }
+        if (isEmailRateLimited(snapshot.bodyText)) {
+          rateLimitHit = { detail: snapshot.bodyText.slice(0, 240) }
           break
         }
         await sleep(500, options.signal)
+      }
+      if (challengeTimedOut) {
+        lastReason = headless
+          ? 'Cloudflare verification requires a visible browser; run `vapecode freebuff login` without --headless'
+          : 'Cloudflare verification was not completed in time'
+        report({ phase: 'retry', attempt, reason: lastReason })
+        page.off('response', onResponse)
+        await page.close().catch(() => {})
+        await context.close().catch(() => {})
+        return { ok: false, attempts: attempt, authFile, reason: lastReason }
       }
       if (rateLimitHit) {
         const detail = rateLimitHit.detail
