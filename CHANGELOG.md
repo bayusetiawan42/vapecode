@@ -12,7 +12,7 @@ scripts/release/extract-release-notes.mjs for GitHub release notes.
 
 ## Unreleased
 
-- docs(repo): present Vapecode as a normal terminal AI coding agent — README rewritten without free/unlimited or Claude Code rebrand framing (install, features, usage, providers, and development only, non-affiliation disclaimer kept), package renamed `claude-code-opencode` → `vapecode` with a neutral description, stale root assets removed, the 2026-12-27 audit archived under `docs/audits/`, and the local agent prompt filed at `docs/ollie.md`. Gitignored `dist/`/`tmp/` research trees cleaned locally.
+- docs(repo): present Vapecode as a normal terminal AI coding agent — README rewritten without free/unlimited or Claude Code rebrand framing (install, features, usage, providers, and development only, non-affiliation disclaimer kept), package renamed `claude-code-opencode` → `vapecode` with a neutral description, stale root assets removed, the 2026-12-27 audit archived under `docs/audits/`, and the local agent prompt filed at `docs/ollie.md`. Gitignored `dist/`/`tmp/` research trees cleaned locally. The README was then simplified further for new users: plain-language intro, a 1-minute 1-2-3 install flow, friendlier feature/command tables, copy-paste examples, and technical detail collapsed under expandable sections.
 - fix(openhop): shared burn report failures now back off instead of repeating on every 429 — a 404 from the write route (live service paused) counts as server trouble and enters the same exponential backoff, concurrent reports for one block share a single POST, a failed block is suppressed for 60s, and the logged reason keeps the numeric status when the server sends no error code. Test: `bun run test:shared-burn`.
 
 ## 0.5.24

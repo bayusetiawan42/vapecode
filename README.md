@@ -4,129 +4,197 @@
 
 # Vapecode
 
-**A terminal AI coding agent for your codebase.**
+**Your AI coding assistant in the terminal.**
 
-<sub>An independent project — not affiliated with or endorsed by Anthropic.</sub>
+Chat with it, let it edit files and run commands, and pick any model you like.
+Works on macOS, Linux, and Windows.
 
-[![Release](https://img.shields.io/github/v/release/bayusetiawan42/vapecode?color=6E56CF&label=release)](https://github.com/bayusetiawan42/vapecode/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/bayusetiawan42/vapecode/total?color=6E56CF&label=downloads)](https://github.com/bayusetiawan42/vapecode/releases)
-[![License](https://img.shields.io/badge/license-MIT-6E56CF)](LICENSE)
+<sub>An independent project — not affiliated with Anthropic.</sub>
 
-[Get started](#quickstart) · [Features](#features) · [Usage](#usage) · [Providers](#providers--auth) · [Development](#development)
+[![Release](https://img.shields.io/github/v/release/bayusetiawan42/vapecode?label=release)](https://github.com/bayusetiawan42/vapecode/releases/latest)
+[![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
-<img src="assets/preview.png" alt="Vapecode TUI with parallel subagents" width="880" />
+<img src="assets/preview.png" alt="Vapecode in action" width="880" />
 
 </div>
 
-## Quickstart
+---
 
-Install the native binary into `~/.vapecode` (no runtime required; falls back to a single-file Bun bundle, Bun 1.5+, when no native build exists), then run it:
+## 🚀 Get started in 1 minute
 
-**macOS / Linux / Git Bash**
+**1. Install** — copy, paste, done:
 
 ```sh
+# macOS / Linux
 curl -fsSL https://github.com/bayusetiawan42/vapecode/releases/latest/download/install.sh | sh
 ```
 
-**Windows (PowerShell)** — then reopen your terminal so `vapecode` is picked up:
-
 ```powershell
+# Windows (PowerShell)
 irm https://github.com/bayusetiawan42/vapecode/releases/latest/download/install.ps1 | iex
 ```
+
+**2. Run it**
 
 ```sh
 vapecode
 ```
 
-Upgrade any time with `vapecode update`. Releases ship gzip-only artifacts, so very old installs (pre-0.4.1) should re-run the one-liner installer. Windows users: if `vapecode` is not found after installing, reopen the terminal so the updated `PATH` takes effect. The installer can optionally set up Cloudflare WARP for the built-in egress gateway; skip with `VAPECODE_SKIP_WARP=1`.
+**3. Start chatting** — type what you want in plain language:
 
-## Features
-
-- **Interactive TUI** — chat, tool calls, diffs, and permissions in the terminal, with keyboard-driven panels for models, settings, and connection state.
-- **Tools and subagents** — file editing, shell commands, search, and parallel subagents for larger tasks.
-- **Multi-provider** — Anthropic, OpenAI, Google, OpenRouter, DeepSeek, OpenCode, or any OpenAI-/Anthropic-compatible endpoint from your config.
-- **Model picker and catalog** — browsable provider/model list kept in sync with upstream catalogs; inspect it with `vapecode models list`.
-- **Permission modes** — approve every action, or cycle modes with `Shift+Tab` (including an accept-everything mode via `/yolo`).
-- **Built-in WebSearch** — web search available on every model, no extra tooling.
-
-## Usage
-
-**CLI**
-
-```sh
-vapecode                                     # start the interactive TUI
-vapecode -p "fix the tests"                  # one-shot prompt
-vapecode -p "review" --model openrouter/anthropic/claude-sonnet-4
-vapecode models refresh                      # sync the models/providers catalog
-vapecode models list [provider]              # list synced providers and models
-vapecode install                             # install or repair the runtime
-vapecode update                              # upgrade to the latest release
-vapecode --help
+```
+> fix the failing tests in src/api/
+> explain what this function does
+> add a dark-mode toggle to the settings page
 ```
 
-**Inside the TUI**
+That's it. Vapecode reads your project, suggests changes, and asks before running anything sensitive.
 
-| Command | What it does |
+> 💡 **Windows:** reopen your terminal after installing so `vapecode` is found.
+
+---
+
+## ✨ What it can do
+
+| | |
 |---|---|
-| `/model` | Pick a model/provider |
-| `/config` | Settings panel |
-| `/connect` | Sign in to a provider (device OAuth or API key) |
-| `/disconnect` | Sign out of connected providers |
-| `/openhop` | Egress gateway panel — stats, proxy toggles, cache reset, live logs |
-| `/yolo` | Toggle accept-everything mode (`/dangerously-bypass-permission`) |
-| `Shift+Tab` | Cycle permission modes |
+| 💬 **Chat & code** | Ask questions, edit files, run terminal commands — all from one window. |
+| 🤖 **Any model** | Anthropic, OpenAI, Google, OpenRouter, DeepSeek, OpenCode, or your own endpoint. Switch anytime with `/model`. |
+| 🔍 **Searches the web** | Built-in web search on every model. |
+| ✅ **You stay in control** | Approve each action, or relax with `Shift+Tab`. Nothing runs without your say-so. |
+| 🧩 **Works in parallel** | Hand big jobs to sub-agents and keep working on the rest. |
 
-## Providers & auth
+---
 
-Bring your own provider key (via environment variable or your `opencode.json` config), or sign in with `/connect`. OpenCode's device OAuth connections refresh automatically; `/disconnect` removes them.
+## 🎮 Everyday commands
 
-**Model resolution order**
+| Type this | What happens |
+|---|---|
+| `/model` | Pick a different model |
+| `/config` | Open settings |
+| `/connect` | Sign in to a provider |
+| `/disconnect` | Sign out |
+| `/yolo` | Let it work without asking each time |
+| `Shift+Tab` | Switch permission mode |
 
-1. `--model provider/model` flag
-2. `OPENCODE_MODEL` or `VAPECODE_MODEL` env var
-3. `"model"` in your OpenCode config
-4. Default model
+Prefer the terminal directly?
 
-Any `provider/model` works, including custom providers in `opencode.json`. All six language APIs are supported: `chat-completions`, `messages`, `responses`, `generate-content`, `interactions`, and `mistral-chat`.
+```sh
+vapecode -p "fix the tests"                          # one quick job, no chat window
+vapecode -p "review this" --model openai/gpt-5       # pick a model for this job
+vapecode update                                      # get the latest version
+```
 
-## FAQ
+---
 
-**Where does my code go?**
-Prompts and tool calls are sent to the backend of the model you selected — your chosen provider directly. Nothing else phones home beyond update checks and catalog sync.
+## 🔑 Connecting a model provider
 
-**How do I update or uninstall?**
-Update with `vapecode update` (very old releases: re-run the one-liner installer). To uninstall, delete the binary from `~/.vapecode`, its launcher from your bin dir, and remove `~/.vapecode` from your `PATH`.
+You have two easy options — pick whichever fits:
 
-**Is this affiliated with Anthropic?**
-No. Vapecode is an independent project, not affiliated with or endorsed by Anthropic.
+1. **Sign in once** — run `/connect` inside Vapecode and follow the short browser flow.
+2. **Use your own API key** — set it in your environment or in `opencode.json`:
 
-## Development
+```jsonc
+{
+  "provider": {
+    "openai": { "options": { "apiKey": "sk-..." } }
+  }
+}
+```
+
+Then pick your model with `/model`. Not sure which model to use?
+Run `vapecode models list` to browse what's available.
+
+<details>
+<summary><b>For the detail-oriented</b> — how the default model is chosen</summary>
+
+<br>
+
+Vapecode picks your model in this order:
+
+1. The `--model provider/model` flag you pass on the command line
+2. The `OPENCODE_MODEL` or `VAPECODE_MODEL` environment variable
+3. The `"model"` setting in your `opencode.json`
+4. A sensible built-in default
+
+</details>
+
+---
+
+## ❓ Common questions
+
+<details>
+<summary><b>Is my code sent anywhere?</b></summary>
+
+Only to the provider of the model you selected (for example, OpenAI if you picked an OpenAI model). Vapecode itself doesn't upload your project anywhere else — aside from occasional update and model-list checks.
+
+</details>
+
+<details>
+<summary><b>How do I update?</b></summary>
+
+```sh
+vapecode update
+```
+
+Very old installs (before 0.4.1) can't self-update — just re-run the install command above; it replaces everything in place.
+
+</details>
+
+<details>
+<summary><b>How do I uninstall?</b></summary>
+
+Delete the `~/.vapecode` folder and its launcher, then remove `~/.vapecode` from your `PATH`. That's it.
+
+</details>
+
+<details>
+<summary><b>Is this made by Anthropic?</b></summary>
+
+No — Vapecode is an independent project and isn't affiliated with Anthropic.
+
+</details>
+
+---
+
+## 🛠️ For developers
+
+<details>
+<summary><b>Run from source &amp; build</b></summary>
+
+<br>
+
+You need [Bun 1.5+](https://bun.sh). Then:
 
 ```sh
 git clone https://github.com/bayusetiawan42/vapecode && cd vapecode
 bun install
-bun run dev
+bun run dev        # run it
 ```
 
-**Build** (Bun 1.5+)
+Build your own copy:
 
 ```sh
-bun run build:standalone   # dist/vapecode.mjs — portable Bun bundle
-bun run build:native       # dist/vapecode(.exe) — native binary via bun build --compile
+bun run build:standalone   # single-file bundle → dist/vapecode.mjs
+bun run build:native       # native binary → dist/vapecode(.exe)
 ```
 
-**Tests** (local mocks, no network or credentials required)
+Run the tests (they use local mocks — no network or accounts needed):
 
-| Script | Covers |
-|---|---|
-| `bun run test:bridge` | Protocol translation, streaming, tools |
-| `bun run test:catalog` | Models/providers catalog sync and cache |
-| `bun run test:connect` | Device OAuth, refresh, revoke |
-| `bun run test:providers` | Multi-provider registry and bridge routing |
-| `bun run test:e2e` | Full CLI loop against a mock upstream |
+```sh
+bun run test:bridge     # talking to different providers
+bun run test:catalog    # model list sync
+bun run test:connect    # sign-in flow
+bun run test:providers  # provider routing
+bun run test:e2e        # full app, end to end
+```
+
+</details>
+
+---
 
 <div align="center">
 
-Released under the [MIT license](LICENSE)
+Released under the [MIT license](LICENSE) · Made with ☕
 
 </div>
