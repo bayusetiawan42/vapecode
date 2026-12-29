@@ -61,6 +61,7 @@ import {
 } from '../protocols/shared.js'
 import { handleOpenAIChatRequest } from '../protocols/openai-chat.js'
 import { ensureFreebuffRun, ensureFreebuffSession, FreebuffApiError } from '../../freebuff/api.js'
+import { ensureFreebuffToken } from '../../freebuff/login.js'
 import { handleResponsesRequest } from '../protocols/openai-responses.js'
 import { handleGeminiRequest } from '../protocols/gemini.js'
 import { handleInteractionsRequest } from '../protocols/google-interactions.js'
@@ -1212,29 +1213,75 @@ export async function handleMessagesRequest(
 
   const handler: ProtocolHandler = handlerByApi[resolved.api] ?? handleOpenAIChatRequest
   const translatedAttempt = async (attemptToken: string | undefined): Promise<Response> => {
+    // Freebuff auto-login: when admission rejects the token (401/403),
+    // renew it once via the temp.tf sign-in and retry admission+run
+    // instead of surfacing "run vapecode freebuff login" mid-request.
+    // `ensureFreebuffToken({ force: true })` is single-flight, so
+    // concurrent attempts share one browser login, and its failure
+    // cooldown stops a broken login from looping inside one request.
+    let effectiveToken = attemptToken
     if (resolved.providerID === 'freebuff') {
-      try {
-        const freebuffToken = attemptToken ?? token ?? ''
+      const admit = async (): Promise<void> => {
+        const freebuffToken = effectiveToken ?? token ?? ''
         await ensureFreebuffSession(freebuffToken, resolved.wireModelID, { signal })
         await ensureFreebuffRun(freebuffToken, resolved.wireModelID, { signal })
+      }
+      try {
+        await admit()
       } catch (error: any) {
-        if (error instanceof FreebuffApiError) {
-          const kind =
-            error.status === 401
-              ? 'authentication_error'
-              : error.status === 403
-                ? 'permission_error'
-                : 'api_error'
-          return anthropicErrorResponse(error.status || 502, error.message, kind)
+        const status = error instanceof FreebuffApiError ? error.status : undefined
+        const isAuthRejection = status === 401 || status === 403
+        if (!isAuthRejection || signal?.aborted) {
+          if (error instanceof FreebuffApiError) {
+            const kind =
+              error.status === 401
+                ? 'authentication_error'
+                : error.status === 403
+                  ? 'permission_error'
+                  : 'api_error'
+            return anthropicErrorResponse(error.status || 502, error.message, kind)
+          }
+          return anthropicErrorResponse(
+            502,
+            `Freebuff session admission failed: ${error?.message ?? String(error)}`,
+            'api_error',
+          )
         }
-        return anthropicErrorResponse(
-          502,
-          `Freebuff session admission failed: ${error?.message ?? String(error)}`,
-          'api_error',
-        )
+        try {
+          effectiveToken = await ensureFreebuffToken({ ...(signal ? { signal } : {}), force: true })
+        } catch (loginError: any) {
+          return anthropicErrorResponse(
+            502,
+            `Freebuff auto-login failed: ${loginError?.message ?? String(loginError)}`,
+            'api_error',
+          )
+        }
+        if (effectiveToken === (attemptToken ?? token)) {
+          // Renewal returned the same token (another attempt already
+          // refreshed the store): retry admission once with it.
+        }
+        try {
+          await admit()
+        } catch (retryError: any) {
+          if (retryError instanceof FreebuffApiError) {
+            const kind =
+              retryError.status === 401
+                ? 'authentication_error'
+                : retryError.status === 403
+                  ? 'permission_error'
+                  : 'api_error'
+            return anthropicErrorResponse(retryError.status || 502, retryError.message, kind)
+          }
+          return anthropicErrorResponse(
+            502,
+            `Freebuff session admission failed: ${retryError?.message ?? String(retryError)}`,
+            'api_error',
+          )
+        }
       }
     }
-    let response = await handler(wireBody, resolved, attemptToken, signal)
+    const wireToken = effectiveToken ?? attemptToken
+    let response = await handler(wireBody, resolved, wireToken, signal)
     let loweredRetries = 0
     let currentWireBody: Json = wireBody
     while (
@@ -1250,7 +1297,7 @@ export async function handleMessagesRequest(
       if (!lowerBodyEffort(nextBody)) break
       loweredRetries += 1
       currentWireBody = nextBody
-      response = await handler(currentWireBody, resolved, attemptToken, signal)
+      response = await handler(currentWireBody, resolved, wireToken, signal)
     }
     return collapseIfStreamed(response, callerWantedStream, signal)
   }

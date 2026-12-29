@@ -195,9 +195,11 @@ function addProviderModelOptions(
   // - `openhop`: always shows ONLY `*-free` models (anonymous, no /connect).
   // - `opencode`: requires /connect (or explicit credential); shows `*-free`
   //   models on free plan, plus `$0` and paid models on a paid plan.
+  // - `freebuff`: always open — auto-login creates the token on first use.
   // - other providers: require a credential or local / zero-cost configured model.
+  const isFreebuff = providerID === FREEBUFF_PROVIDER_ID
   if (isOpenCodeProvider && !hasOpenCodeAccount) return
-  if (!isOpenHopProvider && !isOpenCodeProvider && !paidAccess) {
+  if (!isOpenHopProvider && !isOpenCodeProvider && !isFreebuff && !paidAccess) {
     const hasLocalConfigured = Object.keys(configuredModels ?? {}).some(modelID =>
       isLocalResolvedModel(`${providerID}/${modelID}`),
     )
@@ -410,9 +412,15 @@ export function getModelProviderOptions(): ModelProviderOption[] {
       continue
     }
     const connection = getProviderConnectionSync(providerID)
-    const connected = connection.connected || (!isOpenCodeProvider && selectableModelCount > 0)
+    // Freebuff is always available through auto-login, so its row opens
+    // even before the first browser sign-in writes a token.
+    const isFreebuff = providerID === FREEBUFF_PROVIDER_ID
+    const connected =
+      isFreebuff || connection.connected || (!isOpenCodeProvider && selectableModelCount > 0)
     let statusLabel: string
-    if (isOpenCodeProvider) {
+    if (isFreebuff) {
+      statusLabel = connected ? 'Connected' : 'Not connected'
+    } else if (isOpenCodeProvider) {
       statusLabel = connected
         ? hasOpenCodePaidPlanAccess()
           ? 'Connected'

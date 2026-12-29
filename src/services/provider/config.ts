@@ -37,7 +37,7 @@ import {
   getNineRouterModel,
 } from './ninerouter.js'
 import { hasEnabledProviderBucket } from './buckets.js'
-import { readFreebuffAuthTokenSync } from '../freebuff/login.js'
+import { freebuffAutoLoginEnabled, readFreebuffAuthTokenSync } from '../freebuff/login.js'
 import { FREEBUFF_PROVIDER_ID, freebuffWireModelId } from '../freebuff/api.js'
 
 export { buildEndpoint, mapCatalogApi } from './route/endpoint.js'
@@ -337,7 +337,14 @@ function resolveOpenCodeCredentialSourceSync(params: {
     if (baseURL && isLocalOpenCodeUrl(baseURL)) return 'local'
     return undefined
   }
-  if (providerID === FREEBUFF_PROVIDER_ID && readFreebuffAuthTokenSync()) return 'freebuff:auth'
+  // Freebuff is always available: a stored token counts as connected, and
+  // with auto-login enabled a missing token is created on first use, so
+  // the picker never reports it as not connected merely because login has
+  // not happened yet. With auto-login disabled it still needs a token.
+  if (providerID === FREEBUFF_PROVIDER_ID) {
+    if (readFreebuffAuthTokenSync()) return 'freebuff:auth'
+    if (freebuffAutoLoginEnabled()) return 'freebuff:auto'
+  }
   if (getConfiguredProviderApiKey(provider)) return 'config'
   // Explicit buckets win over the legacy single-config key in the
   // async resolver; for sync gating they simply count as connected.

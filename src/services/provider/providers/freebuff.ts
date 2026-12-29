@@ -9,7 +9,7 @@ import type { ProviderDefinition } from './types.js'
  */
 export const freebuff: ProviderDefinition = {
   id: 'freebuff',
-  name: 'Freebuff',
+  name: 'Freebuff (experimental)',
   baseURL: 'https://www.codebuff.com/api/v1',
   auth: { env: ['FREEBUFF_API_KEY', 'FREEBUFF_AUTH_TOKEN'], header: 'authorization' },
   apis: ['chat-completions'],

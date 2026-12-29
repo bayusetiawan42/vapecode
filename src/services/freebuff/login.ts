@@ -658,3 +658,103 @@ export async function readFreebuffAuth(): Promise<FreebuffAuthFile | null> {
     return null
   }
 }
+
+/**
+ * Auto-login gate for the request path. `loginFreebuff` is the existing
+ * temp.tf sign-in; this helper only decides WHEN to run it:
+ *
+ * - disabled by env when `VAPECODE_FREEBUFF_AUTO_LOGIN=0` (or tests set
+ *   `NODE_ENV=test` without opting in via `=1`);
+ * - returns the stored token unchanged when it exists and is not stale
+ *   (401/403 handling lives in the caller, which passes `force: true`);
+ * - otherwise runs `loginFreebuff` once — concurrent callers share the
+ *   single in-flight promise — and returns the freshly saved token.
+ *
+ * `force` bypasses the stored-token fast path but still never runs a
+ * second login while one is already in flight. Every failure is a throw
+ * with the login reason (or the "auto-login disabled after failure"
+ * cooldown guard) so callers surface one honest error instead of
+ * looping re-logins inside a single request.
+ */
+export interface EnsureFreebuffTokenOptions {
+  /** Ignore the stored token and sign in again (401/403 retry). */
+  force?: boolean
+  /** Abort signal forwarded to the browser login. */
+  signal?: AbortSignal
+  /** Progress events forwarded to `loginFreebuff`. */
+  onProgress?: (event: FreebuffLoginProgress) => void
+  /** Injection seam for tests: replaces the real browser login. */
+  loginFn?: (options: FreebuffLoginOptions) => Promise<FreebuffLoginResult>
+}
+
+const FREEBUFF_AUTO_LOGIN_FAILURE_COOLDOWN_MS = 60_000
+let inflightAutoLogin: Promise<string> | undefined
+let lastAutoLoginFailureAt = 0
+let lastAutoLoginFailureReason = ''
+
+/** Display name shown wherever the provider is listed (picker, /connect, CLI). */
+export const FREEBUFF_PROVIDER_DISPLAY_NAME = 'Freebuff (experimental)'
+
+export function freebuffAutoLoginEnabled(): boolean {
+  const raw = process.env.VAPECODE_FREEBUFF_AUTO_LOGIN?.trim().toLowerCase()
+  if (raw === '0' || raw === 'false' || raw === 'off' || raw === 'no') return false
+  if (raw === '1' || raw === 'true' || raw === 'on' || raw === 'yes') return true
+  // Tests stay deterministic: auto-login never launches a browser unless a
+  // test opts in explicitly with VAPECODE_FREEBUFF_AUTO_LOGIN=1.
+  if (process.env.NODE_ENV === 'test') return false
+  return true
+}
+
+/** Test hook: clears the single-flight promise and failure cooldown. */
+export function resetFreebuffAutoLogin(): void {
+  inflightAutoLogin = undefined
+  lastAutoLoginFailureAt = 0
+  lastAutoLoginFailureReason = ''
+}
+
+export async function ensureFreebuffToken(
+  options: EnsureFreebuffTokenOptions = {},
+): Promise<string> {
+  const performLogin = options.loginFn ?? loginFreebuff
+  const stored = readFreebuffAuthTokenSync()
+  if (!options.force && stored) return stored
+  if (!options.force && !stored && !freebuffAutoLoginEnabled()) {
+    throw new Error(
+      'Freebuff requires sign-in. Run `vapecode freebuff login` or set FREEBUFF_API_KEY.',
+    )
+  }
+  if (inflightAutoLogin) return inflightAutoLogin
+
+  const sinceFailureMs = Date.now() - lastAutoLoginFailureAt
+  if (
+    lastAutoLoginFailureAt > 0 &&
+    sinceFailureMs < FREEBUFF_AUTO_LOGIN_FAILURE_COOLDOWN_MS &&
+    !(options.signal?.aborted)
+  ) {
+    throw new Error(
+      `Freebuff auto-login failed recently (${lastAutoLoginFailureReason}); retrying in ${Math.ceil((FREEBUFF_AUTO_LOGIN_FAILURE_COOLDOWN_MS - sinceFailureMs) / 1000)}s, or run \`vapecode freebuff login\` manually.`,
+    )
+  }
+
+  const promise = (async (): Promise<string> => {
+    const result = await performLogin({
+      ...(options.signal ? { signal: options.signal } : {}),
+      ...(options.onProgress ? { onProgress: options.onProgress } : {}),
+    })
+    if (!result.ok || !result.authToken) {
+      const reason = result.reason ?? 'login failed'
+      lastAutoLoginFailureAt = Date.now()
+      lastAutoLoginFailureReason = reason
+      throw new Error(`Freebuff auto-login failed: ${reason}`)
+    }
+    lastAutoLoginFailureAt = 0
+    lastAutoLoginFailureReason = ''
+    return result.authToken
+  })()
+  inflightAutoLogin = promise
+  try {
+    return await promise
+  } finally {
+    if (inflightAutoLogin === promise) inflightAutoLogin = undefined
+  }
+}

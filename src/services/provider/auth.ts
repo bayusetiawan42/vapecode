@@ -37,7 +37,7 @@ import {
 } from './constants.js'
 import { DatabaseSync } from '../../utils/sqlite.js'
 import { OpenCodeAuthError } from './errors.js'
-import { readFreebuffAuthTokenSync } from '../freebuff/login.js'
+import { ensureFreebuffToken, readFreebuffAuthTokenSync } from '../freebuff/login.js'
 
 export { OpenCodeAuthError } from './errors.js'
 
@@ -536,9 +536,16 @@ export async function resolveOpenCodeCredential(params: {
   if (providerID === 'freebuff') {
     const token = readFreebuffAuthTokenSync()
     if (token) return { token, source: 'freebuff:auth' }
-    throw new OpenCodeAuthError(
-      'Freebuff requires sign-in. Run `vapecode freebuff login` or set FREEBUFF_API_KEY.',
-    )
+    // No stored token: auto-login (temp.tf browser sign-in) instead of
+    // failing. `ensureFreebuffToken` throws the manual remedy when
+    // auto-login is disabled (env/test), after a recent failure cooldown,
+    // or when the browser login itself fails.
+    try {
+      const fresh = await ensureFreebuffToken()
+      return { token: fresh, source: 'freebuff:auth' }
+    } catch (error: any) {
+      throw new OpenCodeAuthError(error?.message ?? String(error))
+    }
   }
 
   const row = readEffectiveDbCredential(providerID)

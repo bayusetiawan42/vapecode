@@ -1,5 +1,6 @@
 // Handlers for `vapecode freebuff login` and `vapecode freebuff models`.
 import {
+  ensureFreebuffToken,
   FREEBUFF_FALLBACK_MODELS,
   FreebuffApiError,
   getFreebuffCatalogCache,
@@ -73,10 +74,17 @@ export async function vapecodeFreebuffLoginHandler(options: FreebuffLoginCliOpti
 }
 
 export async function vapecodeFreebuffModelsHandler(options: { refresh?: boolean } = {}): Promise<void> {
-  const token = process.env.FREEBUFF_API_KEY?.trim() || process.env.FREEBUFF_AUTH_TOKEN?.trim() || readFreebuffAuthTokenSync()
+  let token = process.env.FREEBUFF_API_KEY?.trim() || process.env.FREEBUFF_AUTH_TOKEN?.trim() || readFreebuffAuthTokenSync()
   if (!token) {
-    process.stderr.write('error: Not signed in. Run `vapecode freebuff login` first.\n')
-    process.exit(1)
+    // Auto-login (temp.tf browser sign-in) instead of exiting: the
+    // catalog refresh needs a token, and ensureFreebuffToken throws the
+    // manual remedy when auto-login is disabled (env/test) or fails.
+    try {
+      token = await ensureFreebuffToken()
+    } catch (error: any) {
+      process.stderr.write(`error: ${error?.message ?? String(error)}\n`)
+      process.exit(1)
+    }
   }
   if (options.refresh) {
     try {

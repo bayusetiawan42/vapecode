@@ -14,6 +14,8 @@ const freebuff = await import('../../src/services/freebuff/api.ts')
 const login = await import('../../src/services/freebuff/login.ts')
 const registry = await import('../../src/services/provider/registry.ts')
 const routeErrors = await import('../../src/services/provider/route/errors.ts')
+const providerConfig = await import('../../src/services/provider/config.ts')
+const modelOptions = await import('../../src/utils/model/modelOptions.ts')
 
 function listen(handler: (req: IncomingMessage, res: ServerResponse, body: string) => void): Promise<{ url: string; close: () => Promise<void> }> {
   return new Promise((resolve) => {
@@ -162,9 +164,94 @@ try {
   await apiServer.close()
 }
 
+// --- auto-login gate ------------------------------------------------------
+// Stored token wins without a browser; missing token triggers one login;
+// concurrent callers share the single flight; a failed login holds the
+// 60s cooldown so one request cannot loop browser logins.
+login.resetFreebuffAutoLogin()
+assert.equal(login.freebuffAutoLoginEnabled(), process.env.NODE_ENV === 'test' ? false : true)
+process.env.VAPECODE_FREEBUFF_AUTO_LOGIN = '0'
+assert.equal(login.freebuffAutoLoginEnabled(), false)
+delete process.env.VAPECODE_FREEBUFF_AUTO_LOGIN
+{
+  const authPath = login.freebuffAuthFile()
+  const { writeFileSync } = await import('node:fs')
+  writeFileSync(authPath, JSON.stringify({ version: 2, email: 'a@b.c', savedAt: new Date().toISOString(), cookies: [], authToken: 'stored-token' }))
+  login.resetFreebuffAutoLogin()
+  let calls = 0
+  const fakeLogin = async () => {
+    calls += 1
+    return { ok: true, attempts: 1, authFile: authPath, authToken: 'fresh-token' }
+  }
+  assert.equal(await login.ensureFreebuffToken({ loginFn: fakeLogin as any }), 'stored-token')
+  assert.equal(calls, 0, 'stored token must short-circuit auto-login')
+  // force re-login returns the fresh token and persists nothing extra
+  assert.equal(await login.ensureFreebuffToken({ force: true, loginFn: fakeLogin as any }), 'fresh-token')
+  assert.equal(calls, 1)
+  // missing token: single-flight across concurrent callers
+  writeFileSync(authPath, JSON.stringify({ version: 2, email: 'a@b.c', savedAt: new Date().toISOString(), cookies: [] }))
+  login.resetFreebuffAutoLogin()
+  let slowCalls = 0
+  const slowLogin = async () => {
+    slowCalls += 1
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    return { ok: true, attempts: 1, authFile: authPath, authToken: 'auto-token' }
+  }
+  const [a, b] = await Promise.all([
+    login.ensureFreebuffToken({ loginFn: slowLogin as any }),
+    login.ensureFreebuffToken({ loginFn: slowLogin as any }),
+  ])
+  assert.equal(a, 'auto-token')
+  assert.equal(b, 'auto-token')
+  assert.equal(slowCalls, 1, 'concurrent auto-login must share one flight')
+  // failure cooldown: second call inside 60s must not re-run the login
+  login.resetFreebuffAutoLogin()
+  let failCalls = 0
+  const failLogin = async () => {
+    failCalls += 1
+    return { ok: false, attempts: 6, authFile: authPath, reason: 'temp.tf code did not arrive in time' }
+  }
+  await assert.rejects(() => login.ensureFreebuffToken({ loginFn: failLogin as any }), /auto-login failed: temp\.tf code/)
+  await assert.rejects(() => login.ensureFreebuffToken({ loginFn: failLogin as any }), /auto-login failed recently/)
+  assert.equal(failCalls, 1, 'cooldown must block a second browser login')
+  login.resetFreebuffAutoLogin()
+  // disabled auto-login: missing token throws the manual remedy, never logs in
+  process.env.VAPECODE_FREEBUFF_AUTO_LOGIN = '0'
+  await assert.rejects(
+    () => login.ensureFreebuffToken({ loginFn: failLogin as any }),
+    /vapecode freebuff login/,
+  )
+  assert.equal(failCalls, 1)
+  delete process.env.VAPECODE_FREEBUFF_AUTO_LOGIN
+  login.resetFreebuffAutoLogin()
+}
+
+// --- /model availability without a stored token ---------------------------
+// Freebuff auto-login creates the token on first use, so the picker must
+// report it connected (and list its models) even when no login has run
+// yet. With auto-login disabled the old not-connected gate returns.
+{
+  const { writeFileSync } = await import('node:fs')
+  writeFileSync(login.freebuffAuthFile(), JSON.stringify({ version: 2, email: 'a@b.c', savedAt: new Date().toISOString(), cookies: [] }))
+  process.env.VAPECODE_FREEBUFF_AUTO_LOGIN = '1'
+  const connected = providerConfig.getProviderConnectionSync('freebuff')
+  assert.equal(connected.connected, true, 'freebuff with auto-login must be connected without a stored token')
+  assert.equal(connected.source, 'freebuff:auto')
+  const row = modelOptions.getModelProviderOptions().find((r: any) => r.providerID === 'freebuff')
+  assert.ok(row, 'freebuff provider row must exist')
+  assert.equal(row.connected, true)
+  assert.equal(row.statusLabel, 'Connected')
+  assert.ok(row.selectableModelCount > 0, 'freebuff models must be listed without a stored token')
+  process.env.VAPECODE_FREEBUFF_AUTO_LOGIN = '0'
+  const disconnected = providerConfig.getProviderConnectionSync('freebuff')
+  assert.equal(disconnected.connected, false, 'freebuff with auto-login off and no token stays not connected')
+  delete process.env.VAPECODE_FREEBUFF_AUTO_LOGIN
+}
+
 // --- provider registry ----------------------------------------------------
 const definition = registry.getRegisteredProvider('freebuff')
 assert.ok(definition)
+assert.equal(definition?.name, 'Freebuff (experimental)')
 assert.equal(definition?.baseURL, 'https://www.codebuff.com/api/v1')
 assert.deepEqual(definition?.apis, ['chat-completions'])
 assert.equal(definition?.auth.header, 'authorization')
