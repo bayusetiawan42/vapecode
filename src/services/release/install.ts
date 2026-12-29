@@ -316,20 +316,24 @@ async function runVersion(command: string, args: string[]): Promise<string | und
         if (error) reject(error);
         else resolve(out);
       };
+      // Probe from the home dir, never the user's cwd: Bun auto-loads
+      // $cwd/bunfig.toml, whose preload can override the staged artifact's
+      // MACRO (see src/macro.ts) and make the version probe lie.
+      const probeCwd = homedir();
       if (isBatch) {
         const comspec = process.env.ComSpec || 'cmd.exe';
         const line = `${cmdLineArg(command)} ${args.map(cmdLineArg).join(' ')}`.trim();
         execFile(
           comspec,
           ['/d', '/s', '/c', line],
-          { timeout: 15_000, windowsHide: true, windowsVerbatimArguments: true },
+          { timeout: 15_000, windowsHide: true, windowsVerbatimArguments: true, cwd: probeCwd },
           (error, out) => done(error as Error | null, String(out ?? '')),
         );
       } else {
         execFile(
           command,
           args,
-          { timeout: 15_000, windowsHide: true },
+          { timeout: 15_000, windowsHide: true, cwd: probeCwd },
           (error, out) => done(error as Error | null, String(out ?? '')),
         );
       }

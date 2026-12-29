@@ -12,6 +12,7 @@ scripts/release/extract-release-notes.mjs for GitHub release notes.
 
 ## Unreleased
 
+- fix(release): compiled binaries and standalone bundles no longer adopt the working directory's build constants — Bun auto-loads `$cwd/bunfig.toml` (and its preload) even in `bun build --compile` executables, so running an installed binary inside a repo with a `bunfig.toml` preload that imports `src/macro.ts` overrode `globalThis.MACRO` and made the old binary report the repo's version (plus `PACKAGE_URL`/`BUILD_TIME`/`VERSION_CHANGELOG`); `src/macro.ts` now only honors a preloaded MACRO when the module itself is loaded from dev source, so baked values always win in bundles. Installers (`vapecode install`/`update` and `scripts/dev/install-local.mjs`) now probe `--version` from the home directory so the staged-artifact version check can't be lied to by a project bunfig. Dev (`bun run dev`) is unchanged.
 ## 0.5.25
 
 - fix(ui): classic (main-screen) mode now renders exactly one blank line before the welcome header (REPL logo and onboarding banner), so the banner no longer collides with shell text printed before launch; fullscreen alt-screen is unchanged. No test: the leading gap is gated on `isFullscreenEnvEnabled()` in `Messages.tsx`/`Onboarding.tsx` and covered by `bun run scan`.

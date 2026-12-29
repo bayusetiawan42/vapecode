@@ -61,7 +61,10 @@ async function pathExists(p) {
 }
 
 function run(cmd, args) {
-  const r = spawnSync(cmd, args, { encoding: "utf8", timeout: 60_000, windowsHide: true });
+  // Probe from the home dir, never the repo: Bun auto-loads $cwd/bunfig.toml,
+  // whose preload can override the artifact's MACRO (see src/macro.ts) and
+  // make the version probe lie about what is actually being installed.
+  const r = spawnSync(cmd, args, { encoding: "utf8", timeout: 60_000, windowsHide: true, cwd: homedir() });
   return r.status === 0 ? (r.stdout || "").trim().split(/\r?\n/)[0]?.trim() : undefined;
 }
 

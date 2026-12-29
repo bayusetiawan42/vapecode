@@ -24,6 +24,17 @@ const defaultMacro: Macro = {
 };
 
 // Build-time constants used throughout the source without an explicit import.
-globalThis.MACRO ??= defaultMacro;
+//
+// Only trust a preloaded globalThis.MACRO when this module itself was loaded
+// from the dev source tree. Bun auto-loads $cwd/bunfig.toml (and its preload)
+// even in compiled binaries and standalone bundles, so running a released
+// binary inside this repo used to pick up the repo's src/macro.ts — the old
+// binary reported the new version and PACKAGE_URL/BUILD_TIME leaked too.
+// In bundles this module is inlined (URL is the bundle/$bunfs path, never
+// .../src/macro.ts), so the baked defaultMacro always wins there.
+const fromDevSource = /\/src\/macro\.tsx?(?:$|[?#])/.test(import.meta.url);
+if (!fromDevSource || globalThis.MACRO === undefined) {
+  globalThis.MACRO = defaultMacro;
+}
 
 export const MACRO: Macro = globalThis.MACRO;
