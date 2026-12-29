@@ -4395,6 +4395,23 @@ async function run(): Promise<CommanderCommand> {
     await vapecodeOpenHopReportHandler(options);
   });
 
+  // vapecode freebuff
+  const freebuffCommand = program.command('freebuff').description('Freebuff provider helpers');
+  freebuffCommand.command('login').description('Sign in to freebuff.com using a temp.tf address (retries with a new address)').option('--attempts <n>', 'Maximum sign-in attempts').option('--headless', 'Run Chrome headless (challenges may fail)').option('--no-rotate', 'Skip WARP IP rotation between attempts').action(async (options: {
+    attempts?: string;
+    headless?: boolean;
+    rotate?: boolean;
+  }) => {
+    const {
+      vapecodeFreebuffLoginHandler
+    } = await import('./cli/handlers/vapecodeFreebuff.js');
+    await vapecodeFreebuffLoginHandler({
+      attempts: options.attempts,
+      headless: options.headless,
+      noRotate: options.rotate === false
+    });
+  });
+
   // vapecode models
   const modelsCommand = program.command('models').description('Manage the synced OpenCode models/providers catalog');
   modelsCommand.command('refresh').description('Refresh the models/providers catalog from OpenCode provider catalogs (models.dev fallback)').option('--force', 'Ignore cache freshness and ETag, always re-download').action(async (options: {
