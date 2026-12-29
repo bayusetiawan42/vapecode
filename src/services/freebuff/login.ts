@@ -566,6 +566,40 @@ export async function loginFreebuff(
         emailInput()
           .isVisible()
           .catch(() => false)
+      // The persistent profile may land on a "Welcome back" account chooser
+      // (previous NextAuth session still in the profile) instead of the
+      // email form. Switch accounts first so the fresh temp.tf address is
+      // entered, not the remembered one.
+      const useAnotherAccount = async (): Promise<boolean> => {
+        const candidates = [
+          page.getByRole('button', { name: /^use another account$/i }).first(),
+          page.getByText(/^use another account$/i).first(),
+          page.locator('a[href*="callbackUrl"], a[href*="signin"], button').filter({ hasText: /^use another account$/i }).first(),
+        ]
+        for (const candidate of candidates) {
+          if (await candidate.isVisible().catch(() => false)) {
+            await candidate.click().catch(() => {})
+            return true
+          }
+        }
+        return false
+      }
+      if (!(await emailReady())) {
+        await useAnotherAccount()
+        // The chooser may render a beat after domcontentloaded; give the
+        // account switch a short window before the challenge wait below.
+        const switchDeadline = Date.now() + 10_000
+        while (!(await emailReady()) && Date.now() < switchDeadline) {
+          if (options.signal?.aborted) throw new Error('Login cancelled')
+          const snapshot = await readFreebuffChallengeSnapshot(page)
+          if (freebuffCloudflareChallengeReason(snapshot)) break
+          if (await useAnotherAccount()) {
+            await page.waitForTimeout(300).catch(() => {})
+            continue
+          }
+          await page.waitForTimeout(400).catch(() => sleep(400, options.signal))
+        }
+      }
       if (!(await emailReady())) {
         const cleared = await waitForFreebuffChallengeClearance({
           page,
