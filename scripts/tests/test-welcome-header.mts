@@ -7,9 +7,8 @@
 import assert from 'node:assert/strict'
 
 // @ts-expect-error -- runtime module under src/
-const { sanitizeHeaderText, truncatePath } = await import(
-  '../../src/utils/ui/logoV2Utils.ts'
-)
+const { sanitizeHeaderText, truncatePath, getProviderLabelForModel } =
+  await import('../../src/utils/ui/logoV2Utils.ts')
 // @ts-expect-error -- runtime module under src/
 const { getViewedAgentModelSetting } = await import(
   '../../src/state/selectors.ts'
@@ -67,6 +66,30 @@ check('truncatePath on sanitized CJK stays within width budget', () => {
   const out = truncatePath(sanitizeHeaderText('日本語の長いフォルダ名/サブフォルダ'), 12)
   assert.ok(!/[\u0000-\u001F\u007F-\u009F]/.test(out), 'no control chars survive')
   assert.ok(out.length < 30, 'truncated')
+})
+
+// --- provider label (welcome header suffix) ----------------------------------
+
+check('provider label follows the active model provider', () => {
+  assert.equal(getProviderLabelForModel('openhop/deepseek-v4.1-flash-free'), 'OpenHop')
+  assert.equal(getProviderLabelForModel('opencode/deepseek-v4.1-flash-free'), 'OpenCode')
+  assert.equal(getProviderLabelForModel('anthropic/claude-sonnet-4-5'), 'Anthropic')
+  assert.equal(getProviderLabelForModel('openai/gpt-5'), 'OpenAI')
+  assert.equal(getProviderLabelForModel('google/gemini-2.5-pro'), 'Google')
+  assert.equal(getProviderLabelForModel('deepseek/deepseek-chat'), 'DeepSeek')
+})
+
+check('provider label: bare free id resolves to OpenHop, empty falls back', () => {
+  assert.equal(getProviderLabelForModel('deepseek-v4.1-flash-free'), 'OpenHop')
+  assert.equal(getProviderLabelForModel(''), 'OpenHop')
+  assert.equal(getProviderLabelForModel(undefined), 'OpenHop')
+  assert.equal(getProviderLabelForModel('   '), 'OpenHop')
+})
+
+check('provider label: unknown provider id is shown as-is, no control chars', () => {
+  const label = getProviderLabelForModel('my-custom-llm/some-model')
+  assert.equal(label, 'my-custom-llm')
+  assert.ok(!/[\u0000-\u001F\u007F-\u009F]/.test(label))
 })
 
 // --- getViewedAgentModelSetting ----------------------------------------------

@@ -14,6 +14,7 @@ import { PressEnterToContinue } from './PressEnterToContinue.js';
 import { ThemePicker } from './ThemePicker.js';
 import { OrderedList } from './ui/OrderedList.js';
 import { isOpenCodeAuthBypassed } from '../services/provider/plan.js';
+import { isFullscreenEnvEnabled } from '../utils/ui/fullscreen.js';
 type StepId = 'connect' | 'theme' | 'security' | 'terminal-setup';
 interface OnboardingStep {
   id: StepId;
@@ -174,6 +175,7 @@ export function Onboarding({
     isActive: currentStep?.id === 'terminal-setup'
   });
   return <Box flexDirection="column">
+      {!isFullscreenEnvEnabled() && <Box height={1} />}
       <WelcomeV2 />
       <Box flexDirection="column" marginTop={1}>
         {currentStep?.component}

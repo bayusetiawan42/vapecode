@@ -56,10 +56,17 @@ import type { JumpHandle } from './VirtualMessageList.js';
 // doesn't invalidate the logo subtree. LogoV2/StatusNotices internally
 // subscribe to useAppState/useSettings for their own updates.
 const LogoHeader = React.memo(function LogoHeader(t0) {
-  const $ = _c(3);
+  const $ = _c(4);
   const {
     agentDefinitions
   } = t0;
+  // Classic (main-screen) mode writes into live scrollback, so the banner
+  // needs exactly one blank line above it to keep clear of whatever shell
+  // text was printed before launch. The column's gap={1} below already
+  // supplies that line once the spacer renders, so do not add a height={1}
+  // box as well (that made it two). Fullscreen owns the alt-screen top
+  // edge, so it gets no leading gap.
+  const leadingBlankLine = !isFullscreenEnvEnabled() && <Box />;
   let t1;
   if ($[0] === Symbol.for("react.memo_cache_sentinel")) {
     t1 = <LogoV2 />;
@@ -68,12 +75,13 @@ const LogoHeader = React.memo(function LogoHeader(t0) {
     t1 = $[0];
   }
   let t2;
-  if ($[1] !== agentDefinitions) {
-    t2 = <OffscreenFreeze><Box flexDirection="column" gap={1}>{t1}<React.Suspense fallback={null}><StatusNotices agentDefinitions={agentDefinitions} /></React.Suspense></Box></OffscreenFreeze>;
+  if ($[1] !== agentDefinitions || $[2] !== leadingBlankLine) {
+    t2 = <OffscreenFreeze><Box flexDirection="column" gap={1}>{leadingBlankLine}{t1}<React.Suspense fallback={null}><StatusNotices agentDefinitions={agentDefinitions} /></React.Suspense></Box></OffscreenFreeze>;
     $[1] = agentDefinitions;
-    $[2] = t2;
+    $[2] = leadingBlankLine;
+    $[3] = t2;
   } else {
-    t2 = $[2];
+    t2 = $[3];
   }
   return t2;
 });

@@ -1,9 +1,9 @@
 import { getDirectConnectServerUrl, getSessionId } from '../../bootstrap/state.js'
 import {
-  OPENCODE_DEFAULT_PROVIDER,
-  OPENHOP_PROVIDER_ID,
   getDefaultOpenCodeSelection,
+  resolveOpenCodeModel,
 } from '../../services/provider/config.js'
+import { resolveProviderDefinition } from '../../services/provider/registry.js'
 import { stringWidth } from '../../ink/stringWidth.js'
 import type { LogOption } from '../../types/logs.js'
 import { getCwd } from '../cwd.js'
@@ -266,7 +266,35 @@ let logoDisplayCache: {
   at: number
 } | null = null
 
-function computeLogoDisplayData() {
+/**
+ * Display label for the welcome header's provider suffix (the `· X` after
+ * the model name). Resolved from the model actually shown (session/viewed
+ * agent model), not the default selection, so switching models in the
+ * picker updates the label. Falls back to the default selection's provider
+ * when the model is empty or resolves to nothing (bare id, alias).
+ */
+export function getProviderLabelForModel(model: string | undefined): string {
+  const fallback = providerLabelForID(getDefaultOpenCodeSelection().providerID)
+  const trimmed = model?.trim()
+  if (!trimmed) return fallback
+  try {
+    const resolved = resolveOpenCodeModel(trimmed)
+    return resolved.providerID
+      ? sanitizeHeaderText(resolveProviderDefinition(resolved.providerID).name) ||
+          fallback
+      : fallback
+  } catch {
+    return fallback
+  }
+}
+
+function providerLabelForID(providerID: string): string {
+  return (
+    sanitizeHeaderText(resolveProviderDefinition(providerID).name) || providerID
+  )
+}
+
+function computeLogoDisplayData(model?: string) {
   const version = process.env.DEMO_VERSION ?? MACRO.VERSION
   const serverUrl = getDirectConnectServerUrl()
   const displayPath = process.env.DEMO_VERSION
@@ -277,13 +305,7 @@ function computeLogoDisplayData() {
       ? `${displayPath} in ${serverUrl.replace(/^https?:\/\//, '')}`
       : displayPath,
   )
-  const selection = getDefaultOpenCodeSelection()
-  const billingType =
-    selection.providerID === OPENHOP_PROVIDER_ID
-      ? 'OpenHop'
-      : selection.providerID === OPENCODE_DEFAULT_PROVIDER
-        ? 'OpenCode'
-        : selection.providerID
+  const billingType = getProviderLabelForModel(model)
   // Sanitize untrusted display strings before any width math downstream
   // (upstream 2.1.325): control chars/newlines in a folder or agent name
   // must not render as terminal sequences or split header lines.
@@ -305,14 +327,14 @@ function computeLogoDisplayData() {
  * Cached briefly because both call it during render and it otherwise stats
  * provider config files on every render pass.
  */
-export function getLogoDisplayData(): {
+export function getLogoDisplayData(model?: string): {
   version: string
   cwd: string
   billingType: string
   agentName: string | undefined
 } {
   const agentNameRaw = getInitialSettings().agent
-  const key = `${process.env.DEMO_VERSION ?? ''}|${getCwd()}|${getDirectConnectServerUrl() ?? ''}|${agentNameRaw ?? ''}`
+  const key = `${process.env.DEMO_VERSION ?? ''}|${getCwd()}|${getDirectConnectServerUrl() ?? ''}|${agentNameRaw ?? ''}|${model ?? ''}`
   const now = Date.now()
   if (
     logoDisplayCache &&
@@ -321,7 +343,7 @@ export function getLogoDisplayData(): {
   ) {
     return logoDisplayCache.value
   }
-  const value = computeLogoDisplayData()
+  const value = computeLogoDisplayData(model)
   logoDisplayCache = { key, value, at: now }
   return value
 }
