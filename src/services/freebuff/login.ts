@@ -1,4 +1,5 @@
-import { chmodSync, mkdirSync, writeFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { getLatestCode, getNewAddress, type TempTfProvider } from '../../utils/temptf/index.js'
@@ -16,10 +17,23 @@ export interface FreebuffCookie {
 }
 
 export interface FreebuffAuthFile {
-  version: 1
+  version: 1 | 2
   email: string
   savedAt: string
   cookies: FreebuffCookie[]
+  /** CLI bearer token from the Codebuff device-auth exchange. */
+  authToken?: string
+  userId?: string
+  fingerprintId?: string
+  fingerprintHash?: string
+  sessionStatus?: unknown
+}
+
+export interface FreebuffCliToken {
+  authToken: string
+  userId?: string
+  fingerprintId: string
+  fingerprintHash: string
 }
 
 export type FreebuffLoginProgress =
@@ -50,6 +64,7 @@ export interface FreebuffLoginResult {
   email?: string
   attempts: number
   authFile: string
+  authToken?: string
   sessionStatus?: unknown
   reason?: string
 }
@@ -149,18 +164,144 @@ interface RateLimitHit {
   detail: string
 }
 
-function saveAuthFile(path: string, email: string, cookies: FreebuffCookie[]): void {
-  const payload: FreebuffAuthFile = {
-    version: 1,
-    email,
-    savedAt: new Date().toISOString(),
-    cookies,
-  }
+function saveAuthFile(path: string, payload: FreebuffAuthFile): void {
   writeFileSync(path, JSON.stringify(payload, null, 2), { mode: 0o600 })
   if (process.platform !== 'win32') {
     try {
       chmodSync(path, 0o600)
     } catch {}
+  }
+}
+
+/** Sync token read used by the provider credential resolver. */
+export function readFreebuffAuthTokenSync(): string | undefined {
+  try {
+    const parsed = JSON.parse(readFileSync(freebuffAuthFile(), 'utf8')) as FreebuffAuthFile | null
+    const token = parsed?.authToken
+    return typeof token === 'string' && token.trim() ? token.trim() : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Exchange the browser's NextAuth session for a Codebuff CLI bearer token.
+ * codebuff.com accepts the same session cookie; the CLI device-auth page
+ * (`/login?auth_code=...` -> `/onboard` -> Approve) then mints `authToken`,
+ * which is what `/api/v1/chat/completions` and `/api/v1/freebuff/*` accept.
+ */
+export async function exchangeFreebuffCliToken(params: {
+  context: any
+  page: any
+  freebuffBaseUrl?: string
+  codebuffBaseUrl?: string
+  signal?: AbortSignal
+}): Promise<FreebuffCliToken> {
+  const freebuffBase = (params.freebuffBaseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, '')
+  const codebuffBase = (params.codebuffBaseUrl ?? 'https://www.codebuff.com').replace(/\/+$/, '')
+  const fingerprintId = randomUUID()
+
+  const codeRes = await fetch(`${codebuffBase}/api/auth/cli/code`, {
+    method: 'POST',
+    headers: {
+      'content-type': 'application/json',
+      origin: freebuffBase,
+      referer: `${freebuffBase}/`,
+    },
+    body: JSON.stringify({ fingerprintId }),
+    signal: params.signal,
+  })
+  const code = (await codeRes.json().catch(() => ({}))) as {
+    loginUrl?: string
+    fingerprintHash?: string
+    expiresAt?: number
+    error?: string
+  }
+  if (!codeRes.ok || !code.loginUrl || !code.fingerprintHash) {
+    throw new Error(`CLI login code failed (HTTP ${codeRes.status}): ${code.error ?? 'empty response'}`)
+  }
+
+  // The freebuff.com session cookie is valid on codebuff.com too; copy it.
+  const cookies: any[] = await params.context.cookies()
+  const session = cookies.find((cookie: any) =>
+    String(cookie?.name ?? '').includes('next-auth.session-token'),
+  )
+  if (!session) throw new Error('No NextAuth session cookie to exchange')
+  await params.context.addCookies([
+    {
+      name: session.name,
+      value: session.value,
+      domain: 'www.codebuff.com',
+      path: '/',
+      secure: true,
+      httpOnly: true,
+      sameSite: 'Lax',
+    },
+    {
+      name: session.name,
+      value: session.value,
+      domain: 'codebuff.com',
+      path: '/',
+      secure: true,
+      httpOnly: true,
+      sameSite: 'Lax',
+    },
+  ])
+
+  const page = params.page
+  await page.goto(code.loginUrl, { waitUntil: 'domcontentloaded', timeout: 60_000 })
+  await page.waitForTimeout(2500)
+
+  const clickFirst = async (patterns: RegExp[]): Promise<boolean> => {
+    for (const pattern of patterns) {
+      const button = page.getByRole('button', { name: pattern }).first()
+      if (await button.isVisible().catch(() => false)) {
+        await button.click()
+        return true
+      }
+    }
+    return false
+  }
+
+  if (await clickFirst([/^Continue as/i, /^Continue$/i])) {
+    await page.waitForTimeout(2500)
+  }
+  if (await clickFirst([/^Approve$/i])) {
+    await page.waitForTimeout(2500)
+  }
+
+  const deadline = Date.now() + 30_000
+  let authToken: string | undefined
+  let userId: string | undefined
+  while (Date.now() < deadline) {
+    const query = new URLSearchParams({
+      fingerprintId,
+      fingerprintHash: code.fingerprintHash,
+      expiresAt: String(code.expiresAt ?? ''),
+    })
+    const res = await fetch(`${codebuffBase}/api/auth/cli/status?${query}`, {
+      headers: { accept: 'application/json' },
+      signal: params.signal,
+    })
+    const body = (await res.json().catch(() => ({}))) as {
+      user?: { authToken?: string; id?: string }
+      error?: string
+    }
+    if (body.user?.authToken) {
+      authToken = body.user.authToken
+      userId = body.user.id
+      break
+    }
+    await sleep(1500, params.signal)
+  }
+  if (!authToken) {
+    throw new Error('CLI token exchange did not complete (approval was not accepted)')
+  }
+  return {
+    authToken,
+    userId,
+    fingerprintId,
+    fingerprintHash: code.fingerprintHash,
   }
 }
 
@@ -203,10 +344,10 @@ export async function loginFreebuff(
     }
     const provider = providers[(attempt - 1) % providers.length]!
 
-    // Step 1: rotate IP with WARP before each attempt (best effort).
-    // A rate-limit hit already rotated for this attempt, so skip it once.
-    if (options.rotateIp !== false && !alreadyRotated) {
-      const warp = await rotateFreebuffIp({ enabled: options.rotateIp })
+    // Rotate only when explicitly asked or after a rate-limit hit; a plain
+    // retry with a new temp.tf address needs no IP change.
+    if (options.rotateIp === true && !alreadyRotated) {
+      const warp = await rotateFreebuffIp({ enabled: true })
       report({ phase: 'rotate', attempt, ok: warp.ok, detail: warp.output.slice(0, 200) })
     }
     alreadyRotated = false
@@ -283,7 +424,7 @@ export async function loginFreebuff(
         report({ phase: 'rate-limited', attempt, email, detail })
         lastReason = 'email rate limited (rotating WARP IP)'
         // Spent egress IP: rotate WARP now, then retry with a new address.
-        const warp = await rotateFreebuffIp({ enabled: true })
+        const warp = await rotateFreebuffIp({ enabled: options.rotateIp !== false })
         report({ phase: 'rotate', attempt, ok: warp.ok, detail: warp.output.slice(0, 200) })
         alreadyRotated = true
         report({ phase: 'retry', attempt, reason: lastReason })
@@ -361,8 +502,22 @@ export async function loginFreebuff(
         continue
       }
 
-      // Logged in. Let the redirect settle, then save the session cookies.
+      // Logged in. Let the redirect settle, then exchange the session for a
+      // CLI bearer token (needed by the model/chat APIs).
       await page.waitForTimeout(4000)
+      let cliToken: FreebuffCliToken | undefined
+      let tokenError: string | undefined
+      try {
+        cliToken = await exchangeFreebuffCliToken({
+          context,
+          page,
+          freebuffBaseUrl: baseUrl,
+          signal: options.signal,
+        })
+      } catch (error) {
+        tokenError = error instanceof Error ? error.message : String(error)
+      }
+
       const rawCookies: FreebuffCookie[] = (await context.cookies())
         .filter((cookie: FreebuffCookie) => cookie.domain.includes('freebuff'))
         .map((cookie: FreebuffCookie) => ({
@@ -375,18 +530,51 @@ export async function loginFreebuff(
           secure: cookie.secure,
           sameSite: cookie.sameSite,
         }))
-      saveAuthFile(authFile, email, rawCookies)
 
       let sessionStatus: unknown
       try {
-        const res = await page.request.get(`${baseUrl}/api/web/freebuff-session`, { failOnStatusCode: false })
+        const cookieHeader = rawCookies.map((cookie) => `${cookie.name}=${cookie.value}`).join('; ')
+        const res = await fetch(`${baseUrl}/api/web/freebuff-session`, {
+          headers: { cookie: cookieHeader, accept: 'application/json' },
+          signal: options.signal,
+        })
         sessionStatus = await res.json().catch(() => ({ status: res.status() }))
       } catch {}
+
+      saveAuthFile(authFile, {
+        version: 2,
+        email,
+        savedAt: new Date().toISOString(),
+        cookies: rawCookies,
+        ...(cliToken
+          ? {
+              authToken: cliToken.authToken,
+              userId: cliToken.userId,
+              fingerprintId: cliToken.fingerprintId,
+              fingerprintHash: cliToken.fingerprintHash,
+            }
+          : {}),
+        ...(sessionStatus !== undefined ? { sessionStatus } : {}),
+      })
+
+      if (!cliToken) {
+        lastReason = `CLI token exchange failed: ${tokenError ?? 'unknown error'}`
+        report({ phase: 'retry', attempt, reason: lastReason })
+        await page.close().catch(() => {})
+        continue
+      }
 
       report({ phase: 'logged-in', attempt, email })
       await page.close().catch(() => {})
       await context.close().catch(() => {})
-      return { ok: true, email, attempts: attempt, authFile, sessionStatus }
+      return {
+        ok: true,
+        email,
+        attempts: attempt,
+        authFile,
+        authToken: cliToken.authToken,
+        sessionStatus,
+      }
     } catch (error) {
       lastReason = error instanceof Error ? error.message : String(error)
       report({ phase: 'retry', attempt, reason: lastReason })

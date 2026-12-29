@@ -29,6 +29,10 @@ import {
   getNineRouterModels,
   getNineRouterState,
 } from '../../services/provider/ninerouter.js'
+import {
+  FREEBUFF_PROVIDER_ID,
+  getFreebuffCatalogModelsForOptions,
+} from '../../services/freebuff/api.js'
 import { getUserSpecifiedModelSetting, type ModelSetting } from './model.js'
 
 export type ModelOption = {
@@ -255,6 +259,7 @@ function orderedProviderIDs(): string[] {
     if (id === OPENHOP_PROVIDER_ID || id === OPENCODE_DEFAULT_PROVIDER) continue
     if (
       id === NINEROUTER_PROVIDER_ID ||
+      id === FREEBUFF_PROVIDER_ID ||
       config.providers[id] ||
       Object.keys(getProviderCatalogModels(id)).length > 0
     ) {
@@ -289,6 +294,9 @@ function getOpenCodeModelOptions(): ModelOption[] {
 function catalogModelsForProvider(providerID: string): Record<string, OpenCodeCatalogModel> {
   if (providerID === OPENHOP_PROVIDER_ID || providerID === OPENCODE_DEFAULT_PROVIDER) {
     return getOpenCodeModels()
+  }
+  if (providerID === FREEBUFF_PROVIDER_ID) {
+    return getFreebuffCatalogModelsForOptions()
   }
   const base =
     getProviderCatalogModels(providerID) ??

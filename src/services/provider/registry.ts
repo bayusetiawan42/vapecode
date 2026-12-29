@@ -39,6 +39,7 @@ export const PREFERRED_PROVIDER_ORDER: string[] = [
   'openhop',
   'opencode',
   'opencode-go',
+  'freebuff',
   'anthropic',
   'openai',
   'google',

@@ -4,6 +4,7 @@ import { encodeRequestBody } from './encoding.js'
 import { buildProtocolHeaders, setOpenCodeSessionHeaders } from './headers.js'
 import { anthropicErrorResponse } from './errors.js'
 import { NINEROUTER_PROVIDER_ID, formatNineRouterUnavailableError } from '../ninerouter.js'
+import { addFreebuffDeviceHeaders, getFreebuffCatalogCache } from '../../freebuff/api.js'
 
 type Json = Record<string, any>
 
@@ -36,6 +37,14 @@ export async function postProtocolRequest(
   const encoded = await encodeRequestBody(resolved, endpoint, JSON.stringify(payload))
   if (encoded.encoding === 'gzip') headers.set('content-encoding', 'gzip')
   else headers.delete('content-encoding')
+  if (resolved.providerID === 'freebuff' && token) {
+    await addFreebuffDeviceHeaders(headers, token, {
+      method: 'POST',
+      url: endpoint,
+      body: encoded.body,
+      fetchId: getFreebuffCatalogCache()?.fetchId,
+    })
+  }
   try {
     return await openHopFetchFor(resolved, endpoint, {
       method: 'POST',

@@ -1,6 +1,7 @@
 import { anthropicCompatible } from './anthropic-compatible.js'
 import { anthropic } from './anthropic.js'
 import { deepseek } from './deepseek.js'
+import { freebuff } from './freebuff.js'
 import { google } from './google.js'
 import { kilo } from './kilo.js'
 import { nineRouter } from './ninerouter.js'
@@ -27,6 +28,7 @@ export {
   anthropic,
   anthropicCompatible,
   deepseek,
+  freebuff,
   google,
   kilo,
   nineRouter,
@@ -46,6 +48,7 @@ export const PROVIDER_DEFINITIONS: ProviderDefinition[] = [
   openhop,
   opencode,
   opencodeGo,
+  freebuff,
   anthropic,
   openai,
   google,

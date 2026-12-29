@@ -4,6 +4,7 @@ import type { OpenCodeProviderConfig, ResolvedOpenCodeModel } from '../config.js
 import { getEgressRotationEpoch } from '../../openhop/egress.js'
 import { getSessionId } from '../../../bootstrap/state.js'
 import { resolveOpenCodeUserAgent } from '../constants.js'
+import { freebuffClientVersion, getFreebuffCatalogCache } from '../../freebuff/api.js'
 
 const OPENCODE_ID_CHARS = '0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'
 let lastOpenCodeTimestamp = 0
@@ -143,6 +144,14 @@ export function buildProtocolHeaders(
   setAuthHeader(headers, resolved, token)
   headers.set('user-agent', resolveOpenCodeUserAgent())
   setOpenCodeSessionHeaders(headers)
+  if (resolved.providerID === 'freebuff') {
+    headers.set('x-freebuff-catalog-protocol', '1')
+    headers.set('x-freebuff-client', 'cli')
+    headers.set('x-freebuff-client-version', freebuffClientVersion())
+    headers.set('x-freebuff-sse-gzip-recovery', '1')
+    const fetchId = getFreebuffCatalogCache()?.fetchId
+    if (fetchId) headers.set('x-freebuff-catalog-fetch', fetchId)
+  }
   return headers
 }
 

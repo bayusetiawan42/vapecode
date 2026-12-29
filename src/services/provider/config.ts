@@ -37,6 +37,8 @@ import {
   getNineRouterModel,
 } from './ninerouter.js'
 import { hasEnabledProviderBucket } from './buckets.js'
+import { readFreebuffAuthTokenSync } from '../freebuff/login.js'
+import { FREEBUFF_PROVIDER_ID, freebuffWireModelId } from '../freebuff/api.js'
 
 export { buildEndpoint, mapCatalogApi } from './route/endpoint.js'
 export { getAuthStyleForApi } from './route/auth.js'
@@ -335,6 +337,7 @@ function resolveOpenCodeCredentialSourceSync(params: {
     if (baseURL && isLocalOpenCodeUrl(baseURL)) return 'local'
     return undefined
   }
+  if (providerID === FREEBUFF_PROVIDER_ID && readFreebuffAuthTokenSync()) return 'freebuff:auth'
   if (getConfiguredProviderApiKey(provider)) return 'config'
   // Explicit buckets win over the legacy single-config key in the
   // async resolver; for sync gating they simply count as connected.
@@ -1114,7 +1117,12 @@ export function resolveOpenCodeModel(requestedModel?: string): ResolvedOpenCodeM
   const selection = getDefaultOpenCodeSelection()
   const { providerID, modelID } = resolveProviderAndModel(requestedModel, selection, config)
   const provider = config.providers[providerID]
-  const { wireModelID, modelConfig } = resolveModelConfig(provider, modelID)
+  const resolvedModel = resolveModelConfig(provider, modelID)
+  const wireModelID =
+    providerID === FREEBUFF_PROVIDER_ID
+      ? freebuffWireModelId(resolvedModel.wireModelID)
+      : resolvedModel.wireModelID
+  const modelConfig = resolvedModel.modelConfig
   const definition = resolveProviderDefinition(providerID)
   const metadata =
     resolveCatalogModel(providerID, modelID) ??

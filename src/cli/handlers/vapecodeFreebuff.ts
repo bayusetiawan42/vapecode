@@ -1,5 +1,12 @@
-// Handler for `vapecode freebuff login`.
-import { loginFreebuff } from '../../services/freebuff/index.js'
+// Handlers for `vapecode freebuff login` and `vapecode freebuff models`.
+import {
+  FREEBUFF_FALLBACK_MODELS,
+  FreebuffApiError,
+  getFreebuffCatalogCache,
+  loginFreebuff,
+  readFreebuffAuthTokenSync,
+  refreshFreebuffCatalog,
+} from '../../services/freebuff/index.js'
 
 export interface FreebuffLoginCliOptions {
   attempts?: string
@@ -54,8 +61,47 @@ export async function vapecodeFreebuffLoginHandler(options: FreebuffLoginCliOpti
     process.exit(1)
   }
   process.stdout.write(`Saved session: ${result.authFile}\n`)
-  if (result.sessionStatus !== undefined) {
-    process.stdout.write(`Session status: ${JSON.stringify(result.sessionStatus)}\n`)
+  if (result.authToken) process.stdout.write('CLI auth token saved.\n')
+  if (result.sessionStatus && typeof result.sessionStatus === 'object') {
+    const status = result.sessionStatus as any
+    const parts = [String(status.status ?? 'unknown')]
+    if (status.accessTier) parts.push(status.accessTier)
+    if (status.countryBlockReason) parts.push(String(status.countryBlockReason))
+    process.stdout.write(`Session: ${parts.join(' · ')}\n`)
+  }
+  process.exit(0)
+}
+
+export async function vapecodeFreebuffModelsHandler(options: { refresh?: boolean } = {}): Promise<void> {
+  const token = process.env.FREEBUFF_API_KEY?.trim() || process.env.FREEBUFF_AUTH_TOKEN?.trim() || readFreebuffAuthTokenSync()
+  if (!token) {
+    process.stderr.write('error: Not signed in. Run `vapecode freebuff login` first.\n')
+    process.exit(1)
+  }
+  if (options.refresh) {
+    try {
+      const snapshot = await refreshFreebuffCatalog(token)
+      process.stdout.write(`Catalog refreshed: ${snapshot.rows.length} model(s)\n`)
+    } catch (error) {
+      if (error instanceof FreebuffApiError) {
+        process.stderr.write(`error: ${error.message}\n`)
+      } else {
+        process.stderr.write(`error: ${error instanceof Error ? error.message : String(error)}\n`)
+      }
+      process.exit(1)
+    }
+  }
+  const cache = getFreebuffCatalogCache()
+  if (cache?.rows.length) {
+    for (const row of cache.rows) {
+      const access = row.access === 'locked' ? ' [locked]' : ''
+      process.stdout.write(`freebuff/${row.key}${access} — ${row.displayName ?? row.key}\n`)
+    }
+  } else {
+    process.stdout.write('No cached Freebuff catalog; showing fallback models. Run with --refresh to fetch.\n')
+    for (const model of FREEBUFF_FALLBACK_MODELS) {
+      process.stdout.write(`freebuff/${model.id} — ${model.name}\n`)
+    }
   }
   process.exit(0)
 }

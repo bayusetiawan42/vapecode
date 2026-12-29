@@ -60,6 +60,7 @@ import {
   type ToolCompat,
 } from '../protocols/shared.js'
 import { handleOpenAIChatRequest } from '../protocols/openai-chat.js'
+import { ensureFreebuffRun, ensureFreebuffSession, FreebuffApiError } from '../../freebuff/api.js'
 import { handleResponsesRequest } from '../protocols/openai-responses.js'
 import { handleGeminiRequest } from '../protocols/gemini.js'
 import { handleInteractionsRequest } from '../protocols/google-interactions.js'
@@ -1211,6 +1212,28 @@ export async function handleMessagesRequest(
 
   const handler: ProtocolHandler = handlerByApi[resolved.api] ?? handleOpenAIChatRequest
   const translatedAttempt = async (attemptToken: string | undefined): Promise<Response> => {
+    if (resolved.providerID === 'freebuff') {
+      try {
+        const freebuffToken = attemptToken ?? token ?? ''
+        await ensureFreebuffSession(freebuffToken, resolved.wireModelID, { signal })
+        await ensureFreebuffRun(freebuffToken, resolved.wireModelID, { signal })
+      } catch (error: any) {
+        if (error instanceof FreebuffApiError) {
+          const kind =
+            error.status === 401
+              ? 'authentication_error'
+              : error.status === 403
+                ? 'permission_error'
+                : 'api_error'
+          return anthropicErrorResponse(error.status || 502, error.message, kind)
+        }
+        return anthropicErrorResponse(
+          502,
+          `Freebuff session admission failed: ${error?.message ?? String(error)}`,
+          'api_error',
+        )
+      }
+    }
     let response = await handler(wireBody, resolved, attemptToken, signal)
     let loweredRetries = 0
     let currentWireBody: Json = wireBody

@@ -24,6 +24,7 @@ import {
 } from '../route/errors.js'
 import { isAbortError, postProtocolRequest, ProtocolRequestError } from '../route/transport.js'
 import { mergeUsage, type Usage } from '../route/usage.js'
+import { freebuffCompletionMetadata } from '../../freebuff/api.js'
 
 // ---------------------------------------------------------------------------
 // OpenAI Chat Completions API
@@ -114,6 +115,10 @@ export function buildOpenAIRequest(
     }
   }
   applyOpenAIChatReasoning(request, body, resolved)
+  if (resolved.providerID === 'freebuff') {
+    const metadata = freebuffCompletionMetadata()
+    if (metadata) request.codebuff_metadata = metadata
+  }
   const extraBody = resolved.provider?.body
   if (extraBody && typeof extraBody === 'object') {
     return { openaiBody: { ...request, ...extraBody }, toolCompat }

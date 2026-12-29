@@ -4411,6 +4411,14 @@ async function run(): Promise<CommanderCommand> {
       noRotate: options.rotate === false
     });
   });
+  freebuffCommand.command('models').description('List Freebuff models (optionally refresh the server catalog)').option('--refresh', 'Fetch /api/v1/freebuff/models and update the cache').action(async (options: {
+    refresh?: boolean;
+  }) => {
+    const {
+      vapecodeFreebuffModelsHandler
+    } = await import('./cli/handlers/vapecodeFreebuff.js');
+    await vapecodeFreebuffModelsHandler(options);
+  });
 
   // vapecode models
   const modelsCommand = program.command('models').description('Manage the synced OpenCode models/providers catalog');

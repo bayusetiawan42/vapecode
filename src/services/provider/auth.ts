@@ -37,6 +37,7 @@ import {
 } from './constants.js'
 import { DatabaseSync } from '../../utils/sqlite.js'
 import { OpenCodeAuthError } from './errors.js'
+import { readFreebuffAuthTokenSync } from '../freebuff/login.js'
 
 export { OpenCodeAuthError } from './errors.js'
 
@@ -530,6 +531,14 @@ export async function resolveOpenCodeCredential(params: {
       }
       return { token: value.access, source: 'vapecode:connect' }
     }
+  }
+
+  if (providerID === 'freebuff') {
+    const token = readFreebuffAuthTokenSync()
+    if (token) return { token, source: 'freebuff:auth' }
+    throw new OpenCodeAuthError(
+      'Freebuff requires sign-in. Run `vapecode freebuff login` or set FREEBUFF_API_KEY.',
+    )
   }
 
   const row = readEffectiveDbCredential(providerID)
