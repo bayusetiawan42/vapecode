@@ -4,25 +4,23 @@
 
 # Vapecode
 
-**Claude Code, re-plugged onto OpenCode.** Free models work out of the box — no sign-in, no API key, no Anthropic account. `/connect` is optional, only for paid/`$0` models.
+**A terminal AI coding agent for your codebase.**
 
-<sub>Experimental build reconstructed from source maps — some modules are stubs, not production-ready. Not affiliated with or endorsed by Anthropic.</sub>
+<sub>An independent project — not affiliated with or endorsed by Anthropic.</sub>
 
 [![Release](https://img.shields.io/github/v/release/bayusetiawan42/vapecode?color=6E56CF&label=release)](https://github.com/bayusetiawan42/vapecode/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/bayusetiawan42/vapecode/total?color=6E56CF&label=downloads)](https://github.com/bayusetiawan42/vapecode/releases)
 [![License](https://img.shields.io/badge/license-MIT-6E56CF)](LICENSE)
 
-[Get started](#quickstart) · [Features](#features) · [How it works](#how-it-works) · [Models & auth](#models--auth) · [Commands](#commands) · [FAQ](#faq)
+[Get started](#quickstart) · [Features](#features) · [Usage](#usage) · [Providers](#providers--auth) · [Development](#development)
 
-<img src="assets/preview.png" alt="Vapecode in action: parallel subagents and accept-everything mode" width="880" />
-
-<sub>Parallel subagents in accept-everything (YOLO) mode.</sub>
+<img src="assets/preview.png" alt="Vapecode TUI with parallel subagents" width="880" />
 
 </div>
 
 ## Quickstart
 
-Install into `~/.vapecode` — native binary, no runtime required (falls back to a single-file Bun bundle, Bun 1.5+, when no native build exists). Then just run it.
+Install the native binary into `~/.vapecode` (no runtime required; falls back to a single-file Bun bundle, Bun 1.5+, when no native build exists), then run it:
 
 **macOS / Linux / Git Bash**
 
@@ -30,79 +28,28 @@ Install into `~/.vapecode` — native binary, no runtime required (falls back to
 curl -fsSL https://github.com/bayusetiawan42/vapecode/releases/latest/download/install.sh | sh
 ```
 
-**Windows (PowerShell)** — then close and reopen your terminal so `vapecode` is picked up.
+**Windows (PowerShell)** — then reopen your terminal so `vapecode` is picked up:
 
 ```powershell
 irm https://github.com/bayusetiawan42/vapecode/releases/latest/download/install.ps1 | iex
 ```
 
 ```sh
-vapecode   # free models are ready immediately — no sign-in prompt
+vapecode
 ```
 
-Want paid-plan or `$0` non-free models? Run `/connect` once (OpenCode device OAuth in your browser) — see [Models & auth](#models--auth).
-
-<details>
-<summary>Upgrading, WARP setup, and Windows notes</summary>
-
-- **Upgrade:** `vapecode update`. Works from `0.4.1` and newer. Releases are gzip-only, so `0.4.0` and older (including `0.1.x`–`0.3.x`) cannot self-update — re-run the one-liner installer above; it replaces the binary in place.
-- **Upgrading from a 0.4.x portable bundle:** older installs ran under Node.js. Install Bun 1.5+ and re-run the installer — native binaries need no runtime, and stale Node launchers are migrated to Bun.
-- **WARP:** the installer best-effort installs and configures Cloudflare WARP in proxy mode so free-model egress rotation works without sign-in. Skip it with `VAPECODE_SKIP_WARP=1`.
-- **Windows:** if `vapecode` is not found after installing, close and reopen the terminal so the updated `PATH` takes effect.
-
-</details>
+Upgrade any time with `vapecode update`. Releases ship gzip-only artifacts, so very old installs (pre-0.4.1) should re-run the one-liner installer. Windows users: if `vapecode` is not found after installing, reopen the terminal so the updated `PATH` takes effect. The installer can optionally set up Cloudflare WARP for the built-in egress gateway; skip with `VAPECODE_SKIP_WARP=1`.
 
 ## Features
 
-- **Free models, instantly** — `opencode/*-free` runs anonymously through the embedded OpenHop gateway. No account, no key, no setup besides the binary.
-- **Rate-limit resilient** — when a free egress hits its limit, OpenHop rotates via WARP/Tor SOCKS5 (watch it live in `/openhop`); Tor can act as a safety net while WARP keeps searching in the background.
-- **Your own providers** — Anthropic, OpenAI, Google, OpenRouter, DeepSeek, Ollama, LM Studio, or any OpenAI-/Anthropic-compatible endpoint from your `opencode.json`.
-- **Built-in WebSearch** — local web search on every model, no extra tooling.
-- **Accept-everything mode** — auto-approve tools, edits, and commands with `/yolo` or `Shift+Tab`.
+- **Interactive TUI** — chat, tool calls, diffs, and permissions in the terminal, with keyboard-driven panels for models, settings, and connection state.
+- **Tools and subagents** — file editing, shell commands, search, and parallel subagents for larger tasks.
+- **Multi-provider** — Anthropic, OpenAI, Google, OpenRouter, DeepSeek, OpenCode, or any OpenAI-/Anthropic-compatible endpoint from your config.
+- **Model picker and catalog** — browsable provider/model list kept in sync with upstream catalogs; inspect it with `vapecode models list`.
+- **Permission modes** — approve every action, or cycle modes with `Shift+Tab` (including an accept-everything mode via `/yolo`).
+- **Built-in WebSearch** — web search available on every model, no extra tooling.
 
-## How it works
-
-```mermaid
-flowchart LR
-    TUI["Vapecode TUI<br/>Claude Code architecture"] -->|Anthropic Messages API| BRIDGE["Protocol Bridge<br/>6 wire APIs"]
-    BRIDGE -->|OpenCode / free models| GATEWAY["OpenHop Egress Gateway<br/>WARP / Tor rotation"]
-    GATEWAY --> OC["OpenCode Backend"]
-    BRIDGE -->|Your own provider| P["Anthropic · OpenAI · Google<br/>OpenRouter · DeepSeek · compatible"]
-```
-
-- The agent loop, prompts, tools, and permissions are Claude Code's architecture.
-- The model layer is translated on the fly to whatever wire API the selected provider speaks.
-- Free OpenCode models route through the local OpenHop gateway; other providers are called directly.
-
-## Models & auth
-
-| You want | What you need |
-|---|---|
-| Free models (`opencode/*-free`) | Nothing — anonymous `public` key via OpenHop |
-| Paid / `$0` non-free OpenCode models | `/connect` + an OpenCode account with a verified paid plan |
-| Your own provider | Its API key (env or `opencode.json`) |
-
-Credentials are stored locally and refreshed automatically. `/disconnect` signs out and removes paid-plan access.
-
-**Model resolution order**
-
-1. `--model provider/model` flag
-2. `OPENCODE_MODEL` or `VAPECODE_MODEL` env var
-3. `"model"` in your OpenCode config
-4. Default: `opencode/deepseek-v4.1-flash-free`
-
-Any `provider/model` works, including custom providers in `opencode.json`.
-
-<details>
-<summary>Supported wire APIs and catalog sync</summary>
-
-All six OpenCode language APIs are supported: `chat-completions`, `messages`, `responses`, `generate-content`, `interactions`, and `mistral-chat`.
-
-The model/provider catalog syncs online from OpenCode's bundled provider catalogs (models.dev feeds layered in, disk-cached). Run `vapecode models refresh [--force]` to update it manually, `vapecode models list [provider]` to inspect it.
-
-</details>
-
-## Commands
+## Usage
 
 **CLI**
 
@@ -121,45 +68,37 @@ vapecode --help
 
 | Command | What it does |
 |---|---|
-| `/connect` | Optional OpenCode sign-in; unlocks paid-plan and `$0` non-free models |
-| `/disconnect` | Sign out; run `/connect` again to restore paid access |
 | `/model` | Pick a model/provider |
 | `/config` | Settings panel |
-| `/openhop` | Egress panel — stats, Turbo/Tor toggles, cache reset, live logs |
+| `/connect` | Sign in to a provider (device OAuth or API key) |
+| `/disconnect` | Sign out of connected providers |
+| `/openhop` | Egress gateway panel — stats, proxy toggles, cache reset, live logs |
 | `/yolo` | Toggle accept-everything mode (`/dangerously-bypass-permission`) |
 | `Shift+Tab` | Cycle permission modes |
 
+## Providers & auth
+
+Bring your own provider key (via environment variable or your `opencode.json` config), or sign in with `/connect`. OpenCode's device OAuth connections refresh automatically; `/disconnect` removes them.
+
+**Model resolution order**
+
+1. `--model provider/model` flag
+2. `OPENCODE_MODEL` or `VAPECODE_MODEL` env var
+3. `"model"` in your OpenCode config
+4. Default model
+
+Any `provider/model` works, including custom providers in `opencode.json`. All six language APIs are supported: `chat-completions`, `messages`, `responses`, `generate-content`, `interactions`, and `mistral-chat`.
+
 ## FAQ
 
-<details>
-<summary>Do I need an Anthropic account or API key?</summary>
+**Where does my code go?**
+Prompts and tool calls are sent to the backend of the model you selected — your chosen provider directly. Nothing else phones home beyond update checks and catalog sync.
 
-No. Vapecode uses OpenCode's backend and model catalog. Free models need no account at all; `/connect` is optional for paid-plan models, or bring your own provider key.
-</details>
-
-<details>
-<summary>Is this affiliated with Anthropic?</summary>
-
-No. Vapecode is an independent, experimental reconstruction — not affiliated with or endorsed by Anthropic. Some modules are stubs; treat it as a work in progress.
-</details>
-
-<details>
-<summary>Where does my code go?</summary>
-
-Prompts and tool calls are sent to the backend of the model you selected — OpenCode for `opencode/*` models, or your chosen provider directly. Nothing else phones home beyond update checks and catalog sync.
-</details>
-
-<details>
-<summary>What happens if a free model gets rate-limited?</summary>
-
-The embedded OpenHop gateway rotates the egress (WARP, optionally Tor) so the session keeps working; `/openhop` shows live stats, connections, and logs (`~/.vapecode/openhop.log`).
-</details>
-
-<details>
-<summary>How do I update or uninstall?</summary>
-
+**How do I update or uninstall?**
 Update with `vapecode update` (very old releases: re-run the one-liner installer). To uninstall, delete the binary from `~/.vapecode`, its launcher from your bin dir, and remove `~/.vapecode` from your `PATH`.
-</details>
+
+**Is this affiliated with Anthropic?**
+No. Vapecode is an independent project, not affiliated with or endorsed by Anthropic.
 
 ## Development
 
@@ -169,28 +108,25 @@ bun install
 bun run dev
 ```
 
-**Build standalone artifacts** (Bun 1.5+)
+**Build** (Bun 1.5+)
 
 ```sh
 bun run build:standalone   # dist/vapecode.mjs — portable Bun bundle
 bun run build:native       # dist/vapecode(.exe) — native binary via bun build --compile
 ```
 
-**Tests** (no network or credentials required)
+**Tests** (local mocks, no network or credentials required)
 
 | Script | Covers |
 |---|---|
 | `bun run test:bridge` | Protocol translation, streaming, tools |
 | `bun run test:catalog` | Models/providers catalog sync and cache |
 | `bun run test:connect` | Device OAuth, refresh, revoke |
-| `bun run test:openhop` | Gateway routing and SOCKS5 |
-| `bun run test:openhop-sandbox` | Stateful multi-session OpenHop scenarios |
-| `bun run test:quota` | Free quota source and rotation behavior |
 | `bun run test:providers` | Multi-provider registry and bridge routing |
 | `bun run test:e2e` | Full CLI loop against a mock upstream |
 
 <div align="center">
 
-Released under the [MIT license](LICENSE) · **Found Vapecode useful?** [Star it on GitHub](https://github.com/bayusetiawan42/vapecode) to support development.
+Released under the [MIT license](LICENSE)
 
 </div>
