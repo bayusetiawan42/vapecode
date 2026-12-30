@@ -4397,7 +4397,7 @@ async function run(): Promise<CommanderCommand> {
 
   // vapecode freebuff
   const freebuffCommand = program.command('freebuff').description('Freebuff provider helpers');
-  freebuffCommand.command('login').description('Sign in to freebuff.com using a temp.tf address (retries with a new address)').option('--attempts <n>', 'Maximum sign-in attempts').option('--headless', 'Run Chrome headless (challenges may fail)').option('--no-rotate', 'Skip WARP IP rotation between attempts').action(async (options: {
+  freebuffCommand.command('login').description('Sign in to freebuff.com in your real browser using a temp.tf address (guided; retries with a new address)').option('--attempts <n>', 'Maximum sign-in attempts').option('--headless', 'Deprecated; the sign-in browser is always visible').option('--no-rotate', 'Skip WARP IP rotation between attempts').action(async (options: {
     attempts?: string;
     headless?: boolean;
     rotate?: boolean;

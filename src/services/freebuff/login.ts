@@ -1,9 +1,12 @@
+import { spawn, type ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { connect } from 'node:net'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { getLatestCode, getNewAddress, type TempTfProvider } from '../../utils/temptf/index.js'
+import { setClipboard } from '../../ink/termio/osc.js'
+import { createSignal } from '../../utils/signal.js'
 import { rotateFreebuffIp } from './warp.js'
 
 export interface FreebuffCookie {
@@ -39,22 +42,87 @@ export interface FreebuffCliToken {
 
 export type FreebuffLoginProgress =
   | { phase: 'rotate'; attempt: number; ok: boolean; detail?: string }
-  | { phase: 'challenge'; attempt: number; reason: string }
+  | { phase: 'browser-opened'; attempt: number; url: string }
   | { phase: 'address'; attempt: number; email: string; provider: TempTfProvider }
-  | { phase: 'code-requested'; attempt: number; email: string }
+  | { phase: 'email-copied'; attempt: number; email: string }
+  | { phase: 'challenge'; attempt: number; reason: string }
+  | { phase: 'code-received'; attempt: number; email: string; code: string }
+  | { phase: 'otp-copied'; attempt: number; code: string }
+  | { phase: 'checking-auth'; attempt: number }
   | { phase: 'rate-limited'; attempt: number; email: string; detail: string }
-  | { phase: 'code-received'; attempt: number; email: string }
-  | { phase: 'verify'; attempt: number; email: string; status: number; error?: string }
   | { phase: 'retry'; attempt: number; reason: string }
   | { phase: 'logged-in'; attempt: number; email: string }
+
+/**
+ * Transient UI status for an in-flight browser sign-in, consumed by the
+ * FreebuffLoginPanel in the REPL. Service code emits; the TUI subscribes.
+ * `null` clears. Outside the TUI nobody listens, so the standalone
+ * `vapecode freebuff login` command keeps printing guide lines.
+ */
+export interface FreebuffLoginUiStatus {
+  /** Current step line, e.g. "Waiting for the code". */
+  verb: string
+  /** User-only guide line (next step), shown in the panel. */
+  hint: string
+  /** temp.tf address for this cycle (Copy button label). */
+  email?: string
+  /** OTP once the inbox poll found it (Copy button label). */
+  code?: string
+}
+const freebuffLoginStatusChanged = createSignal<[FreebuffLoginUiStatus | null]>()
+let currentFreebuffLoginStatus: FreebuffLoginUiStatus | null = null
+
+export function subscribeFreebuffLoginStatus(
+  listener: (status: FreebuffLoginUiStatus | null) => void,
+): () => void {
+  return freebuffLoginStatusChanged.subscribe(listener)
+}
+
+export function getFreebuffLoginStatus(): FreebuffLoginUiStatus | null {
+  return currentFreebuffLoginStatus
+}
+
+function setFreebuffLoginStatus(status: FreebuffLoginUiStatus | null): void {
+  currentFreebuffLoginStatus = status
+  freebuffLoginStatusChanged.emit(status)
+}
+
+/**
+ * Commands issued from the login panel buttons (Copy / Open browser / Retry).
+ * They land in the same queue the terminal guide keys feed, so panel and
+ * CLI shortcut behave identically.
+ */
+export type FreebuffLoginPanelCommand = 'copy' | 'open' | 'refresh'
+const freebuffLoginPanelCommandSignal = createSignal<[FreebuffLoginPanelCommand]>()
+const pendingFreebuffLoginPanelCommands: FreebuffLoginPanelCommand[] = []
+
+export function emitFreebuffLoginPanelCommand(command: FreebuffLoginPanelCommand): void {
+  pendingFreebuffLoginPanelCommands.push(command)
+  freebuffLoginPanelCommandSignal.emit(command)
+}
+
+export function subscribeFreebuffLoginPanelCommands(
+  listener: (command: FreebuffLoginPanelCommand) => void,
+): () => void {
+  return freebuffLoginPanelCommandSignal.subscribe(listener)
+}
+
+export function drainFreebuffLoginPanelCommands(): FreebuffLoginPanelCommand[] {
+  return pendingFreebuffLoginPanelCommands.splice(0, pendingFreebuffLoginPanelCommands.length)
+}
 
 export interface FreebuffLoginOptions {
   attempts?: number
   providers?: TempTfProvider[]
   rotateIp?: boolean
+  /** @deprecated The real-browser login is always headed. Accepted for CLI compatibility, otherwise ignored. */
   headless?: boolean
-  /** How long to wait for a human to finish a Cloudflare check. */
+  /** How long one login cycle may run before it rotates the IP and starts over. */
+  cycleTimeoutMs?: number
+  /** @deprecated Alias for `cycleTimeoutMs`, kept for compatibility. */
   challengeTimeoutMs?: number
+  /** @deprecated Inbox polling now runs for the whole cycle. Accepted for compatibility, otherwise ignored. */
+  codeTimeoutMs?: number
   /**
    * Browser egress proxy for the sign-in Chrome. `undefined` uses
    * `VAPECODE_FREEBUFF_PROXY` or the local WARP SOCKS proxy when reachable;
@@ -64,9 +132,25 @@ export interface FreebuffLoginOptions {
   profileDir?: string
   authFile?: string
   baseUrl?: string
-  codeTimeoutMs?: number
   onProgress?: (event: FreebuffLoginProgress) => void
   signal?: AbortSignal
+  /**
+   * Test seams. Production defaults spawn the system browser, copy via the
+   * shared clipboard helper, and read keys from process.stdin.
+   */
+  browserFactory?: (params: {
+    profileDir: string
+    proxyServer?: string
+    baseUrl: string
+    signal?: AbortSignal
+  }) => Promise<FreebuffBrowserSession>
+  copyFn?: (text: string) => Promise<void>
+  input?: FreebuffKeyInput
+  output?: { write(text: string): unknown }
+  /** Test seam for the temp.tf client (offline suites inject a local server). */
+  tempTfBaseUrl?: string
+  /** Test seam for the Codebuff API base (offline suites inject a local server). */
+  codebuffBaseUrl?: string
 }
 
 export interface FreebuffLoginResult {
@@ -82,28 +166,10 @@ export interface FreebuffLoginResult {
 const DEFAULT_BASE_URL = 'https://freebuff.com'
 const DEFAULT_ATTEMPTS = 6
 const DEFAULT_PROVIDERS: TempTfProvider[] = ['gmail', 'outlook', 'hotmail']
-const CODE_TIMEOUT_MS = 90_000
-const CHALLENGE_TIMEOUT_MS = 10 * 60_000
-const CHALLENGE_NAV_TIMEOUT_MS = 90_000
-const TRACKER_HOSTS = [
-  'fonts.googleapis.com',
-  'fonts.gstatic.com',
-  'connect.facebook.net',
-  'analytics.tiktok.com',
-  'analytics-ipv6.tiktokw.us',
-  'static.ads-twitter.com',
-  'www.redditstatic.com',
-  'fpjscdn.net',
-  'www.google-analytics.com',
-  'www.googletagmanager.com',
-  'bat.bing.com',
-  'px.ads.linkedin.com',
-  'snap.licdn.com',
-  't.co',
-  'us.i.posthog.com',
-  'sentry.io',
-  'static.cloudflareinsights.com',
-]
+const CYCLE_TIMEOUT_MS = 10 * 60_000
+const COOKIE_POLL_MS = 1000
+const INBOX_POLL_MS = 1000
+const BODY_POLL_MS = 3000
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -133,28 +199,12 @@ export function freebuffProfileDir(): string {
   return join(freebuffRootDir(), 'freebuff-profile')
 }
 
-/** Load playwright-core without letting the bundler try to resolve it statically. */
-async function loadChromium(): Promise<any> {
-  try {
-    const dynamicImport = new Function('specifier', 'return import(specifier)') as (
-      specifier: string,
-    ) => Promise<any>
-    const mod = await dynamicImport('playwright-core')
-    if (mod?.chromium) return mod.chromium
-  } catch {
-    // Fall through to the actionable error below.
-  }
-  throw new Error(
-    'playwright-core is required for `vapecode freebuff login`. Install it first: bun add playwright-core',
-  )
-}
-
 const DEFAULT_FREEBUFF_WARP_PROXY = '127.0.0.1:40000'
 
 /**
- * Normalize a browser proxy setting for Playwright/Chromium. Accepts a full
- * proxy URL (`socks5://host:port`, `http://...`) or a bare `host:port`
- * (treated as SOCKS5, which is what the local WARP proxy speaks).
+ * Normalize a browser proxy setting for Chromium's `--proxy-server` flag.
+ * Accepts a full proxy URL (`socks5://host:port`, `http://...`) or a bare
+ * `host:port` (treated as SOCKS5, which is what the local WARP proxy speaks).
  * `false`, empty, and `direct`/`0`/`off`/`none` all mean "no proxy".
  */
 export function freebuffBrowserProxyServer(value: string | false | undefined): string | undefined {
@@ -202,10 +252,6 @@ async function resolveFreebuffLoginProxy(
   return undefined
 }
 
-function isBlockedHost(hostname: string): boolean {
-  return TRACKER_HOSTS.some((host) => hostname === host || hostname.endsWith(`.${host}`))
-}
-
 /**
  * Freebuff's per-IP email throttle: "We've sent several emails to this
  * address already. Check your inbox and spam folder, or request another in
@@ -223,10 +269,6 @@ export function isEmailRateLimited(text: string): boolean {
     /this address.{0,40}(?:limit|hours?|inbox|spam)/i.test(text) ||
     /rate.?limit/i.test(text)
   )
-}
-
-interface RateLimitHit {
-  detail: string
 }
 
 export interface FreebuffChallengeSnapshot {
@@ -257,71 +299,6 @@ export function freebuffCloudflareChallengeReason(snapshot: FreebuffChallengeSna
   return undefined
 }
 
-async function readFreebuffChallengeSnapshot(page: any): Promise<FreebuffChallengeSnapshot> {
-  const fallback: FreebuffChallengeSnapshot = { url: '', title: '', bodyText: '', html: '' }
-  try {
-    fallback.url = String(page.url() ?? '')
-  } catch {}
-  try {
-    const data = await page.evaluate(() => ({
-      title: document.title ?? '',
-      bodyText: document.body?.innerText ?? '',
-      html: document.documentElement?.outerHTML ?? '',
-    }))
-    return {
-      url: fallback.url,
-      title: typeof data?.title === 'string' ? data.title : '',
-      bodyText: typeof data?.bodyText === 'string' ? data.bodyText : '',
-      html: typeof data?.html === 'string' ? data.html : '',
-    }
-  } catch {
-    return fallback
-  }
-}
-
-async function waitForFreebuffChallengeClearance(params: {
-  page: any
-  attempt: number
-  timeoutMs: number
-  signal?: AbortSignal
-  onProgress: (event: FreebuffLoginProgress) => void
-  isReady: () => Promise<boolean>
-}): Promise<boolean> {
-  let notified = false
-  const deadline = Date.now() + params.timeoutMs
-  while (Date.now() < deadline) {
-    if (params.signal?.aborted) throw new Error('Login cancelled')
-    const snapshot = await readFreebuffChallengeSnapshot(params.page)
-    const reason = freebuffCloudflareChallengeReason(snapshot)
-    if (!reason) {
-      if (await params.isReady().catch(() => false)) return true
-      if (!notified) {
-        notified = true
-        params.onProgress({
-          phase: 'challenge',
-          attempt: params.attempt,
-          reason: 'Cloudflare verification is pending',
-        })
-      }
-    } else if (!notified || reason === 'Cloudflare Turnstile verification') {
-      // Bring Chrome forward whenever a challenge is on screen; the user
-      // completes Turnstile ("Verify you are human") themselves. Never
-      // click or fill the challenge automatically.
-      await params.page.bringToFront().catch(() => {})
-      if (!notified) {
-        notified = true
-        params.onProgress({
-          phase: 'challenge',
-          attempt: params.attempt,
-          reason,
-        })
-      }
-    }
-    await params.page.waitForTimeout(750).catch(() => sleep(750, params.signal))
-  }
-  return false
-}
-
 function saveAuthFile(path: string, payload: FreebuffAuthFile): void {
   writeFileSync(path, JSON.stringify(payload, null, 2), { mode: 0o600 })
   if (process.platform !== 'win32') {
@@ -342,15 +319,401 @@ export function readFreebuffAuthTokenSync(): string | undefined {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Real-browser session over the Chrome DevTools Protocol
+// ---------------------------------------------------------------------------
+
+export interface FreebuffKeyInput {
+  isTTY?: boolean
+  isRaw?: boolean
+  on(event: 'data', listener: (chunk: Buffer | string) => void): unknown
+  off(event: 'data', listener: (chunk: Buffer | string) => void): unknown
+  setRawMode?: (mode: boolean) => void
+  resume?: () => void
+  pause?: () => void
+}
+
+/**
+ * The live sign-in browser. CDP is used passively: cookie reads, navigation,
+ * focus, and clicks on the authenticated Codebuff consent page only. The
+ * freebuff.com login page and any Cloudflare/Turnstile challenge on it stay
+ * entirely in the user's hands.
+ */
+export interface FreebuffBrowserSession {
+  cookies(): Promise<FreebuffCookie[]>
+  setCookie(cookie: {
+    name: string
+    value: string
+    domain: string
+    path: string
+    secure?: boolean
+    httpOnly?: boolean
+    sameSite?: string
+  }): Promise<void>
+  navigate(url: string): Promise<void>
+  evaluate<T = unknown>(expression: string): Promise<T | undefined>
+  bodyText(): Promise<string>
+  focus(): Promise<void>
+  clickButtonByText(patterns: RegExp[]): Promise<boolean>
+  close(): Promise<void>
+}
+
+interface CdpPending {
+  resolve: (value: any) => void
+  reject: (error: Error) => void
+  timer: ReturnType<typeof setTimeout>
+}
+
+class FreebuffCdpClient {
+  private seq = 0
+  private pending = new Map<number, CdpPending>()
+  private socket: WebSocket | undefined
+  onClose?: (error?: Error) => void
+
+  async connect(url: string): Promise<void> {
+    const socket = new WebSocket(url)
+    this.socket = socket
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Timed out connecting to the browser DevTools socket')), 15_000)
+      socket.addEventListener('open', () => {
+        clearTimeout(timer)
+        resolve()
+      }, { once: true })
+      socket.addEventListener('error', () => {
+        clearTimeout(timer)
+        reject(new Error('Could not connect to the browser DevTools socket'))
+      }, { once: true })
+    })
+    socket.addEventListener('message', (event: any) => {
+      let msg: any
+      try {
+        msg = JSON.parse(String(event.data ?? ''))
+      } catch {
+        return
+      }
+      if (typeof msg?.id !== 'number') return
+      const entry = this.pending.get(msg.id)
+      if (!entry) return
+      this.pending.delete(msg.id)
+      clearTimeout(entry.timer)
+      if (msg.error) entry.reject(new Error(`CDP error: ${msg.error.message ?? 'unknown error'}`))
+      else entry.resolve(msg.result)
+    })
+    socket.addEventListener('close', () => {
+      const error = new Error('Browser DevTools socket closed')
+      for (const entry of this.pending.values()) {
+        clearTimeout(entry.timer)
+        entry.reject(error)
+      }
+      this.pending.clear()
+      this.onClose?.(error)
+    })
+  }
+
+  send<T = any>(method: string, params: Record<string, unknown> = {}, sessionId?: string): Promise<T> {
+    const socket = this.socket
+    if (!socket || socket.readyState !== WebSocket.OPEN) {
+      return Promise.reject(new Error('Browser DevTools socket is not connected'))
+    }
+    const id = ++this.seq
+    const payload: Record<string, unknown> = { id, method, params }
+    if (sessionId) payload.sessionId = sessionId
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.pending.delete(id)
+        reject(new Error(`CDP ${method} timed out`))
+      }, 15_000)
+      timer.unref?.()
+      this.pending.set(id, { resolve, reject, timer })
+      try {
+        socket.send(JSON.stringify(payload))
+      } catch (error) {
+        clearTimeout(timer)
+        this.pending.delete(id)
+        reject(error instanceof Error ? error : new Error(String(error)))
+      }
+    })
+  }
+
+  close(): void {
+    try {
+      this.socket?.close()
+    } catch {}
+    this.socket = undefined
+  }
+}
+
+function findSystemBrowserExecutable(): string | undefined {
+  const override = process.env.VAPECODE_FREEBUFF_BROWSER?.trim()
+  if (override && existsSync(override)) return override
+  const candidates: string[] = []
+  if (process.platform === 'win32') {
+    const programFiles = process.env['ProgramFiles'] || 'C:\\Program Files'
+    const programFilesX86 = process.env['ProgramFiles(x86)'] || 'C:\\Program Files (x86)'
+    const localAppData = process.env['LOCALAPPDATA'] || join(homedir(), 'AppData', 'Local')
+    candidates.push(
+      join(programFiles, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      join(localAppData, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      join(programFilesX86, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      join(programFiles, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+      join(programFilesX86, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+      join(localAppData, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+    )
+  } else if (process.platform === 'darwin') {
+    candidates.push(
+      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      join(homedir(), 'Applications', 'Google Chrome.app', 'Contents', 'MacOS', 'Google Chrome'),
+      '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+    )
+  } else {
+    candidates.push(
+      '/usr/bin/google-chrome',
+      '/usr/bin/google-chrome-stable',
+      '/usr/bin/chromium',
+      '/usr/bin/chromium-browser',
+      '/snap/bin/chromium',
+    )
+  }
+  return candidates.find((candidate) => existsSync(candidate))
+}
+
+async function probeDevToolsWs(port: number, timeoutMs = 600): Promise<string | undefined> {
+  try {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), timeoutMs)
+    const res = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: controller.signal })
+    clearTimeout(timer)
+    if (!res.ok) return undefined
+    const body = (await res.json().catch(() => null)) as { webSocketDebuggerUrl?: string } | null
+    return typeof body?.webSocketDebuggerUrl === 'string' ? body.webSocketDebuggerUrl : undefined
+  } catch {
+    return undefined
+  }
+}
+
+async function waitForDevToolsWs(child: ChildProcess, isExited: () => boolean): Promise<string> {
+  let buffered = ''
+  const fromStderr = await new Promise<string | undefined>((resolve) => {
+    const timer = setTimeout(() => resolve(undefined), 15_000)
+    const onData = (chunk: Buffer) => {
+      buffered += chunk.toString()
+      const match = buffered.match(/DevTools listening on (ws:\/\/\S+)/)
+      if (match) {
+        clearTimeout(timer)
+        resolve(match[1])
+      }
+    }
+    child.stderr?.on('data', onData)
+    child.once('error', () => {
+      clearTimeout(timer)
+      resolve(undefined)
+    })
+    child.once('exit', () => {
+      // Fall through to the /json/version probe below.
+      clearTimeout(timer)
+      resolve(undefined)
+    })
+  })
+  if (fromStderr) return fromStderr
+  for (const port of [9222, 9223, 9224, 9225]) {
+    if (isExited()) break
+    const ws = await probeDevToolsWs(port)
+    if (ws) return ws
+  }
+  const tail = buffered.trim().split(/\r?\n/).slice(-3).join(' | ')
+  throw new Error(
+    `Could not find the browser DevTools endpoint${tail ? ` (browser said: ${tail.slice(0, 300)})` : ''}. ` +
+      'Make sure no other window is using the Freebuff browser profile, then press r to retry.',
+  )
+}
+
+function mapCdpCookies(raw: any[]): FreebuffCookie[] {
+  return (Array.isArray(raw) ? raw : [])
+    .filter((cookie) => cookie && typeof cookie.name === 'string')
+    .map((cookie) => ({
+      name: String(cookie.name),
+      value: String(cookie.value ?? ''),
+      domain: String(cookie.domain ?? ''),
+      path: String(cookie.path ?? '/'),
+      ...(typeof cookie.expires === 'number' && cookie.expires > 0 ? { expires: cookie.expires } : {}),
+      ...(cookie.httpOnly ? { httpOnly: true } : {}),
+      ...(cookie.secure ? { secure: true } : {}),
+      ...(typeof cookie.sameSite === 'string' && cookie.sameSite ? { sameSite: cookie.sameSite } : {}),
+    }))
+}
+
+async function launchFreebuffBrowser(params: {
+  profileDir: string
+  proxyServer?: string
+  baseUrl: string
+  signal?: AbortSignal
+}): Promise<FreebuffBrowserSession> {
+  const executable = findSystemBrowserExecutable()
+  if (!executable) {
+    throw new Error(
+      'No Chrome or Edge browser was found. Install Google Chrome, or set VAPECODE_FREEBUFF_BROWSER to the browser executable.',
+    )
+  }
+  const loginUrl = `${params.baseUrl.replace(/\/+$/, '')}/login`
+  const args = [
+    `--user-data-dir=${params.profileDir}`,
+    '--remote-debugging-port=0',
+    '--remote-debugging-address=127.0.0.1',
+    '--no-first-run',
+    '--no-default-browser-check',
+    '--disable-extensions',
+    '--window-size=1280,900',
+    ...(params.proxyServer ? [`--proxy-server=${params.proxyServer}`] : []),
+    loginUrl,
+  ]
+  const child = spawn(executable, args, {
+    detached: true,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    windowsHide: false,
+  })
+  let exited = false
+  child.once('exit', () => {
+    exited = true
+  })
+  const wsUrl = await waitForDevToolsWs(child, () => exited).catch((error) => {
+    void killFreebuffBrowserProcess(child).catch(() => {})
+    throw error
+  })
+  const client = new FreebuffCdpClient()
+  await client.connect(wsUrl).catch(async (error) => {
+    await killFreebuffBrowserProcess(child).catch(() => {})
+    throw error
+  })
+  // Attach to the page target that holds the login URL (fallback: first
+  // page). The freshly spawned browser may need a moment before its page
+  // target exists, so poll briefly instead of failing on the first read.
+  // Note the wire shape: Target.getTargets returns { targetInfos: [...] }.
+  const targetDeadline = Date.now() + 15_000
+  let pageTarget: { targetId: string; type: string; url?: string } | undefined
+  while (Date.now() < targetDeadline) {
+    const result = await client
+      .send<{ targetInfos?: Array<{ targetId: string; type: string; url?: string }> }>('Target.getTargets')
+      .catch(() => undefined)
+    const targets = Array.isArray(result?.targetInfos) ? result.targetInfos : []
+    pageTarget =
+      targets.find((t) => t.type === 'page' && String(t.url ?? '').includes('/login')) ??
+      targets.find((t) => t.type === 'page')
+    if (pageTarget?.targetId) break
+    if (params.signal?.aborted) break
+    await sleep(250).catch(() => {})
+  }
+  if (!pageTarget?.targetId) {
+    await killFreebuffBrowserProcess(child).catch(() => {})
+    client.close()
+    throw new Error('The browser did not expose a page target. Press r to reopen it.')
+  }
+  const { sessionId } = await client.send<{ sessionId: string }>('Target.attachToTarget', {
+    targetId: pageTarget.targetId,
+    flatten: true,
+  })
+  await client.send('Page.enable', {}, sessionId).catch(() => {})
+  await client.send('Runtime.enable', {}, sessionId).catch(() => {})
+  await client.send('Network.enable', {}, sessionId).catch(() => {})
+
+  const api: FreebuffBrowserSession = {
+    async cookies() {
+      // Browser-level read: Storage.getCookies needs no session and returns
+      // every cookie in the profile, including httpOnly session cookies.
+      const result = await client.send<{ cookies?: any[] }>('Storage.getCookies').catch(() => ({ cookies: [] }))
+      return mapCdpCookies(result?.cookies ?? [])
+    },
+    async setCookie(cookie) {
+      await client.send('Network.setCookie', { ...cookie }, sessionId)
+    },
+    async navigate(url) {
+      await client.send('Page.navigate', { url }, sessionId)
+    },
+    async evaluate(expression) {
+      const result = await client.send<{ result?: { value?: unknown }; exceptionDetails?: unknown }>(
+        'Runtime.evaluate',
+        { expression, returnByValue: true },
+        sessionId,
+      )
+      if (result?.exceptionDetails) return undefined
+      return result?.result?.value
+    },
+    async bodyText() {
+      const text = await api.evaluate<string>('document.body ? document.body.innerText : ""')
+      return typeof text === 'string' ? text : ''
+    },
+    async focus() {
+      await client.send('Page.bringToFront', {}, sessionId).catch(() => {})
+      await client.send('Target.activateTarget', { targetId: pageTarget.targetId }).catch(() => {})
+    },
+    async clickButtonByText(patterns) {
+      const expression = `(() => {
+        const wanted = ${JSON.stringify(patterns.map((pattern) => pattern.source))};
+        const flags = ${JSON.stringify(patterns.map((pattern) => pattern.flags))};
+        const candidates = Array.from(document.querySelectorAll('button, a, [role="button"]'));
+        for (let i = 0; i < candidates.length; i++) {
+          const el = candidates[i];
+          const text = (el.textContent || '').trim();
+          if (!text) continue;
+          for (let j = 0; j < wanted.length; j++) {
+            const re = new RegExp(wanted[j], flags[j] || '');
+            // Only the authenticated Codebuff consent page is navigated to
+            // before this runs; login/Turnstile pages are never clicked.
+            if (re.test(text)) { el.click(); return text; }
+            if (re.test(el.getAttribute('aria-label') || '')) { el.click(); return text; }
+          }
+        }
+        return null;
+      })()`
+      const clicked = await api.evaluate<string | null>(expression)
+      return typeof clicked === 'string' && clicked.length > 0
+    },
+    async close() {
+      await client.send('Browser.close').catch(() => {})
+      client.close()
+      await killFreebuffBrowserProcess(child)
+    },
+  }
+  return api
+}
+
+function killFreebuffBrowserProcess(child: ChildProcess): Promise<void> {
+  return new Promise((resolve) => {
+    if (child.exitCode !== null) return resolve()
+    const done = () => resolve()
+    child.once('exit', done)
+    const timer = setTimeout(done, 4000)
+    timer.unref?.()
+    try {
+      child.kill()
+    } catch {}
+    if (process.platform === 'win32' && child.pid) {
+      const killer = spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
+        stdio: 'ignore',
+        windowsHide: true,
+      })
+      killer.on('error', () => {})
+      killer.on('exit', () => {
+        clearTimeout(timer)
+        resolve()
+      })
+    }
+  })
+}
+
+// ---------------------------------------------------------------------------
+// CLI token exchange (Codebuff consent page only — never the login page)
+// ---------------------------------------------------------------------------
+
 /**
  * Exchange the browser's NextAuth session for a Codebuff CLI bearer token.
  * codebuff.com accepts the same session cookie; the CLI device-auth page
  * (`/login?auth_code=...` -> `/onboard` -> Approve) then mints `authToken`,
  * which is what `/api/v1/chat/completions` and `/api/v1/freebuff/*` accept.
+ * Consent clicks happen only after navigating to the Codebuff loginUrl.
  */
 export async function exchangeFreebuffCliToken(params: {
-  context: any
-  page: any
+  browser: FreebuffBrowserSession
+  cookies: FreebuffCookie[]
   freebuffBaseUrl?: string
   codebuffBaseUrl?: string
   signal?: AbortSignal
@@ -379,65 +742,39 @@ export async function exchangeFreebuffCliToken(params: {
     throw new Error(`CLI login code failed (HTTP ${codeRes.status}): ${code.error ?? 'empty response'}`)
   }
 
-  // The freebuff.com session cookie is valid on codebuff.com too; copy it.
-  const cookies: any[] = await params.context.cookies()
-  const session = cookies.find((cookie: any) =>
-    String(cookie?.name ?? '').includes('next-auth.session-token'),
-  )
+  const session = params.cookies.find((cookie) => cookie.name.includes('next-auth.session-token'))
   if (!session) throw new Error('No NextAuth session cookie to exchange')
-  await params.context.addCookies([
-    {
+  for (const domain of ['www.codebuff.com', 'codebuff.com']) {
+    await params.browser.setCookie({
       name: session.name,
       value: session.value,
-      domain: 'www.codebuff.com',
+      domain,
       path: '/',
       secure: true,
       httpOnly: true,
       sameSite: 'Lax',
-    },
-    {
-      name: session.name,
-      value: session.value,
-      domain: 'codebuff.com',
-      path: '/',
-      secure: true,
-      httpOnly: true,
-      sameSite: 'Lax',
-    },
-  ])
-
-  const page = params.page
-  await page.goto(code.loginUrl, { waitUntil: 'domcontentloaded', timeout: 60_000 })
-  await page.waitForTimeout(2500)
-
-  const clickFirst = async (patterns: RegExp[]): Promise<boolean> => {
-    for (const pattern of patterns) {
-      const button = page.getByRole('button', { name: pattern }).first()
-      if (await button.isVisible().catch(() => false)) {
-        await button.click()
-        return true
-      }
-    }
-    return false
+    })
   }
 
-  if (await clickFirst([/^Continue as/i, /^Continue$/i])) {
-    await page.waitForTimeout(2500)
+  await params.browser.navigate(code.loginUrl)
+  await sleep(2500, params.signal).catch(() => {})
+  if (await params.browser.clickButtonByText([/^Continue as/i, /^Continue$/i])) {
+    await sleep(2500, params.signal).catch(() => {})
   }
-  if (await clickFirst([/^Approve$/i])) {
-    await page.waitForTimeout(2500)
+  if (await params.browser.clickButtonByText([/^Approve$/i])) {
+    await sleep(2500, params.signal).catch(() => {})
   }
 
   const deadline = Date.now() + 30_000
   let authToken: string | undefined
   let userId: string | undefined
   while (Date.now() < deadline) {
-    const query = new URLSearchParams({
+    const search = new URLSearchParams({
       fingerprintId,
       fingerprintHash: code.fingerprintHash,
       expiresAt: String(code.expiresAt ?? ''),
     })
-    const res = await fetch(`${codebuffBase}/api/auth/cli/status?${query}`, {
+    const res = await fetch(`${codebuffBase}/api/auth/cli/status?${search}`, {
       headers: { accept: 'application/json' },
       signal: params.signal,
     })
@@ -463,414 +800,457 @@ export async function exchangeFreebuffCliToken(params: {
   }
 }
 
+// ---------------------------------------------------------------------------
+// Human-in-the-loop sign-in
+// ---------------------------------------------------------------------------
+
+const FREEBUFF_LOGIN_TTY_REMEDY =
+  'Freebuff sign-in needs an interactive terminal (this run is piped or has no terminal).\n' +
+  'Run `vapecode freebuff login` in a normal terminal instead.'
+
 /**
- * Sign in to freebuff.com with a disposable temp.tf address:
- * email -> code from temp.tf inbox -> verify. Retries with a fresh address
- * (and a WARP IP rotation when available) on `account_deleted` or timeout.
+ * The guide keys need a free keyboard. Inside the REPL/TUI stdin is already
+ * in raw mode and owned by Ink: stealing it would corrupt the prompt, so
+ * the login proceeds without keys (clipboard + automatic OTP copy + cookie
+ * watch still run) instead of failing. Only a genuinely non-interactive
+ * run (pipe, no TTY) cannot do a human-guided browser sign-in at all.
+ */
+function freebuffGuideMode(options: FreebuffLoginOptions): 'keys' | 'no-keys' {
+  const input = options.input ?? (process.stdin as unknown as FreebuffKeyInput)
+  const output = options.output ?? process.stdout
+  const inputTty = input.isTTY === true
+  const outputTty = (output as { isTTY?: boolean }).isTTY === true || options.output !== undefined
+  if (!inputTty || !outputTty) {
+    throw new Error(FREEBUFF_LOGIN_TTY_REMEDY)
+  }
+  return input.isRaw === true ? 'no-keys' : 'keys'
+}
+
+type FreebuffGuideKey = 'copy' | 'open' | 'refresh' | 'check' | 'cancel' | 'other'
+
+function decodeFreebuffGuideKey(chunk: Buffer | string): FreebuffGuideKey {
+  const text = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk)
+  if (text.includes('\x03') || text.includes('\x1b')) return 'cancel'
+  if (text.includes('\r') || text.includes('\n')) return 'check'
+  const first = text.trim().toLowerCase()
+  if (first.startsWith('c')) return 'copy'
+  if (first.startsWith('o')) return 'open'
+  if (first.startsWith('r')) return 'refresh'
+  return 'other'
+}
+
+async function defaultCopyToClipboard(text: string, writeSequence = true): Promise<void> {
+  const sequence = await setClipboard(text)
+  // The OSC52/DCS sequence is terminal control output: safe for the
+  // standalone CLI, but inside the Ink REPL it would corrupt the frame.
+  // Native clipboard utilities have already fired by then.
+  if (sequence && writeSequence) process.stdout.write(sequence)
+}
+
+interface FreebuffCycleState {
+  email: string
+  code?: string
+  sessionCookie?: FreebuffCookie
+  rateLimited?: string
+}
+
+/**
+ * Sign in to freebuff.com with a disposable temp.tf address, guided by a
+ * human in a real browser: the app copies the email (then the OTP) to the
+ * clipboard, polls the inbox, and watches for the session cookie. Any
+ * failure rotates the WARP IP and starts a fresh cycle.
  */
 export async function loginFreebuff(
   options: FreebuffLoginOptions = {},
 ): Promise<FreebuffLoginResult> {
   const baseUrl = (options.baseUrl ?? DEFAULT_BASE_URL).replace(/\/+$/, '')
   const envAttempts = Number(process.env.VAPECODE_FREEBUFF_MAX_ATTEMPTS)
-  const maxAttempts = Math.max(1, options.attempts ?? (Number.isFinite(envAttempts) && envAttempts > 0 ? envAttempts : DEFAULT_ATTEMPTS))
+  const maxAttempts = Math.max(
+    1,
+    options.attempts ?? (Number.isFinite(envAttempts) && envAttempts > 0 ? envAttempts : DEFAULT_ATTEMPTS),
+  )
   const providers = options.providers?.length ? options.providers : DEFAULT_PROVIDERS
   const authFile = options.authFile ?? freebuffAuthFile()
   const profileDir = options.profileDir ?? freebuffProfileDir()
-  const codeTimeoutMs = options.codeTimeoutMs ?? CODE_TIMEOUT_MS
-  const challengeTimeoutMs =
+  const cycleTimeoutMs =
+    options.cycleTimeoutMs ??
     options.challengeTimeoutMs ??
-    (Number.isFinite(Number(process.env.VAPECODE_FREEBUFF_CHALLENGE_TIMEOUT_MS))
-      ? Number(process.env.VAPECODE_FREEBUFF_CHALLENGE_TIMEOUT_MS)
-      : CHALLENGE_TIMEOUT_MS)
-  const headless = options.headless ?? process.env.VAPECODE_FREEBUFF_HEADLESS === '1'
+    (Number.isFinite(Number(process.env.VAPECODE_FREEBUFF_CYCLE_TIMEOUT_MS))
+      ? Number(process.env.VAPECODE_FREEBUFF_CYCLE_TIMEOUT_MS)
+      : Number.isFinite(Number(process.env.VAPECODE_FREEBUFF_CHALLENGE_TIMEOUT_MS))
+        ? Number(process.env.VAPECODE_FREEBUFF_CHALLENGE_TIMEOUT_MS)
+        : CYCLE_TIMEOUT_MS)
   const report = (event: FreebuffLoginProgress) => options.onProgress?.(event)
-  // A headed browser is required whenever a human may need to finish a
-  // Cloudflare check. Headless auto-login can still try the fast path, but
-  // it must never burn the full retry loop on a challenge nobody can click.
-  const challengeWaitMs = headless ? 0 : challengeTimeoutMs
+  const signal = options.signal
+  const launchBrowser = options.browserFactory ?? launchFreebuffBrowser
+  const input = options.input ?? (process.stdin as unknown as FreebuffKeyInput)
+  const output = options.output ?? process.stdout
+  const guideMode = freebuffGuideMode(options)
+  const copyToClipboard =
+    options.copyFn ?? ((text: string) => defaultCopyToClipboard(text, guideMode !== 'no-keys'))
+  // In the REPL (no-keys) raw stdout writes corrupt Ink's rendering — the
+  // same information goes to the spinner verb + notification hint instead.
+  // The standalone CLI terminal keeps the printed guide lines.
+  const writeGuide = (line: string) => {
+    if (guideMode === 'no-keys') return
+    try {
+      output.write(`${line}\n`)
+    } catch {}
+  }
+  const setStatus = (status: FreebuffLoginUiStatus | null) => {
+    if (guideMode === 'no-keys') setFreebuffLoginStatus(status)
+  }
 
   mkdirSync(freebuffRootDir(), { recursive: true })
   mkdirSync(profileDir, { recursive: true })
 
-  const chromium = await loadChromium()
   const proxy = await resolveFreebuffLoginProxy(options.proxy)
-  const context = await chromium.launchPersistentContext(profileDir, {
-    channel: 'chrome',
-    headless,
-    viewport: { width: 1280, height: 900 },
-    locale: 'en-US',
-    args: ['--disable-blink-features=AutomationControlled'],
-    ...(proxy ? { proxy } : {}),
-  })
 
   let lastReason = 'login failed'
-  let alreadyRotated = false
-  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    if (options.signal?.aborted) {
-      await context.close().catch(() => {})
-      return { ok: false, attempts: attempt - 1, authFile, reason: 'Login cancelled' }
-    }
-    const provider = providers[(attempt - 1) % providers.length]!
+  let keyHandler: ((chunk: Buffer | string) => void) | undefined
+  let rawEnabledHere = false
+  let cancelled = false
+  const guideKeys: Array<{ key: FreebuffGuideKey; attempt: number }> = []
 
-    // Rotate only when explicitly asked or after a rate-limit hit; a plain
-    // retry with a new temp.tf address needs no IP change.
-    if (options.rotateIp === true && !alreadyRotated) {
-      const warp = await rotateFreebuffIp({ enabled: true })
-      report({ phase: 'rotate', attempt, ok: warp.ok, detail: warp.output.slice(0, 200) })
+  const enableGuideKeys = () => {
+    if (guideMode === 'no-keys' || keyHandler) return
+    keyHandler = (chunk) => {
+      const key = decodeFreebuffGuideKey(chunk)
+      if (key === 'cancel') cancelled = true
+      if (key !== 'other') guideKeys.push({ key, attempt: currentAttempt })
     }
-    alreadyRotated = false
-
-    let email: string
     try {
-      email = await getNewAddress({ provider, plus: true, dot: false })
-    } catch (error) {
-      lastReason = error instanceof Error ? error.message : String(error)
-      report({ phase: 'retry', attempt, reason: lastReason })
-      await sleep(1000, options.signal).catch(() => {})
-      continue
-    }
-    report({ phase: 'address', attempt, email, provider })
-
-    const startedAt = new Date(Date.now() - 2000).toISOString()
-    const page = await context.newPage()
-    try {
-      await page.route('**/*', (route: any) => {
-        const url = new URL(route.request().url())
-        if (url.protocol === 'data:' || url.protocol === 'blob:') return route.continue()
-        if (isBlockedHost(url.hostname)) return route.abort()
-        return route.continue()
-      })
-
-      // Watch the email API responses for the per-IP throttle notice.
-      let rateLimitHit: RateLimitHit | undefined
-      const onResponse = async (res: any) => {
-        try {
-          const url = String(res.url())
-          if (!/\/api\/auth\/email(?:\/delivery)?(?:$|[?#])/.test(url)) return
-          const text = await res.text().catch(() => '')
-          if (isEmailRateLimited(text)) {
-            rateLimitHit = { detail: text.slice(0, 240) }
-          }
-        } catch {}
-      }
-      page.on('response', onResponse)
-
-      await page.goto(`${baseUrl}/login`, { waitUntil: 'domcontentloaded', timeout: 60_000 })
-      // Resolve form controls from the live DOM, not the URL: SPA navigation
-      // can move the URL and re-render the form before the page settles, so
-      // an element handle found early may be detached by the time we fill it.
-      const emailInput = () => page.locator('input[placeholder="Email"]')
-      const codeInput = () => page.locator('input[name="code"]')
-      const emailReady = async (): Promise<boolean> =>
-        emailInput()
-          .isVisible()
-          .catch(() => false)
-      // The persistent profile may land on a "Welcome back" account chooser
-      // (previous NextAuth session still in the profile) instead of the
-      // email form. Switch accounts first so the fresh temp.tf address is
-      // entered, not the remembered one.
-      const useAnotherAccount = async (): Promise<boolean> => {
-        const candidates = [
-          page.getByRole('button', { name: /^use another account$/i }).first(),
-          page.getByText(/^use another account$/i).first(),
-          page.locator('a[href*="callbackUrl"], a[href*="signin"], button').filter({ hasText: /^use another account$/i }).first(),
-        ]
-        for (const candidate of candidates) {
-          if (await candidate.isVisible().catch(() => false)) {
-            await candidate.click().catch(() => {})
-            return true
-          }
-        }
-        return false
-      }
-      if (!(await emailReady())) {
-        await useAnotherAccount()
-        // The chooser may render a beat after domcontentloaded; give the
-        // account switch a short window before the challenge wait below.
-        const switchDeadline = Date.now() + 10_000
-        while (!(await emailReady()) && Date.now() < switchDeadline) {
-          if (options.signal?.aborted) throw new Error('Login cancelled')
-          const snapshot = await readFreebuffChallengeSnapshot(page)
-          if (freebuffCloudflareChallengeReason(snapshot)) break
-          if (await useAnotherAccount()) {
-            await page.waitForTimeout(300).catch(() => {})
-            continue
-          }
-          await page.waitForTimeout(400).catch(() => sleep(400, options.signal))
-        }
-      }
-      if (!(await emailReady())) {
-        const cleared = await waitForFreebuffChallengeClearance({
-          page,
-          attempt,
-          timeoutMs: challengeWaitMs,
-          signal: options.signal,
-          onProgress: report,
-          isReady: emailReady,
-        })
-        if (!cleared) {
-          lastReason = headless
-            ? 'Cloudflare verification requires a visible browser; run `vapecode freebuff login` without --headless'
-            : 'Cloudflare verification was not completed in time'
-          report({ phase: 'retry', attempt, reason: lastReason })
-          page.off('response', onResponse)
-          await page.close().catch(() => {})
-          await context.close().catch(() => {})
-          return { ok: false, attempts: attempt, authFile, reason: lastReason }
-        }
-      }
-      await emailInput().waitFor({ state: 'visible', timeout: 45_000 })
-      // Let React hydrate so the Continue button runs the API flow instead of
-      // the browser's native form submit (/login?email=...).
-      await page.waitForTimeout(1200)
-      await emailInput().waitFor({ state: 'visible', timeout: 45_000 })
-      await emailInput().fill(email)
-      await page.waitForTimeout(300)
-      await page.getByRole('button', { name: 'Continue', exact: true }).click()
-      // The signup challenge (Turnstile + reCAPTCHA) can take ~20-30s to
-      // settle. If Cloudflare puts a human check on screen, bring Chrome
-      // forward and wait for the user to finish it; never click it for them.
-      const codeReady = async (): Promise<boolean> => {
-        // Element-first readiness: the code input itself is the signal. A
-        // URL check can pass during SPA navigation and then the re-render
-        // replaces the node, so never gate the form on the current URL.
-        return codeInput()
-          .isVisible()
-          .catch(() => false)
-      }
-      const navDeadline = Date.now() + CHALLENGE_NAV_TIMEOUT_MS
-      let codePageReady = false
-      let challengeTimedOut = false
-      while (Date.now() < navDeadline) {
-        if (options.signal?.aborted) throw new Error('Login cancelled')
-        if (rateLimitHit) break
-        if (await codeReady()) {
-          codePageReady = true
-          break
-        }
-        const snapshot = await readFreebuffChallengeSnapshot(page)
-        const challengeReason = freebuffCloudflareChallengeReason(snapshot)
-        if (challengeReason) {
-          if (challengeWaitMs <= 0) {
-            challengeTimedOut = true
-            break
-          }
-          const cleared = await waitForFreebuffChallengeClearance({
-            page,
-            attempt,
-            timeoutMs: challengeWaitMs,
-            signal: options.signal,
-            onProgress: report,
-            isReady: codeReady,
-          })
-          if (!cleared) {
-            challengeTimedOut = true
-            break
-          }
-          codePageReady = await codeReady()
-          break
-        }
-        if (isEmailRateLimited(snapshot.bodyText)) {
-          rateLimitHit = { detail: snapshot.bodyText.slice(0, 240) }
-          break
-        }
-        await sleep(500, options.signal)
-      }
-      if (challengeTimedOut) {
-        lastReason = headless
-          ? 'Cloudflare verification requires a visible browser; run `vapecode freebuff login` without --headless'
-          : 'Cloudflare verification was not completed in time'
-        report({ phase: 'retry', attempt, reason: lastReason })
-        page.off('response', onResponse)
-        await page.close().catch(() => {})
-        await context.close().catch(() => {})
-        return { ok: false, attempts: attempt, authFile, reason: lastReason }
-      }
-      if (rateLimitHit) {
-        const detail = rateLimitHit.detail
-        report({ phase: 'rate-limited', attempt, email, detail })
-        lastReason = 'email rate limited (rotating WARP IP)'
-        // Spent egress IP: rotate WARP now, then retry with a new address.
-        const warp = await rotateFreebuffIp({ enabled: options.rotateIp !== false })
-        report({ phase: 'rotate', attempt, ok: warp.ok, detail: warp.output.slice(0, 200) })
-        alreadyRotated = true
-        report({ phase: 'retry', attempt, reason: lastReason })
-        page.off('response', onResponse)
-        await page.close().catch(() => {})
-        continue
-      }
-      if (!codePageReady) {
-        lastReason = 'code page did not appear (challenge timed out)'
-        report({ phase: 'retry', attempt, reason: lastReason })
-        page.off('response', onResponse)
-        await page.close().catch(() => {})
-        continue
-      }
-      report({ phase: 'code-requested', attempt, email })
-
-      // Step 2: poll the temp.tf inbox for the newest Freebuff code.
-      let code: string | undefined
-      const deadline = Date.now() + codeTimeoutMs
-      while (Date.now() < deadline) {
-        if (options.signal?.aborted) throw new Error('Login cancelled')
-        try {
-          const match = await getLatestCode(email, { since: startedAt })
-          if (match) {
-            code = match.code
-            break
-          }
-        } catch {
-          // transient temp.tf error; keep polling
-        }
-        await sleep(1000, options.signal)
-      }
-      if (!code) {
-        lastReason = 'temp.tf code did not arrive in time'
-        report({ phase: 'retry', attempt, reason: lastReason })
-        page.off('response', onResponse)
-        await page.close().catch(() => {})
-        continue
-      }
-      report({ phase: 'code-received', attempt, email })
-
-      // Step 3: enter the code. The page submits automatically at 6 digits.
-      const verifyPromise = page
-        .waitForResponse(
-          (res: any) =>
-            res.url().includes('/api/auth/email') &&
-            res.request().method() === 'POST' &&
-            String(res.request().postData() ?? '').includes('"verify"'),
-          { timeout: 30_000 },
-        )
-        .catch(() => null)
-      // Re-resolve immediately before filling: the node readiness saw may
-      // have been replaced by a late hydration/render pass.
-      await codeInput().waitFor({ state: 'visible', timeout: 45_000 })
-      await codeInput().fill(code)
-      const verifyResponse = await verifyPromise
-      const status: number = verifyResponse ? verifyResponse.status() : 0
-      let bodyText = ''
-      if (verifyResponse) {
-        bodyText = await verifyResponse.text().catch(() => '')
-      }
-      let errorCode: string | undefined
+      input.setRawMode?.(true)
+      rawEnabledHere = true
+    } catch {}
+    input.on('data', keyHandler)
+    input.resume?.()
+  }
+  const disableGuideKeys = () => {
+    if (keyHandler) {
       try {
-        errorCode = bodyText ? JSON.parse(bodyText)?.code : undefined
+        input.off('data', keyHandler)
       } catch {}
-      report({
-        phase: 'verify',
-        attempt,
-        email,
-        status,
-        error: errorCode ?? (status === 200 ? undefined : bodyText.slice(0, 160)),
-      })
-
-      if (status !== 200) {
-        lastReason = errorCode || (status ? `verify HTTP ${status}` : 'verify request timeout')
-        report({ phase: 'retry', attempt, reason: lastReason })
-        await page.close().catch(() => {})
-        continue
-      }
-
-      // Logged in. Let the redirect settle, then exchange the session for a
-      // CLI bearer token (needed by the model/chat APIs).
-      await page.waitForTimeout(4000)
-      let cliToken: FreebuffCliToken | undefined
-      let tokenError: string | undefined
+      keyHandler = undefined
+    }
+    if (rawEnabledHere) {
       try {
-        cliToken = await exchangeFreebuffCliToken({
-          context,
-          page,
-          freebuffBaseUrl: baseUrl,
-          signal: options.signal,
+        input.setRawMode?.(false)
+      } catch {}
+      rawEnabledHere = false
+    }
+  }
+
+  let currentAttempt = 0
+  try {
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      currentAttempt = attempt
+      if (signal?.aborted || cancelled) {
+        return { ok: false, attempts: attempt - 1, authFile, reason: 'Login cancelled' }
+      }
+      const provider = providers[(attempt - 1) % providers.length]!
+
+      let email: string
+      try {
+        email = await getNewAddress({
+          provider,
+          plus: true,
+          dot: false,
+          ...(options.tempTfBaseUrl ? { baseUrl: options.tempTfBaseUrl } : {}),
+          ...(signal ? { signal } : {}),
         })
       } catch (error) {
-        tokenError = error instanceof Error ? error.message : String(error)
-      }
-
-      const rawCookies: FreebuffCookie[] = (await context.cookies())
-        .filter((cookie: FreebuffCookie) => cookie.domain.includes('freebuff'))
-        .map((cookie: FreebuffCookie) => ({
-          name: cookie.name,
-          value: cookie.value,
-          domain: cookie.domain,
-          path: cookie.path,
-          expires: cookie.expires,
-          httpOnly: cookie.httpOnly,
-          secure: cookie.secure,
-          sameSite: cookie.sameSite,
-        }))
-
-      let sessionStatus: unknown
-      try {
-        const cookieHeader = rawCookies.map((cookie) => `${cookie.name}=${cookie.value}`).join('; ')
-        const res = await fetch(`${baseUrl}/api/web/freebuff-session`, {
-          headers: { cookie: cookieHeader, accept: 'application/json' },
-          signal: options.signal,
-        })
-        sessionStatus = await res.json().catch(() => ({ status: res.status() }))
-      } catch {}
-
-      saveAuthFile(authFile, {
-        version: 2,
-        email,
-        savedAt: new Date().toISOString(),
-        cookies: rawCookies,
-        ...(cliToken
-          ? {
-              authToken: cliToken.authToken,
-              userId: cliToken.userId,
-              fingerprintId: cliToken.fingerprintId,
-              fingerprintHash: cliToken.fingerprintHash,
-            }
-          : {}),
-        ...(sessionStatus !== undefined ? { sessionStatus } : {}),
-      })
-
-      if (!cliToken) {
-        lastReason = `CLI token exchange failed: ${tokenError ?? 'unknown error'}`
+        lastReason = error instanceof Error ? error.message : String(error)
         report({ phase: 'retry', attempt, reason: lastReason })
-        await page.close().catch(() => {})
+        await sleep(1000, signal).catch(() => {})
+        continue
+      }
+      report({ phase: 'address', attempt, email, provider })
+      setStatus({
+        verb: 'Opening browser',
+        hint: 'Freebuff sign-in: a browser window will open. Paste the copied email there and finish any human check in the browser.',
+        email,
+      })
+      const startedAt = new Date(Date.now() - 2000).toISOString()
+      const state: FreebuffCycleState = { email }
+
+      let browser: FreebuffBrowserSession | undefined
+      try {
+        browser = await launchBrowser({
+          profileDir,
+          ...(proxy?.server ? { proxyServer: proxy.server } : {}),
+          baseUrl,
+          ...(signal ? { signal } : {}),
+        })
+      } catch (error) {
+        lastReason = error instanceof Error ? error.message : String(error)
+        report({ phase: 'retry', attempt, reason: lastReason })
+        if (attempt < maxAttempts) {
+          await rotateCycleIp(attempt, options, report)
+        }
         continue
       }
 
-      report({ phase: 'logged-in', attempt, email })
-      await page.close().catch(() => {})
-      await context.close().catch(() => {})
-      return {
-        ok: true,
-        email,
-        attempts: attempt,
-        authFile,
-        authToken: cliToken.authToken,
-        sessionStatus,
-      }
-    } catch (error) {
-      lastReason = error instanceof Error ? error.message : String(error)
-      report({ phase: 'retry', attempt, reason: lastReason })
-      await page.close().catch(() => {})
-      if (options.signal?.aborted) break
-    }
-  }
+      try {
+        report({ phase: 'browser-opened', attempt, url: `${baseUrl}/login` })
+        writeGuide(`[attempt ${attempt}] Browser opened at ${baseUrl}/login`)
+        writeGuide(`[attempt ${attempt}] Paste the copied email into the browser and finish any human check there.`)
+        writeGuide(
+          guideMode === 'keys'
+            ? `[attempt ${attempt}] Keys: c copy again · o focus browser · r restart cycle · Enter re-check · Esc cancel`
+            : `[attempt ${attempt}] Complete the sign-in in the browser window; email and code are copied to your clipboard automatically.`,
+        )
+        enableGuideKeys()
 
-  await context.close().catch(() => {})
-  return { ok: false, attempts: maxAttempts, authFile, reason: lastReason }
+        await copyToClipboard(email).catch(() => {})
+        report({ phase: 'email-copied', attempt, email })
+        writeGuide(`[attempt ${attempt}] Email copied to clipboard: ${email}`)
+        setStatus({
+          verb: 'Waiting for sign-in in the browser',
+          hint: `Email is on your clipboard: ${email}. Paste it in the browser and finish any human check there.`,
+          email,
+        })
+
+        const cycleDeadline = Date.now() + cycleTimeoutMs
+        // The persistent profile may already hold a previous session. Only a
+        // session cookie that appears/changes after this cycle starts counts
+        // as this sign-in succeeding; the remembered account alone does not.
+        const baselineSessions = new Map(
+          (await browser.cookies().catch(() => [] as FreebuffCookie[]))
+            .filter((cookie) => cookie.name.includes('next-auth.session-token'))
+            .map((cookie) => [`${cookie.name}@${cookie.domain}`, cookie.value]),
+        )
+        let lastInboxPollAt = 0
+        let lastCookiePollAt = 0
+        let lastBodyPollAt = 0
+        let lastChallengeReason: string | undefined
+        let forceCheckRequested = false
+        let refreshRequested = false
+
+        while (Date.now() < cycleDeadline) {
+          if (signal?.aborted || cancelled) throw new Error('Login cancelled')
+          // Panel buttons feed the same queue as the terminal guide keys.
+          for (const command of drainFreebuffLoginPanelCommands()) {
+            guideKeys.push({ key: command, attempt })
+          }
+          while (guideKeys.length) {
+            const { key } = guideKeys.shift()!
+            if (key === 'copy') {
+              const value = state.code ?? state.email
+              await copyToClipboard(value).catch(() => {})
+              writeGuide(`[attempt ${attempt}] Copied: ${value}`)
+            } else if (key === 'open') {
+              await browser.focus().catch(() => {})
+              writeGuide(`[attempt ${attempt}] Browser focused.`)
+            } else if (key === 'refresh') {
+              refreshRequested = true
+            } else if (key === 'check') {
+              forceCheckRequested = true
+            }
+          }
+          if (refreshRequested) {
+            lastReason = 'cycle restarted (refresh)'
+            break
+          }
+
+          const now = Date.now()
+          if (now - lastCookiePollAt >= COOKIE_POLL_MS || forceCheckRequested) {
+            lastCookiePollAt = now
+            const cookies = await browser.cookies().catch(() => [] as FreebuffCookie[])
+            const session = cookies.find(
+              (cookie) =>
+                cookie.name.includes('next-auth.session-token') &&
+                cookie.domain.includes('freebuff') &&
+                baselineSessions.get(`${cookie.name}@${cookie.domain}`) !== cookie.value,
+            )
+            if (session) {
+              state.sessionCookie = session
+              break
+            }
+            if (forceCheckRequested) {
+              forceCheckRequested = false
+              report({ phase: 'checking-auth', attempt })
+              writeGuide(`[attempt ${attempt}] No session cookie yet. Finish signing in in the browser, or press r to restart.`)
+            }
+          }
+
+          if (!state.code && now - lastInboxPollAt >= INBOX_POLL_MS) {
+            lastInboxPollAt = now
+            try {
+              const match = await getLatestCode(email, {
+                since: startedAt,
+                ...(options.tempTfBaseUrl ? { baseUrl: options.tempTfBaseUrl } : {}),
+              })
+              if (match) {
+                state.code = match.code
+                report({ phase: 'code-received', attempt, email, code: match.code })
+                await copyToClipboard(match.code).catch(() => {})
+                report({ phase: 'otp-copied', attempt, code: match.code })
+                writeGuide(`[attempt ${attempt}] Code copied to clipboard: ${match.code}`)
+                setStatus({
+                  verb: 'Waiting for the code',
+                  hint: `Code is on your clipboard: ${match.code}. Paste it in the browser to finish signing in.`,
+                  email,
+                  code: match.code,
+                })
+              }
+            } catch {
+              // Transient temp.tf errors keep polling for the whole cycle.
+            }
+          }
+
+          if (now - lastBodyPollAt >= BODY_POLL_MS) {
+            lastBodyPollAt = now
+            const bodyText = await browser.bodyText().catch(() => '')
+            if (isEmailRateLimited(bodyText)) {
+              state.rateLimited = bodyText.slice(0, 240)
+              break
+            }
+            const challengeReason = freebuffCloudflareChallengeReason({
+              url: `${baseUrl}/login`,
+              title: '',
+              bodyText,
+              html: bodyText,
+            })
+            if (challengeReason && challengeReason !== lastChallengeReason) {
+              lastChallengeReason = challengeReason
+              await browser.focus().catch(() => {})
+              report({ phase: 'challenge', attempt, reason: challengeReason })
+              writeGuide(`[attempt ${attempt}] Cloudflare verification is on screen (${challengeReason}). Complete it in the browser.`)
+              setStatus({
+                verb: 'Waiting for browser verification',
+                hint: `Cloudflare verification is on screen (${challengeReason}). Complete it in the browser window; sign-in continues automatically.`,
+                email,
+                ...(state.code ? { code: state.code } : {}),
+              })
+            } else if (!challengeReason) {
+              lastChallengeReason = undefined
+            }
+          }
+
+          await sleep(250, signal).catch(() => {})
+        }
+
+        if (signal?.aborted || cancelled) throw new Error('Login cancelled')
+
+        if (state.rateLimited) {
+          report({ phase: 'rate-limited', attempt, email, detail: state.rateLimited })
+          lastReason = 'email rate limited (rotating WARP IP)'
+          report({ phase: 'retry', attempt, reason: lastReason })
+          await browser.close().catch(() => {})
+          browser = undefined
+          if (attempt < maxAttempts) await rotateCycleIp(attempt, options, report)
+          continue
+        }
+
+        if (!state.sessionCookie) {
+          lastReason = refreshRequested
+            ? 'cycle restarted (refresh)'
+            : `sign-in did not complete within ${Math.round(cycleTimeoutMs / 1000)}s`
+          report({ phase: 'retry', attempt, reason: lastReason })
+          await browser.close().catch(() => {})
+          browser = undefined
+          if (attempt < maxAttempts) await rotateCycleIp(attempt, options, report)
+          continue
+        }
+
+        report({ phase: 'checking-auth', attempt })
+        setStatus({ verb: 'Finishing sign-in', hint: 'Signed in. Finishing the connection, this takes a moment.' })
+        let cliToken: FreebuffCliToken | undefined
+        let tokenError: string | undefined
+        try {
+          const allCookies = await browser.cookies().catch(() => [] as FreebuffCookie[])
+          cliToken = await exchangeFreebuffCliToken({
+            browser,
+            cookies: allCookies,
+            freebuffBaseUrl: baseUrl,
+            ...(options.codebuffBaseUrl ? { codebuffBaseUrl: options.codebuffBaseUrl } : {}),
+            ...(signal ? { signal } : {}),
+          })
+        } catch (error) {
+          tokenError = error instanceof Error ? error.message : String(error)
+        }
+
+        const rawCookies = (await browser.cookies().catch(() => [] as FreebuffCookie[])).filter((cookie) =>
+          cookie.domain.includes('freebuff'),
+        )
+        let sessionStatus: unknown
+        try {
+          const cookieHeader = rawCookies.map((cookie) => `${cookie.name}=${cookie.value}`).join('; ')
+          const res = await fetch(`${baseUrl}/api/web/freebuff-session`, {
+            headers: { cookie: cookieHeader, accept: 'application/json' },
+            ...(signal ? { signal } : {}),
+          })
+          sessionStatus = await res.json().catch(() => ({ status: res.status }))
+        } catch {}
+
+        saveAuthFile(authFile, {
+          version: 2,
+          email,
+          savedAt: new Date().toISOString(),
+          cookies: rawCookies,
+          ...(cliToken
+            ? {
+                authToken: cliToken.authToken,
+                userId: cliToken.userId,
+                fingerprintId: cliToken.fingerprintId,
+                fingerprintHash: cliToken.fingerprintHash,
+              }
+            : {}),
+          ...(sessionStatus !== undefined ? { sessionStatus } : {}),
+        })
+
+        if (!cliToken) {
+          lastReason = `CLI token exchange failed: ${tokenError ?? 'unknown error'}`
+          report({ phase: 'retry', attempt, reason: lastReason })
+          await browser.close().catch(() => {})
+          browser = undefined
+          if (attempt < maxAttempts) await rotateCycleIp(attempt, options, report)
+          continue
+        }
+
+        report({ phase: 'logged-in', attempt, email })
+        await browser.close().catch(() => {})
+        browser = undefined
+        return {
+          ok: true,
+          email,
+          attempts: attempt,
+          authFile,
+          authToken: cliToken.authToken,
+          sessionStatus,
+        }
+      } catch (error) {
+        lastReason = error instanceof Error ? error.message : String(error)
+        report({ phase: 'retry', attempt, reason: lastReason })
+        if (browser) await browser.close().catch(() => {})
+        browser = undefined
+        if (signal?.aborted || cancelled) break
+        if (attempt < maxAttempts) await rotateCycleIp(attempt, options, report)
+      } finally {
+        if (browser) await browser.close().catch(() => {})
+      }
+    }
+
+    return { ok: false, attempts: maxAttempts, authFile, reason: cancelled ? 'Login cancelled' : lastReason }
+  } finally {
+    disableGuideKeys()
+    setFreebuffLoginStatus(null)
+  }
 }
 
-export async function readFreebuffAuth(): Promise<FreebuffAuthFile | null> {
-  try {
-    const text = await Bun.file(freebuffAuthFile()).text()
-    const parsed = JSON.parse(text) as FreebuffAuthFile
-    return parsed && typeof parsed.email === 'string' ? parsed : null
-  } catch {
-    return null
-  }
+async function rotateCycleIp(
+  attempt: number,
+  options: FreebuffLoginOptions,
+  report: (event: FreebuffLoginProgress) => void,
+): Promise<void> {
+  const warp = await rotateFreebuffIp({ enabled: options.rotateIp !== false })
+  report({ phase: 'rotate', attempt, ok: warp.ok, detail: warp.output.slice(0, 200) })
 }
 
 /**
- * Auto-login gate for the request path. `loginFreebuff` is the existing
- * temp.tf sign-in; this helper only decides WHEN to run it:
+ * Auto-login gate for the request path. `loginFreebuff` is the human-guided
+ * browser sign-in; this helper only decides WHEN to run it:
  *
  * - disabled by env when `VAPECODE_FREEBUFF_AUTO_LOGIN=0` (or tests set
  *   `NODE_ENV=test` without opting in via `=1`);

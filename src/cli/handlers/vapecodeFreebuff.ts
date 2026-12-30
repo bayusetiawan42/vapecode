@@ -17,9 +17,11 @@ export interface FreebuffLoginCliOptions {
 
 export async function vapecodeFreebuffLoginHandler(options: FreebuffLoginCliOptions = {}): Promise<void> {
   const attempts = options.attempts ? Number(options.attempts) : undefined
+  if (options.headless) {
+    process.stderr.write('warning: --headless is deprecated and ignored; the sign-in browser is always visible.\n')
+  }
   const result = await loginFreebuff({
     attempts: Number.isFinite(attempts) && attempts! > 0 ? attempts : undefined,
-    headless: options.headless,
     rotateIp: options.noRotate ? false : undefined,
     onProgress: (event) => {
       switch (event.phase) {
@@ -30,27 +32,31 @@ export async function vapecodeFreebuffLoginHandler(options: FreebuffLoginCliOpti
             process.stdout.write(`[attempt ${event.attempt}] WARP rotated: ${event.ok ? 'ok' : 'failed'}\n`)
           }
           break
-        case 'challenge':
-          process.stdout.write(
-            `[attempt ${event.attempt}] Cloudflare verification needed (${event.reason}). Complete it in the Chrome window \u2014 login continues automatically.\n`,
-          )
+        case 'browser-opened':
+          process.stdout.write(`[attempt ${event.attempt}] Browser opened: ${event.url}\n`)
           break
         case 'address':
           process.stdout.write(`[attempt ${event.attempt}] temp.tf (${event.provider}): ${event.email}\n`)
           break
-        case 'code-requested':
-          process.stdout.write(`[attempt ${event.attempt}] code requested, waiting for inbox...\n`)
+        case 'email-copied':
+          process.stdout.write(`[attempt ${event.attempt}] Email copied to clipboard: ${event.email}\n`)
+          break
+        case 'otp-copied':
+          process.stdout.write(`[attempt ${event.attempt}] Code copied to clipboard: ${event.code}\n`)
+          break
+        case 'checking-auth':
+          process.stdout.write(`[attempt ${event.attempt}] Checking sign-in...\n`)
+          break
+        case 'challenge':
+          process.stdout.write(
+            `[attempt ${event.attempt}] Cloudflare verification needed (${event.reason}). Complete it in the browser window.\n`,
+          )
           break
         case 'rate-limited':
           process.stdout.write(`[attempt ${event.attempt}] email rate limited — rotating WARP IP\n`)
           break
         case 'code-received':
           process.stdout.write(`[attempt ${event.attempt}] code received\n`)
-          break
-        case 'verify':
-          process.stdout.write(
-            `[attempt ${event.attempt}] verify: HTTP ${event.status}${event.error ? ` (${event.error})` : ''}\n`,
-          )
           break
         case 'retry':
           process.stdout.write(`[attempt ${event.attempt}] retry: ${event.reason}\n`)

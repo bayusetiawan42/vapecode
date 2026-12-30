@@ -24,6 +24,8 @@ import { IdleReturnDialog } from '../components/IdleReturnDialog.js';
 import * as React from 'react';
 import { useEffect, useMemo, useRef, useState, useCallback, useLayoutEffect, type RefObject } from 'react';
 import { useNotifications } from '../context/notifications.js';
+import { FreebuffLoginPanel } from '../components/freebuff/FreebuffLoginPanel.js';
+import { getFreebuffLoginStatus, subscribeFreebuffLoginStatus, type FreebuffLoginUiStatus } from '../services/freebuff/login.js';
 import { sendNotification } from '../services/notifier.js';
 import { startPreventSleep, stopPreventSleep } from '../services/preventSleep.js';
 import { useTerminalNotification } from '../ink/useTerminalNotification.js';
@@ -1483,6 +1485,14 @@ export function REPL({
   const visibleStreamingText = showStreamingText ? streamingText : null;
   const [lastQueryCompletionTime, setLastQueryCompletionTime] = useState(0);
   const [spinnerMessage, setSpinnerMessage] = useState<string | null>(null);
+  // External transient status (Freebuff browser sign-in): rendered as a
+  // dedicated Pane in the bottom slot while login runs (see below).
+  const [freebuffLoginStatus, setFreebuffLoginStatus] = useState<FreebuffLoginUiStatus | null>(null);
+  useEffect(() => {
+    const unsubscribe = subscribeFreebuffLoginStatus(setFreebuffLoginStatus);
+    setFreebuffLoginStatus(getFreebuffLoginStatus());
+    return unsubscribe;
+  }, []);
   const [spinnerColor, setSpinnerColor] = useState<keyof Theme | null>(null);
   const [spinnerShimmerColor, setSpinnerShimmerColor] = useState<keyof Theme | null>(null);
   const [isMessageSelectorVisible, setIsMessageSelectorVisible] = useState(false);
@@ -4650,6 +4660,7 @@ export function REPL({
             </>} bottom={<Box flexDirection={feature('BUDDY') && companionNarrow ? 'column' : 'row'} width="100%" alignItems={feature('BUDDY') && companionNarrow ? undefined : 'flex-end'}>
               {feature('BUDDY') && companionNarrow && isFullscreenEnvEnabled() && companionVisible ? <CompanionSprite /> : null}
               <Box flexDirection="column" flexGrow={1}>
+                {freebuffLoginStatus && <FreebuffLoginPanel status={freebuffLoginStatus} />}
                 {permissionStickyFooter}
                 {/* Immediate local-jsx commands (/btw, /sandbox, /assistant,
                   /issue) render here, NOT inside scrollable. They stay mounted

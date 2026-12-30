@@ -345,5 +345,348 @@ assert.match(gateJson.error.message, /direct API request/)
 assert.match(gateJson.error.message, /official Freebuff CLI/)
 assert.match(gateJson.error.message, /OpenHop/)
 
+// --- human-in-the-loop guide (fake browser / clipboard / keys) ------------
+// Success: email auto-copied at cycle start, OTP auto-copied when the inbox
+// poll finds it, session cookie appears, token exchange completes.
+{
+  const { EventEmitter } = await import('node:events')
+  const codeServer = await listen((req, res, body) => {
+    if (req.url === '/api/auth/cli/code' && req.method === 'POST') {
+      json(res, 200, { loginUrl: 'https://www.codebuff.com/login?auth_code=fake', fingerprintHash: 'hash-1', expiresAt: Date.now() + 60_000 })
+      return
+    }
+    if (req.url?.startsWith('/api/auth/cli/status')) {
+      json(res, 200, { user: { authToken: 'cli-token-123', id: 'user-1' } })
+      return
+    }
+    if (req.url === '/api/web/freebuff-session') {
+      json(res, 200, { status: 'active' })
+      return
+    }
+    json(res, 404, { error: 'not found' })
+  })
+  const temptfGuideServer = await listen((req, res, body) => {
+    if (req.url?.startsWith('/api/account')) {
+      json(res, 200, { email: 'Guide+abc123@gmail.com' })
+      return
+    }
+    if (req.url === '/api/check') {
+      json(res, 200, {
+        data: [{ subject: '654321 is your Freebuff code', date: new Date().toISOString(), from: 'james@mail.freebuff.app' }],
+      })
+      return
+    }
+    json(res, 404, { error: 'not found' })
+  })
+  try {
+    let launches = 0
+    let fakeBrowser: any
+    const makeFakeBrowser = () => {
+      launches += 1
+      let cookieReads = 0
+      const fake: any = {
+        closed: false,
+        navigated: [] as string[],
+        setCookies: [] as any[],
+        focused: 0,
+        clicks: [] as string[],
+      }
+      fake.cookies = async () => {
+        cookieReads += 1
+        if (cookieReads < 3) return []
+        return [
+          { name: '__Secure-next-auth.session-token', value: 'session-value', domain: 'freebuff.com', path: '/' },
+          { name: 'other', value: 'x', domain: 'freebuff.com', path: '/' },
+        ]
+      }
+      fake.setCookie = async (cookie: any) => { fake.setCookies.push(cookie) }
+      fake.navigate = async (url: string) => { fake.navigated.push(url) }
+      fake.evaluate = async () => undefined
+      fake.bodyText = async () => 'Welcome'
+      fake.focus = async () => { fake.focused += 1 }
+      fake.clickButtonByText = async (patterns: RegExp[]) => { fake.clicks.push(patterns.map((p) => p.source).join('|')); return true }
+      fake.close = async () => { fake.closed = true }
+      return fake
+    }
+    const copied: string[] = []
+    const fakeInput: any = new EventEmitter()
+    fakeInput.isTTY = true
+    fakeInput.isRaw = false
+    fakeInput.setRawMode = () => {}
+    fakeInput.resume = () => {}
+    fakeInput.pause = () => {}
+    const progress: any[] = []
+    const output = { text: '', write(chunk: string) { this.text += chunk } } as any
+    const result = await login.loginFreebuff({
+      attempts: 1,
+      rotateIp: false,
+      cycleTimeoutMs: 20_000,
+      baseUrl: codeServer.url,
+      codebuffBaseUrl: codeServer.url,
+      tempTfBaseUrl: temptfGuideServer.url,
+      browserFactory: async () => { fakeBrowser = makeFakeBrowser(); return fakeBrowser },
+      copyFn: async (text: string) => { copied.push(text) },
+      input: fakeInput,
+      output,
+      onProgress: (event) => progress.push(event),
+    } as any)
+    assert.equal(result.ok, true, JSON.stringify(result))
+    assert.equal(result.authToken, 'cli-token-123')
+    assert.equal(launches, 1)
+    assert.ok(copied.includes('guide+abc123@gmail.com'), 'email is auto-copied at cycle start')
+    assert.ok(copied.includes('654321'), 'OTP is auto-copied when the inbox poll finds it')
+    assert.ok(progress.some((e: any) => e.phase === 'browser-opened'))
+    assert.ok(progress.some((e: any) => e.phase === 'email-copied'))
+    assert.ok(progress.some((e: any) => e.phase === 'otp-copied'))
+    assert.ok(progress.some((e: any) => e.phase === 'checking-auth'))
+    assert.ok(progress.some((e: any) => e.phase === 'logged-in'))
+    assert.equal(fakeBrowser.setCookies.length, 2)
+    assert.equal(fakeBrowser.navigated[0], 'https://www.codebuff.com/login?auth_code=fake')
+    assert.equal(fakeBrowser.closed, true)
+    assert.match(output.text, /Keys: c copy again/)
+    const saved = JSON.parse((await import('node:fs')).readFileSync(login.freebuffAuthFile(), 'utf8'))
+    assert.equal(saved.authToken, 'cli-token-123')
+    assert.equal(saved.version, 2)
+  } finally {
+    await codeServer.close()
+    await temptfGuideServer.close()
+  }
+}
+
+// Guide keys: c re-copies, o focuses, r restarts the cycle; Esc cancels.
+{
+  const { EventEmitter } = await import('node:events')
+  const temptfKeysServer = await listen((req, res, body) => {
+    if (req.url?.startsWith('/api/account')) {
+      json(res, 200, { email: 'Keys+abc123@gmail.com' })
+      return
+    }
+    if (req.url === '/api/check') {
+      json(res, 200, { data: [] })
+      return
+    }
+    json(res, 404, { error: 'not found' })
+  })
+  try {
+    let launches = 0
+    const copied: string[] = []
+    const focuses: number[] = []
+    const fakeInput: any = new EventEmitter()
+    fakeInput.isTTY = true
+    fakeInput.isRaw = false
+    fakeInput.setRawMode = () => {}
+    fakeInput.resume = () => {}
+    fakeInput.pause = () => {}
+    const makeFakeBrowser = () => {
+      const fake: any = { closed: false, focused: 0 }
+      fake.cookies = async () => []
+      fake.setCookie = async () => {}
+      fake.navigate = async () => {}
+      fake.evaluate = async () => undefined
+      fake.bodyText = async () => 'Welcome'
+      fake.focus = async () => { fake.focused += 1; focuses.push(fake.focused) }
+      fake.clickButtonByText = async () => false
+      fake.close = async () => { fake.closed = true }
+      return fake
+    }
+    const output = { text: '', write(chunk: string) { this.text += chunk } } as any
+    const pending = login.loginFreebuff({
+      attempts: 2,
+      rotateIp: false,
+      cycleTimeoutMs: 60_000,
+      tempTfBaseUrl: temptfKeysServer.url,
+      browserFactory: async () => { launches += 1; return makeFakeBrowser() },
+      copyFn: async (text: string) => { copied.push(text) },
+      input: fakeInput,
+      output,
+    } as any)
+    for (let i = 0; i < 200 && launches < 1; i++) await new Promise((r) => setTimeout(r, 25))
+    assert.equal(launches, 1)
+    fakeInput.emit('data', Buffer.from('c'))
+    fakeInput.emit('data', Buffer.from('o'))
+    await new Promise((r) => setTimeout(r, 300))
+    assert.ok(copied.filter((v) => v === 'keys+abc123@gmail.com').length >= 2, 'c re-copies the active value')
+    assert.ok(focuses.length >= 1, 'o focuses the browser')
+    fakeInput.emit('data', Buffer.from('r'))
+    for (let i = 0; i < 200 && launches < 2; i++) await new Promise((r) => setTimeout(r, 25))
+    assert.equal(launches, 2, 'r restarts the cycle with a fresh browser')
+    fakeInput.emit('data', Buffer.from(''))
+    const cancelled = await pending
+    assert.equal(cancelled.ok, false)
+    assert.match(cancelled.reason ?? '', /Login cancelled/)
+  } finally {
+    await temptfKeysServer.close()
+  }
+}
+
+// Non-TTY stdin (pipe / -p) fails fast without a browser. A raw-mode stdin
+// (the REPL owns the keyboard) must NOT steal keys or fail: the login runs
+// keyless, still auto-copying email/OTP and watching for the session.
+{
+  const { EventEmitter } = await import('node:events')
+  const piped: any = new EventEmitter()
+  piped.isTTY = false
+  piped.isRaw = false
+  piped.setRawMode = () => {}
+  await assert.rejects(
+    () => login.loginFreebuff({ attempts: 1, input: piped, output: { write: () => {} } } as any),
+    /interactive terminal/,
+  )
+
+  const rawBusy: any = new EventEmitter()
+  rawBusy.isTTY = true
+  rawBusy.isRaw = true
+  let rawModeTouched = false
+  rawBusy.setRawMode = () => { rawModeTouched = true }
+  rawBusy.resume = () => {}
+  rawBusy.pause = () => {}
+  const rawCodeServer = await listen((req, res, body) => {
+    if (req.url === '/api/auth/cli/code' && req.method === 'POST') {
+      json(res, 200, { loginUrl: 'https://www.codebuff.com/login?auth_code=fake', fingerprintHash: 'hash-1', expiresAt: Date.now() + 60_000 })
+      return
+    }
+    if (req.url?.startsWith('/api/auth/cli/status')) {
+      json(res, 200, { user: { authToken: 'cli-token-123', id: 'user-1' } })
+      return
+    }
+    if (req.url === '/api/web/freebuff-session') {
+      json(res, 200, { status: 'active' })
+      return
+    }
+    json(res, 404, { error: 'not found' })
+  })
+  const rawTemptf = await listen((req, res, body) => {
+    if (req.url?.startsWith('/api/account')) {
+      json(res, 200, { email: 'Raw+abc123@gmail.com' })
+      return
+    }
+    if (req.url === '/api/check') {
+      json(res, 200, { data: [] })
+      return
+    }
+    json(res, 404, { error: 'not found' })
+  })
+  try {
+    let cookieReads = 0
+    const fakeBrowser: any = {
+      closed: false,
+      navigated: [] as string[],
+      setCookies: [] as any[],
+    }
+    fakeBrowser.cookies = async () => {
+      cookieReads += 1
+      if (cookieReads < 2) return []
+      return [{ name: '__Secure-next-auth.session-token', value: 'session-value', domain: 'freebuff.com', path: '/' }]
+    }
+    fakeBrowser.setCookie = async (cookie: any) => { fakeBrowser.setCookies.push(cookie) }
+    fakeBrowser.navigate = async (url: string) => { fakeBrowser.navigated.push(url) }
+    fakeBrowser.evaluate = async () => undefined
+    fakeBrowser.bodyText = async () => 'Welcome'
+    fakeBrowser.focus = async () => {}
+    fakeBrowser.clickButtonByText = async () => true
+    fakeBrowser.close = async () => { fakeBrowser.closed = true }
+    const copied: string[] = []
+    const output = { text: '', write(chunk: string) { this.text += chunk } } as any
+    const rawResult = await login.loginFreebuff({
+      attempts: 1,
+      rotateIp: false,
+      cycleTimeoutMs: 20_000,
+      baseUrl: rawCodeServer.url,
+      codebuffBaseUrl: rawCodeServer.url,
+      tempTfBaseUrl: rawTemptf.url,
+      browserFactory: async () => fakeBrowser,
+      copyFn: async (text: string) => { copied.push(text) },
+      input: rawBusy,
+      output,
+    } as any)
+    assert.equal(rawResult.ok, true, `REPL-owned stdin must still sign in keyless: ${JSON.stringify(rawResult)}`)
+    assert.equal(rawModeTouched, false, 'keyless mode must never fight the REPL for raw mode')
+    assert.ok(copied.includes('raw+abc123@gmail.com'), 'email still auto-copied without keys')
+    assert.equal(rawBusy.listenerCount('data'), 0, 'no guide key handler may be attached in keyless mode')
+    assert.equal(output.text, '', 'keyless mode must never write raw guide lines over the Ink renderer')
+    assert.equal(login.getFreebuffLoginStatus(), null, 'login status is cleared after the run')
+  } finally {
+    await rawCodeServer.close()
+    await rawTemptf.close()
+  }
+}
+
+// Panel buttons feed the same command queue as the terminal keys: emit ->
+// drain -> acted on inside the cycle (copy re-copies, open focuses, refresh
+// restarts). Covered via the public signal helpers plus a live no-keys run
+// driven by panel commands instead of stdin keys.
+{
+  assert.deepEqual(login.drainFreebuffLoginPanelCommands(), [])
+  login.emitFreebuffLoginPanelCommand('copy')
+  login.emitFreebuffLoginPanelCommand('open')
+  assert.deepEqual(login.drainFreebuffLoginPanelCommands(), ['copy', 'open'])
+  assert.deepEqual(login.drainFreebuffLoginPanelCommands(), [])
+
+  const { EventEmitter } = await import('node:events')
+  const panelTemptf = await listen((req, res, body) => {
+    if (req.url?.startsWith('/api/account')) {
+      json(res, 200, { email: 'Panel+abc123@gmail.com' })
+      return
+    }
+    if (req.url === '/api/check') {
+      json(res, 200, { data: [] })
+      return
+    }
+    json(res, 404, { error: 'not found' })
+  })
+  try {
+    let launches = 0
+    const copied: string[] = []
+    let focuses = 0
+    const rawBusy: any = new EventEmitter()
+    rawBusy.isTTY = true
+    rawBusy.isRaw = true
+    rawBusy.setRawMode = () => {}
+    rawBusy.resume = () => {}
+    rawBusy.pause = () => {}
+    const makeFakeBrowser = () => {
+      const fake: any = { closed: false }
+      fake.cookies = async () => []
+      fake.setCookie = async () => {}
+      fake.navigate = async () => {}
+      fake.evaluate = async () => undefined
+      fake.bodyText = async () => 'Welcome'
+      fake.focus = async () => { focuses += 1 }
+      fake.clickButtonByText = async () => false
+      fake.close = async () => { fake.closed = true }
+      return fake
+    }
+    const output = { text: '', write(chunk: string) { this.text += chunk } } as any
+    const controller = new AbortController()
+    const pending = login.loginFreebuff({
+      attempts: 2,
+      rotateIp: false,
+      cycleTimeoutMs: 60_000,
+      tempTfBaseUrl: panelTemptf.url,
+      browserFactory: async () => { launches += 1; return makeFakeBrowser() },
+      copyFn: async (text: string) => { copied.push(text) },
+      input: rawBusy,
+      output,
+      signal: controller.signal,
+    } as any)
+    for (let i = 0; i < 200 && launches < 1; i++) await new Promise((r) => setTimeout(r, 25))
+    assert.equal(launches, 1)
+    login.emitFreebuffLoginPanelCommand('copy')
+    login.emitFreebuffLoginPanelCommand('open')
+    await new Promise((r) => setTimeout(r, 400))
+    assert.ok(copied.filter((v) => v === 'panel+abc123@gmail.com').length >= 2, 'panel Copy re-copies the active value')
+    assert.ok(focuses >= 1, 'panel Open focuses the browser')
+    login.emitFreebuffLoginPanelCommand('refresh')
+    for (let i = 0; i < 200 && launches < 2; i++) await new Promise((r) => setTimeout(r, 25))
+    assert.equal(launches, 2, 'panel Retry restarts the cycle')
+    controller.abort()
+    const aborted = await pending
+    assert.equal(aborted.ok, false)
+    assert.match(aborted.reason ?? '', /Login cancelled/)
+  } finally {
+    await panelTemptf.close()
+  }
+}
+
 rmSync(tempRoot, { recursive: true, force: true })
 console.log('freebuff tests passed')
