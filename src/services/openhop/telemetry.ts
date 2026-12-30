@@ -342,6 +342,144 @@ function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
   })
 }
 
+// ---------------------------------------------------------------------------
+// Address pacing (port of the reference `pacing.py`)
+// ---------------------------------------------------------------------------
+//
+// WARP/Tor/VPN exits are SHARED pools: one spent address is spent for every
+// OpenHop user until the daily reset. The reference therefore paces how
+// fast this machine *takes new working addresses*, counted since the last
+// 01:05 UTC reset: ≥20 working → 300s gap after the last one, ≥30 → 900s,
+// ≥50 → 2400s. 9 in 10 PCs never reach 20/day and never wait; the heaviest
+// users spread their consumption over the day so addresses stay free for
+// everyone. Custom proxies (own connections) are never paced.
+//
+// This complements — does not replace — the per-block token bucket above:
+// the bucket limits request *rate* on one address; address pacing limits
+// *pool consumption* across addresses.
+
+const ADDRESS_PACE_FILE = 'openhop-pacing.json'
+const ADDRESS_PACE_KEEP_MS = 3 * 86400 * 1000
+const ADDRESS_PACE_RESET_OFFSET_SECONDS = 3900 // 01:05 UTC
+// (working addresses today, seconds to leave after the last one)
+const ADDRESS_PACE_STEPS: ReadonlyArray<readonly [number, number]> = [
+  [20, 300],
+  [30, 900],
+  [50, 2400],
+]
+// Shared-pool modes only (reference SHARED_MODES).
+const ADDRESS_PACE_SHARED_MODES = new Set(['warp', 'clean', 'tor'])
+
+let workingAddresses: number[] | undefined
+
+function addressPaceFile(): string {
+  return join(openHopStateDir(), ADDRESS_PACE_FILE)
+}
+
+function lastDailyResetAt(now: number): number {
+  const seconds = Math.floor(now / 1000)
+  const reset = Math.floor(seconds / 86400) * 86400 + ADDRESS_PACE_RESET_OFFSET_SECONDS
+  return (seconds >= reset ? reset : reset - 86400) * 1000
+}
+
+function isFiniteTimestamp(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0
+}
+
+function loadWorkingAddresses(now: number): number[] {
+  if (workingAddresses) return workingAddresses
+  workingAddresses = []
+  try {
+    const path = addressPaceFile()
+    if (existsSync(path)) {
+      const parsed = JSON.parse(readFileSync(path, 'utf8'))
+      if (Array.isArray(parsed)) {
+        workingAddresses = parsed.filter(isFiniteTimestamp).map(v => Math.floor(v))
+      }
+    }
+  } catch {
+    workingAddresses = []
+  }
+  const reset = lastDailyResetAt(now)
+  workingAddresses = workingAddresses.filter(at => at >= reset && now - at < ADDRESS_PACE_KEEP_MS)
+  return workingAddresses
+}
+
+function saveWorkingAddresses(now: number): void {
+  try {
+    const list = loadWorkingAddresses(now)
+    pruneWorkingAddresses(list, now)
+    const dir = openHopStateDir()
+    if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
+    writeFileSync(addressPaceFile(), JSON.stringify(list))
+  } catch {
+    // Best effort: in-memory state still paces this process.
+  }
+}
+
+function pruneWorkingAddresses(list: number[], now: number): void {
+  const reset = lastDailyResetAt(now)
+  for (let i = list.length - 1; i >= 0; i--) {
+    if (list[i] < reset || now - list[i] >= ADDRESS_PACE_KEEP_MS) list.splice(i, 1)
+  }
+}
+
+/**
+ * When the next shared address may be taken (epoch ms), or 0 when it may be
+ * taken now. Mirrors `pacing.next_address_at`: steps are maxima over the
+ * thresholds the today's count has crossed; counted from the LAST working
+ * address taken.
+ */
+export function nextSharedAddressAt(mode: string, now: number = Date.now()): number {
+  if (!ADDRESS_PACE_SHARED_MODES.has(mode)) return 0
+  const list = loadWorkingAddresses(now)
+  pruneWorkingAddresses(list, now)
+  const reset = lastDailyResetAt(now)
+  let count = 0
+  let last = 0
+  for (const at of list) {
+    if (at >= reset) {
+      count += 1
+      if (at > last) last = at
+    }
+  }
+  let gapSeconds = 0
+  for (const [after, seconds] of ADDRESS_PACE_STEPS) {
+    if (count >= after) gapSeconds = Math.max(gapSeconds, seconds)
+  }
+  if (!gapSeconds || !last) return 0
+  const waitUntil = last + gapSeconds * 1000
+  return now < waitUntil ? waitUntil : 0
+}
+
+/** Record that a new shared address really worked (the probe checked it). */
+export function noteWorkingAddress(at: number = Date.now()): void {
+  const list = loadWorkingAddresses(at)
+  const stamp = Math.floor(at)
+  if (!list.includes(stamp)) list.push(stamp)
+  list.sort((a, b) => a - b)
+  saveWorkingAddresses(at)
+}
+
+/** Undo a `noteWorkingAddress` whose address hit the limit right away. */
+export function forgetWorkingAddress(at: number): void {
+  const list = loadWorkingAddresses(at)
+  const stamp = Math.floor(at)
+  const index = list.indexOf(stamp)
+  if (index >= 0) list.splice(index, 1)
+  saveWorkingAddresses(at)
+}
+
+/** Forget every working-address stamp (cache reset). */
+export function clearAddressPacing(): void {
+  workingAddresses = []
+  try {
+    rmSync(addressPaceFile(), { force: true })
+  } catch {
+    // ignore: absent or already gone
+  }
+}
+
 /**
  * Consume one token for `block`, waiting (bounded to 30s) when the bucket is
  * empty. Disabled pacing and unknown blocks resolve immediately.
@@ -361,7 +499,7 @@ export async function paceForBlock(
     const now = Date.now()
     const bucket = setBucket(key, config, now)
     if (bucket.tokens >= 1) {
-      bucket.tokens -= 1
+      bucket.tokens = Math.max(0, bucket.tokens - 1)
       return { waitedMs }
     }
     const remainingBudget = PACE_MAX_WAIT_MS - waitedMs

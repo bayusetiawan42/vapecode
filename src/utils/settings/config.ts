@@ -245,6 +245,8 @@ export type GlobalConfig = {
   openhopWireguardProfile?: string
   /** Pin OpenCode host connections to a Cloudflare edge IPv6 from a local IPv6 address (opt-in, default off). */
   openhopEdgePin?: boolean
+  /** Verify a freshly rotated egress with a one-token probe before spending the real request on it (on by default). */
+  openhopTestIpFirst?: boolean
   customApiKeyResponses?: {
     approved?: string[]
     rejected?: string[]
@@ -618,7 +620,7 @@ function createDefaultGlobalConfig(): GlobalConfig {
     zenMode: false,
     openhopTurboMode: true,
     autoRotateToAvailableBucketProvider: true,
-    openhopTorFallback: false,
+    openhopTorFallback: true,
     openhopSharedBurn: true,
     openhopPacing: true,
     openhopWarpKeeper: true,
@@ -628,6 +630,7 @@ function createDefaultGlobalConfig(): GlobalConfig {
     openhopVpnAddress: '',
     openhopWireguardProfile: '',
     openhopEdgePin: false,
+    openhopTestIpFirst: true,
     editorMode: 'normal',
     autoCompactEnabled: true,
     showTurnDuration: true,

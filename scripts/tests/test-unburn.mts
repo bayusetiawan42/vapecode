@@ -1,5 +1,5 @@
 // Daily unburn behavior for the shared burned ledger and mined pool.
-// Legacy numeric timestamps are fabricated around the local 00:05 UTC
+// Legacy numeric timestamps are fabricated around the local 01:05 UTC
 // fallback so the test is deterministic at any wall-clock time. Provider
 // records carry an explicit resetAt and must win over that fallback: a
 // block whose provider reset is still in the future stays burned even
@@ -19,13 +19,18 @@ mkdirSync(stateDir, { recursive: true })
 process.env.VAPECODE_OPENHOP_STATE_DIR = stateDir
 delete process.env.VAPECODE_OPENHOP_DISABLE
 
-const RESET_OFFSET_MS = 5 * 60_000
+const RESET_OFFSET_MS = 3900_000
 const DAY_MS = 86_400_000
-// A fixed instant after a reset: anything burned before this day's 00:05 UTC
+// A fixed instant after a reset: anything burned before this day's 01:05 UTC
 // boundary is expired at `now`; anything burned at `now` is still active.
-const now = Date.UTC(2026, 11, 27, 4, 0, 0)
-const todayReset = Date.UTC(2026, 11, 27, 0, 5, 0)
-assert.equal(todayReset, Date.UTC(2026, 11, 27, 0, 0, 0) + RESET_OFFSET_MS)
+// Broker prune uses the wall clock (Date.now()), so `now` must be a time
+// the broker also considers "today": anchor the fixture to today's 04:00
+// UTC instead of a fixed calendar date. Dates in 2026-12 fall before the
+// broker's real clock and every fixture entry would prune as expired.
+const todayUtc = new Date()
+const now = Date.UTC(todayUtc.getUTCFullYear(), todayUtc.getUTCMonth(), todayUtc.getUTCDate(), 4, 0, 0)
+const todayReset = Date.UTC(todayUtc.getUTCFullYear(), todayUtc.getUTCMonth(), todayUtc.getUTCDate(), 1, 5, 0)
+assert.equal(todayReset, Date.UTC(todayUtc.getUTCFullYear(), todayUtc.getUTCMonth(), todayUtc.getUTCDate(), 0, 0, 0) + RESET_OFFSET_MS)
 const expiredBlock = '2a09:bac5:d560:015f::'
 const activeBlock = '2a09:bac5:d561:101e::'
 const providerFutureBlock = '2a09:bac5:d567:1028::'
@@ -48,13 +53,25 @@ try {
   // Provider reset extraction mirrors the OpenCode shapes: free-limit
   // responses carry Retry-After; budget responses carry metadata.resetsAt
   // (also inside Google ErrorInfo details).
+  // A short, real Retry-After is honoured as the burn expiry…
+  assert.equal(
+    identity.providerResetAtFromResponse({
+      burnedAt: now,
+      headers: { 'retry-after': '900' },
+      body: { error: { type: 'FreeUsageLimitError' } },
+    }),
+    now + 900_000,
+  )
+  // …but upstream's fabricated 60–75 min wait is not trusted (the
+  // reference discards it too): provider extraction falls back to the
+  // daily boundary instead of un-burning the block after ~an hour.
   assert.equal(
     identity.providerResetAtFromResponse({
       burnedAt: now,
       headers: { 'retry-after': '3600' },
       body: { error: { type: 'FreeUsageLimitError' } },
     }),
-    now + 3_600_000,
+    undefined,
   )
   assert.equal(
     identity.providerResetAtFromResponse({
@@ -114,11 +131,14 @@ try {
   assert.deepEqual(identity.sweepExpiredBurnedBlocks(now), [])
 
   // Once the provider instant passes, that same entry unburns and sweeps.
+  // (The active block's own daily expiry is the NEXT 01:05 boundary, still
+  // ahead of providerFutureResetAt = now+1h, so it stays put.)
   assert.equal(identity.isBurnedBlock(providerFutureBlock, providerFutureResetAt), false)
   assert.deepEqual(identity.sweepExpiredBurnedBlocks(providerFutureResetAt), [
     providerFutureBlock,
   ])
   assert.equal(JSON.parse(readFileSync(burnedPath, 'utf8'))[providerFutureBlock], undefined)
+  assert.equal(JSON.parse(readFileSync(burnedPath, 'utf8'))[activeBlock], now)
 
   // A peer-style merge of the old snapshot must not sneak the expired block
   // back as an active burn; the broker ledger response filters it as well.

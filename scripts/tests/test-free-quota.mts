@@ -328,8 +328,12 @@ try {
   assert.equal(response.headers.get('x-should-retry'), 'false')
   const goBody = await response.json()
   assert.equal(goBody.error.type, 'FreeLimitGoActiveError')
-  assert.equal(goActiveHits, 1)
-  assert.equal(requestBodies.filter(body => body.includes('go active please')).length, 1)
+  // Test-IP-first probes the fresh block first (one tiny request), then
+  // the real request goes out and gets the same refusal. The GoActive
+  // verdict is 'unknown' to the probe — never a burn/rotation — so both
+  // requests are visible upstream but zero hops are spent.
+  assert.equal(goActiveHits, 2)
+  assert.equal(requestBodies.filter(body => body.includes('go active please')).length, 2)
   assert.equal(warpHopCount(), hopsBefore2)
   assert.equal(egress.getEgressRotationEpoch(), epochBefore2)
   assert.equal(identity.isBurnedBlock(before2), false)
@@ -435,7 +439,12 @@ try {
   const hitsAfter7 = requestBodies.filter(body => body.includes(turboMarker)).length
   const statsAfter7 = egress.getOpenHopStats()
   assert.equal(turboLimitHits, 6)
-  assert.equal(hitsAfter7 - hitsBefore7, 7)
+  // Test-IP-first spends one probe per fresh block before the real request
+  // (6 limited probes + the real attempts): upstream sees one more
+  // 'turbo limit please' than the pre-probe count. The six 429s go to the
+  // probes (burned + rotated silently, user payload untouched) and the
+  // real request succeeds on the first working block.
+  assert.equal(hitsAfter7 - hitsBefore7, 8)
   assert(statsAfter7.retries >= statsBefore7.retries + 6)
   assert(statsAfter7.freeLimitHits >= statsBefore7.freeLimitHits + 6)
   assert(egress.getEgressRotationEpoch() >= epochBefore7 + 6)

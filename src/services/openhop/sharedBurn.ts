@@ -30,7 +30,11 @@ import { getGlobalConfig } from '../../utils/settings/config.js'
 
 const DEFAULT_SERVICE_URL = 'https://openhop.cfd'
 const SHARED_MODES = new Set(['warp', 'tor', 'vpn'])
-const SYNC_EVERY_MS = 90 * 60_000
+// 15 min like the reference: its list rides the notices feed refreshed
+// every 900s, and MIN_ASK_GAP forbids asking more often than that. A 90-min
+// cadence left the local list up to 90 min stale against blocks other users
+// burned in the meantime.
+const SYNC_EVERY_MS = 15 * 60_000
 const MIN_ASK_GAP_MS = 15 * 60_000
 const PAUSE_AFTER_MS = 30 * 60_000
 const BACKOFF_FIRST_MS = 5 * 60_000

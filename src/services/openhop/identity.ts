@@ -16,10 +16,11 @@ import { tryAcquirePidFileLock } from './fileLock.js'
  */
 
 const STATE_DIR_ENV = 'VAPECODE_OPENHOP_STATE_DIR'
-// Upstream evidence points to a 00:00 UTC daily boundary; keep a small
-// safety margin past midnight so a block is not retried a few seconds early
-// while the server-side window rolls over.
-const RESET_OFFSET_SECONDS = 300
+// OpenCode's daily free-quota reset lands ~01:05 UTC (reference
+// `next_free_reset`: midnight + 3900s), matching the shared burn list's
+// expiry. The local ledger must expire at the same instant — expiring at
+// 00:05 would re-use blocks that are still spent for another hour.
+const RESET_OFFSET_SECONDS = 3900
 const BURN_KEEP_SECONDS = 3 * 86400
 
 export interface EgressIdentity {
@@ -157,6 +158,28 @@ export function nextDailyResetAt(now: number = Date.now()): number {
   return (seconds >= reset ? reset + 86400 : reset) * 1000
 }
 
+/**
+ * Upstream fabricates a 60–75 minute `Retry-After` on free-limit responses
+ * (reference `MADE_UP_WAIT_MS = (3_600_000, 4_500_000)`, discarded there too):
+ * it is neither the daily reset nor a real throttle window, so treating it
+ * as the burn expiry would un-burn a spent block after ~an hour, long before
+ * the 01:05 UTC reset. Detect a wait inside that fabricated band — delta
+ * seconds, or an HTTP-date landing there — and ignore it; callers fall back
+ * to the body reset fields or the daily boundary.
+ */
+export function isFabricatedRetryAfter(retryAfter: string, burnedAt: number = Date.now()): boolean {
+  const trimmed = retryAfter.trim()
+  if (!trimmed) return false
+  let waitMs: number | undefined
+  if (/^\d+(?:\.\d+)?$/.test(trimmed)) {
+    waitMs = Number(trimmed) * 1000
+  } else {
+    const parsed = Date.parse(trimmed)
+    if (Number.isFinite(parsed)) waitMs = parsed - burnedAt
+  }
+  return waitMs !== undefined && waitMs >= 3_600_000 && waitMs <= 4_500_000
+}
+
 /** Extract an absolute provider reset instant from headers/body on a burn. */
 export function providerResetAtFromResponse(input: {
   headers?: Headers | Record<string, string | null | undefined>
@@ -171,7 +194,7 @@ export function providerResetAtFromResponse(input: {
     return headers[name] ?? headers[name.toLowerCase()] ?? undefined
   }
   const retryAfter = header('retry-after')?.trim()
-  if (retryAfter) {
+  if (retryAfter && !isFabricatedRetryAfter(retryAfter, burnedAt)) {
     if (/^\d+(?:\.\d+)?$/.test(retryAfter)) {
       const seconds = Number(retryAfter)
       if (Number.isFinite(seconds) && seconds >= 0) {

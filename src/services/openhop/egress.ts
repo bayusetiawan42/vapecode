@@ -8,7 +8,7 @@ import { join } from 'node:path'
 import { fetch as undiciFetch, ProxyAgent, type Dispatcher } from 'undici'
 import { fastHopEnabled, findWarpCli, hopWarpFast, hopWarpOnce, repairWarpConnection } from './warp.js'
 import { hopTorOnce, parseHostPort, torControlAddress } from './tor.js'
-import { burnedBlockCount, clearBurnedBlocks, isBurnedBlock, markBurnedBlock, mergeBurnedBlocks, normalizeEgressBlock, openHopRootDir, openHopStateDir, parseCloudflareTrace, providerResetAtFromResponse, sweepExpiredBurnedBlocks, type EgressIdentity } from './identity.js'
+import { burnedBlockCount, clearBurnedBlocks, isBurnedBlock, isFabricatedRetryAfter, markBurnedBlock, mergeBurnedBlocks, normalizeEgressBlock, openHopRootDir, openHopStateDir, parseCloudflareTrace, providerResetAtFromResponse, sweepExpiredBurnedBlocks, type EgressIdentity } from './identity.js'
 import { markPoolEntryBurned, mineEgress, pickFreshEgress, refillPool, reviveExpiredPoolBurns, verifyPoolEndpointBlock } from './pool.js'
 import { isSharedBurnEnabled, noteSharedBurnSkip, reportSharedBurnHit, resetSharedBurnState, sharedBurnCanon, sharedBurnListed, sharedBurnLiveCount, sharedBurnSync } from './sharedBurn.js'
 import { getWarpKeeperSnapshot, isWarpKeeperEnabled, runWarpKeeperCheck } from './warpKeeper.js'
@@ -18,6 +18,9 @@ import { resolveVpnBindAddress, vpnAddressOverride } from './vpn.js'
 import { ensureWireguardProxy, rotateWireguardProfile, wireguardProxyAddress } from './wireguard.js'
 import { getEdgePinSnapshot, resolveEdgePinTarget } from './edgePin.js'
 import {
+  forgetWorkingAddress,
+  nextSharedAddressAt,
+  noteWorkingAddress,
   paceForBlock,
   pacingEnabled,
   recordFreeLimitHit,
@@ -75,7 +78,10 @@ const TURBO_FAILED_ROTATION_MILESTONE = 60
 // further rotation only hammers upstream and hangs the caller. Trip once:
 // return the 429 non-retryable, exactly like the FreeLimitGoActiveError
 // refusal. Env VAPECODE_OPENHOP_CIRCUIT_BREAKER overrides (0 disables).
-const DEFAULT_CIRCUIT_BREAKER_LIMIT = 3
+// Default 15 mirrors the reference guard: it gives up hopping only after 15
+// failed WARP hops (then pauses 180s / falls back to Tor), so a few unlucky
+// landings on spent-but-unreported addresses must not surface the limit.
+const DEFAULT_CIRCUIT_BREAKER_LIMIT = 15
 // Turbo checkpoint interval: every elapsed multiple of this gets logged
 // ("still rotating, continuing"). Never a terminal budget anymore.
 const DEFAULT_TURBO_MAX_ELAPSED_MS = 600_000
@@ -473,9 +479,12 @@ export function isOpenHopTorFallbackEnabled(): boolean {
   if (raw === '0' || raw === 'false' || raw === 'off') return false
   if (raw === '1' || raw === 'true' || raw === 'on') return true
   try {
-    return getGlobalConfig().openhopTorFallback === true
+    // Default on (like the reference guard's WARP→Tor chain): when the
+    // shared WARP pool is exhausted today, Tor exits are the second pool
+    // instead of surfacing the limit. Explicit config false still wins.
+    return getGlobalConfig().openhopTorFallback !== false
   } catch {
-    return false
+    return true
   }
 }
 
@@ -2177,6 +2186,39 @@ function rotationBackoffMs(attempt: number): number {
   return backoff + Math.floor(Math.random() * 150)
 }
 
+/**
+ * Address pacing (reference `pacing.py`): wait until the next shared-pool
+ * address may be taken before spending a hop. Only the heavy tail of a
+ * day ever waits (≥20 working addresses); below that this is a no-op.
+ * The wait itself is bounded by the caller's rotation deadline — pacing
+ * spreads consumption, it must never hang a fetch past its budget.
+ * Env `VAPECODE_OPENHOP_ADDR_PACE_MAX_WAIT_MS` overrides the cap
+ * (default 30s, matching the per-block bucket).
+ */
+async function waitForAddressPace(
+  mode: string,
+  deadlineAt: number,
+  controllerSignal?: AbortSignal,
+): Promise<void> {
+  if (!pacingEnabled()) return
+  const rawCap = Number(process.env.VAPECODE_OPENHOP_ADDR_PACE_MAX_WAIT_MS)
+  const capMs = Number.isFinite(rawCap) && rawCap >= 0 ? Math.floor(rawCap) : 30_000
+  if (capMs <= 0) return
+  let waited = 0
+  for (;;) {
+    if (controllerSignal?.aborted) return
+    const now = Date.now()
+    const waitUntil = nextSharedAddressAt(mode, now)
+    if (!waitUntil || waitUntil <= now) return
+    const remaining = Math.min(capMs - waited, deadlineAt - now)
+    if (remaining <= 0) return
+    const slice = Math.min(waitUntil - now, remaining, 1_000)
+    await sleepMs(slice)
+    waited += slice
+    if (waited >= capMs) return
+  }
+}
+
 /** Shared cooldown after a failed rotation so waiters cannot stampede new hops. */
 function rotationFailureCooldownMs(): number {
   const raw = Number(process.env.VAPECODE_OPENHOP_ROTATION_FAILURE_COOLDOWN_MS)
@@ -3057,6 +3099,11 @@ async function rotateForFreeLimit(
             lastRotationError = `rotation budget (${rotationBudgetMs(budgetScale)}ms) exhausted`
             break
           }
+          await waitForAddressPace(mode, shared.deadlineAt, controller.signal)
+          if (controller.signal.aborted) {
+            lastRotationOutcome = 'deferred'
+            return false
+          }
           const hop = await performEgressHop(mode)
           if (controller.signal.aborted) {
             lastRotationOutcome = 'deferred'
@@ -3356,7 +3403,10 @@ function isFreeLimitResponse(
         code.includes('throttling'),
     )
     if (isThrottleCode) return false
-    if (!headers?.get('retry-after')) return true
+    // A fabricated 60–75 min Retry-After is not a real throttle signal
+    // either: treat the bare 429 as the free-limit hit it is.
+    const retryAfter = headers?.get('retry-after')
+    if (!retryAfter || isFabricatedRetryAfter(retryAfter, Date.now())) return true
   }
   return false
 }
@@ -3376,6 +3426,11 @@ export function circuitBreakerLimit(): number {
 
 function parseRetryAfterMs(value: string | null): number | undefined {
   if (!value) return undefined
+  // Upstream fabricates a 60–75 min wait on free-limit responses; it is not
+  // a real throttle window (reference discards it too). Ignoring it here
+  // keeps such hits in the breaker/routing math as quota hits instead of
+  // "deferred to the outer retry layer on the same spent address".
+  if (isFabricatedRetryAfter(value, Date.now())) return undefined
   const seconds = Number(value.trim())
   if (Number.isFinite(seconds) && seconds >= 0) return Math.floor(seconds * 1000)
   const when = Date.parse(value)
@@ -3614,6 +3669,129 @@ export interface OpenHopFetchInit extends RequestInit {
   refreshHeaders?: (headers: Headers) => void
 }
 
+type TestIpVerdict = 'works' | 'spent' | 'unknown'
+
+/**
+ * Test-IP-first opt-outs: `VAPECODE_OPENHOP_TEST_IP=0` (or config
+ * `openhopTestIpFirst: false`) disables the probe entirely; unreadable
+ * config defaults ON like turbo. Non-free traffic never enters the
+ * gateway, so this only ever gates free-model probes.
+ */
+function testIpFirstEnabled(): boolean {
+  const raw = process.env.VAPECODE_OPENHOP_TEST_IP?.trim().toLowerCase()
+  if (raw === '0' || raw === 'false' || raw === 'off') return false
+  if (raw === '1' || raw === 'true' || raw === 'on') return true
+  try {
+    return getGlobalConfig().openhopTestIpFirst !== false
+  } catch {
+    return true
+  }
+}
+
+/**
+ * Test-IP-first (reference `zen_guard._test_ip_first` + `ip_probe.py`):
+ * verify a freshly taken egress with one tiny request through the gateway
+ * — same URL and headers as the caller's request (auth/identity included),
+ * body shrunk to a one-token completion — BEFORE the real payload is
+ * spent on it. A spent verdict means the address answered the free limit
+ * to the probe; the caller burns it and rotates without the user ever
+ * seeing a 429 on their request. Anything inconclusive (transient error,
+ * timeout, non-quota refusal) is 'unknown' and the real request proceeds
+ * exactly as it would have without the probe.
+ *
+ * Cost control: the probe body keeps `stream: true` (real calls stream)
+ * but asks for `max_tokens: 1` and drops tools/history, so it costs one
+ * tiny completion instead of a full-context replay. The response stream
+ * is drained/aborted immediately — the verdict only needs the status and,
+ * for a 429, the error body.
+ *
+ * Only JSON chat-completions-shaped bodies are probed; anything else
+ * (non-JSON, counts/embeddings endpoints, missing URL) returns 'unknown'
+ * without a network round trip.
+ */
+async function probeFreshBlockWithTestRequest(
+  input: string | URL | Request,
+  init: OpenHopFetchInit | undefined,
+  signal: AbortSignal | undefined,
+): Promise<TestIpVerdict> {
+  const timeoutMs = Number(process.env.VAPECODE_OPENHOP_TEST_IP_TIMEOUT_MS)
+  const budgetMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 45_000
+  try {
+    const url = normalizeFetchInput(input, init).input
+    const urlText = typeof url === 'string' ? url : url.toString()
+    if (!/chat\/completions|messages|responses/.test(urlText)) return 'unknown'
+    const rawBody = typeof init?.body === 'string' ? init.body : undefined
+    if (!rawBody) return 'unknown'
+    let parsed: Record<string, unknown>
+    try {
+      parsed = JSON.parse(rawBody) as Record<string, unknown>
+    } catch {
+      return 'unknown'
+    }
+    // Keep model/stream shape; one-token output, no tools, one user turn.
+    const probeBody: Record<string, unknown> = {
+      ...parsed,
+      messages: [{ role: 'user', content: 'ok' }],
+      max_tokens: 1,
+      max_completion_tokens: 1,
+      tools: undefined,
+      tool_choice: undefined,
+    }
+    delete probeBody.tools
+    delete probeBody.tool_choice
+    delete probeBody.functions
+    delete probeBody.function_call
+    const body = JSON.stringify(probeBody)
+    const { refreshHeaders: _ignored, signal: _callerSignal, ...rest } = init ?? {}
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), budgetMs)
+    const onCallerAbort = () => controller.abort()
+    try {
+      signal?.addEventListener('abort', onCallerAbort, { once: true })
+      let response: Response
+      if (isBunRuntime()) {
+        const gatewayUrl = await raceWithAbort(getOpenHopGatewayUrl(), controller.signal)
+        throwIfAborted(controller.signal)
+        response = await fetch(urlText, {
+          ...(rest as any),
+          body,
+          signal: controller.signal,
+          proxy: {
+            url: gatewayUrl,
+            headers: { [GATEWAY_TOKEN_HEADER]: GATEWAY_TOKEN },
+          },
+        } as any)
+      } else {
+        const dispatcher = await raceWithAbort(getOpenHopDispatcher(), controller.signal)
+        throwIfAborted(controller.signal)
+        response = (await undiciFetch(urlText, {
+          ...(rest as any),
+          body,
+          signal: controller.signal,
+          dispatcher,
+        } as any)) as unknown as Response
+      }
+      if (response.ok) {
+        controller.abort()
+        return 'works'
+      }
+      if (response.status === 429 || response.status === 402 || response.status === 403) {
+        const text = await response.text().catch(() => '')
+        const headers = new Headers(response.headers)
+        if (isGoActiveRefusal(text)) return 'unknown'
+        if (isFreeLimitResponse(response.status, text, headers)) return 'spent'
+        return 'unknown'
+      }
+      return 'unknown'
+    } finally {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', onCallerAbort)
+    }
+  } catch {
+    return 'unknown'
+  }
+}
+
 function proactiveRotationMs(): number {
   const raw = Number(process.env.VAPECODE_OPENHOP_PROACTIVE_MS)
   return Number.isFinite(raw) && raw > 0 ? raw : 0
@@ -3647,9 +3825,15 @@ async function currentEgressIdentity(): Promise<EgressIdentity | undefined> {
  */
 async function rotateIfCurrentBlockBurned(signal?: AbortSignal): Promise<void> {
   await mergeBrokerLedger().catch(() => undefined)
-  if (burnedBlockCount() === 0 && sharedBurnLiveCount() === 0) return
   if (probeDisabled()) return
   if (rotationMode() === 'none') return
+  // Cold-start hole (fixed): with both ledgers empty the check used to
+  // return without ever probing — a first fetch after restart could spend
+  // its request (and surface a 429) discovering that the block was burned
+  // before the detached shared sync landed. Probe identity once (the
+  // 60s identity cache makes this a no-op for the rest of the minute);
+  // the burned check below then decides with knowledge of the ledger.
+  if (burnedBlockCount() === 0 && sharedBurnLiveCount() === 0 && cachedIdentity) return
   const epochAtProbe = rotationEpoch
   const identity = await raceWithAbort(currentEgressIdentity(), signal).catch(() => undefined)
   // A concurrent rotation already left the probed block behind; acting on it
@@ -3802,6 +3986,10 @@ async function openHopFetchInner(
    */
   let selfInflictedRetries = 0
   let transientSameEgressStreak = 0
+  // Test-IP-first state (see probeFreshBlockWithTestRequest): the epoch of
+  // the last block this fetch verified with a real probe shows spent, so
+  // the pre-attempt gate below does not probe it twice.
+  let probeSpentEpoch: number | undefined
   // Circuit breaker state (per fetch): free-limit hits that survived an
   // egress rotation. The first hit of a fetch is not evidence (the block
   // may simply be genuinely exhausted); only a hit on an attempt running
@@ -3839,6 +4027,95 @@ async function openHopFetchInner(
           )
         }
       }
+    }
+    // Test-IP-first gate: the first attempt on a freshly rotated-to block
+    // (and the first attempt of the fetch when the current block has never
+    // been verified) goes out as a tiny probe built from this request —
+    // same URL, auth and model, one-token body — before the real payload
+    // is spent on it. A spent verdict burns the block and routes through
+    // the normal free-limit path below without the user ever seeing a 429.
+    if (
+      probeSpentEpoch !== rotationEpoch &&
+      testIpFirstEnabled() &&
+      isReplayableInput(input, init) &&
+      !probeDisabled()
+    ) {
+      const verdict = await probeFreshBlockWithTestRequest(input, init, signal)
+      if (verdict === 'spent') {
+        probeSpentEpoch = rotationEpoch
+        hopStats.freeLimitHits += 1
+        hopStats.lastLimitAt = Date.now()
+        const spentBlock = getCurrentEgressBlock()
+          if (spentBlock) {
+            recordFreeLimitHit(spentBlock)
+            recordBlockRequest(spentBlock, 'limit')
+            // The probe verdict just proved this address was taken spent:
+            // roll back its working-address stamp if one was recorded.
+            forgetWorkingAddress(Date.now())
+            markBurnedBlock(spentBlock, Date.now())
+            if (poolEnabled()) {
+              void markPoolEntryBurned(spentBlock).catch(() => undefined)
+            }
+            recordEvent(
+              'limit',
+              `Test-IP-first: fresh block ${spentBlock} answered the free limit to the probe — burning it and rotating (user request untouched)`,
+            )
+          }
+          // Same path as a real free-limit hit on this egress: buffered
+          // switch first, then a live rotation. No shared report — the probe
+          // only proves this address is spent, and the reference reports
+          // only user-chat hits (a fresh-switch probe is never reported).
+          let rotatedNow = await raceWithAbort(
+            tryBufferedEgressSwitch(spentBlock, signal),
+            signal,
+          ).catch(() => false)
+          if (!rotatedNow) {
+            throwIfAborted(signal)
+            rotatedNow = await rotateForFreeLimit(
+              true,
+              rotations + 1,
+              signal,
+              spentBlock,
+              rotationEpoch,
+              undefined,
+            )
+          }
+          const nowOutcome = rotatedNow ? 'rotated' : getLastRotationOutcome() ?? 'failed'
+          if (nowOutcome === 'rotated') {
+            hopStats.retries += 1
+            failedRotations = 0
+          } else if (nowOutcome === 'failed' || nowOutcome === 'warp-off') {
+            failedRotations += 1
+          }
+          if (!turbo && !rotatedNow && nowOutcome !== 'deferred') {
+            hopStats.userFailures += 1
+            lastGiveupReason = 'turbo-off'
+            recordEvent('limit', 'OpenHop gave up: test-IP-first probe spent and rotation failed')
+            return trackActiveResponse(
+              new Response(
+                JSON.stringify({
+                  error: {
+                    type: 'provider.quota',
+                    message:
+                      'Free usage limit reached on this address (openhop) — every fresh address answered the limit to the probe',
+                  },
+                }),
+                {
+                  status: 429,
+                  statusText: 'Too Many Requests',
+                  headers: { 'content-type': 'application/json', 'x-should-retry': 'false' },
+                },
+              ),
+            )
+          }
+          if (selfInflictedRetries > 0) {
+            rotations -= selfInflictedRetries
+            selfInflictedRetries = 0
+          }
+          continue
+        }
+      if (verdict === 'works') noteWorkingAddress()
+      // 'unknown' (probe inconclusive) proceeds exactly as before.
     }
     hopStats.fetchRequests += 1
     hopStats.lastRequestAt = Date.now()
