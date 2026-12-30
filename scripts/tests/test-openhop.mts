@@ -442,6 +442,11 @@ try {
   process.env.VAPECODE_OPENHOP_POOL = '0'
   process.env.VAPECODE_OPENHOP_PACING = '0'
   process.env.VAPECODE_OPENHOP_PREDICTIVE = '0'
+  // Per-block concurrency cap and min-hop-gap are covered by their own
+  // scenarios; legacy scenarios assert exact hop/probe counts with
+  // back-to-back hops, so pin them off here and enable per-scenario.
+  process.env.VAPECODE_OPENHOP_MAX_INFLIGHT_PER_BLOCK = '0'
+  process.env.VAPECODE_OPENHOP_MIN_HOP_GAP_MS = '0'
   // Most scenarios pin the bounded (non-turbo) rotation policy explicitly;
   // turbo coverage sets VAPECODE_OPENHOP_TURBO=1 in its own blocks. Without
   // this, the config-throw fallback (turbo defaults ON) makes the legacy

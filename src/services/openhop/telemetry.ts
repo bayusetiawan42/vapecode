@@ -163,6 +163,17 @@ export function recordRotation(block: string, now: number = Date.now()): void {
   })
 }
 
+/**
+ * When this block last answered a request successfully (epoch ms), or
+ * undefined when never observed. The refused-chat guard in egress uses it:
+ * a block that succeeded moments ago is not burnt on wording alone.
+ */
+export function lastSuccessAtFor(block: string): number | undefined {
+  const key = normalizeEgressBlock(block)
+  if (!key) return undefined
+  return loadStore()[key]?.lastSuccessAt
+}
+
 export function getBlockTelemetry(block: string): BlockTelemetry | undefined {
   const key = normalizeEgressBlock(block)
   if (!key) return undefined

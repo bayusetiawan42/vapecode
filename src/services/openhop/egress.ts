@@ -19,6 +19,7 @@ import { ensureWireguardProxy, rotateWireguardProfile, wireguardProxyAddress } f
 import { getEdgePinSnapshot, resolveEdgePinTarget } from './edgePin.js'
 import {
   forgetWorkingAddress,
+  lastSuccessAtFor,
   nextSharedAddressAt,
   noteWorkingAddress,
   paceForBlock,
@@ -86,6 +87,22 @@ const DEFAULT_CIRCUIT_BREAKER_LIMIT = 15
 // ("still rotating, continuing"). Never a terminal budget anymore.
 const DEFAULT_TURBO_MAX_ELAPSED_MS = 600_000
 const DEFAULT_ROTATION_FAILURE_COOLDOWN_MS = 1500
+// Failed-rotation cooldown escalation (default path only): consecutive
+// failed rotations double the stampede-guard window up to this cap; any
+// successful rotation resets the streak. An explicit env cooldown still
+// wins verbatim (tests pin it to 0).
+const ROTATION_FAILURE_COOLDOWN_MAX_MS = 30_000
+/**
+ * Minimum gap between two live hops (default path only; env
+ * `VAPECODE_OPENHOP_MIN_HOP_GAP_MS`, 0 disables). The reference guard
+ * waits 75s between hops (12s when hunting); a gateway inside a coding
+ * agent cannot wait that long on the user's critical path, so the
+ * default here is a gentle 1s anti-churn floor — enough to stop
+ * back-to-back key rotations landing on the same draining tunnel, far
+ * under the reference's values. The wait is bounded by the rotation
+ * deadline and aborted with the fetch.
+ */
+const DEFAULT_MIN_HOP_GAP_MS = 1000
 let turboFallbackLogged = false
 let rotationWarpOff = false
 /**
@@ -208,6 +225,9 @@ export interface OpenHopStats {
   edgePinnedConnections: number
   sharedBurnEnabled: boolean
   sharedListedBlocks: number
+  /** Fetches that waited for a per-block concurrency slot (this process). */
+  concurrencyWaits?: number
+  concurrencyWaitedMs?: number
   bytesUp: number
   bytesDown: number
   turbo: boolean
@@ -237,6 +257,9 @@ const hopStats = {
   rotationsFailed: 0,
   pacingWaits: 0,
   pacingWaitedMs: 0,
+  /** Fetches that waited for a per-block concurrency slot. */
+  concurrencyWaits: 0,
+  concurrencyWaitedMs: 0,
   warpKeeperRepairs: 0,
   cleanEndpointHeals: 0,
   edgePinnedConnections: 0,
@@ -390,6 +413,134 @@ let warpRecoveryCooldownUntil = 0
 let warpRepairFailStreak = 0
 let lastRotationError: string | undefined
 let lastFailedRotationAt = 0
+/** Consecutive failed rotations (escalates the failure cooldown; reset on success). */
+let consecutiveFailedRotations = 0
+/** Moment the last live hop was spent (min-hop-gap gate). */
+let lastEgressHopAt = 0
+
+// ---------------------------------------------------------------------------
+// Per-block concurrency cap
+// ---------------------------------------------------------------------------
+//
+// The reference guard is single-threaded and its chats are sequential, so
+// one egress /64 never takes parallel fire. Vapecode is a coding harness:
+// the main loop, parallel subagents and the background classifier all
+// enter the gateway concurrently on the same /64, and the free quota —
+// sized for sequential chat traffic — burns in a fraction of the time
+// (all in-flight requests then 429 together). Cap in-flight attempts per
+// block with a FIFO queue: excess fetches wait (abortably) instead of
+// hammering the address. A slot is held for the whole attempt, including
+// an SSE stream's lifetime (trackActiveResponse releases via callback).
+
+const DEFAULT_MAX_INFLIGHT_PER_BLOCK = 3
+
+interface BlockSemaphore {
+  active: number
+  waiters: Array<{ resolve: () => void; reject: (e: unknown) => void }>
+}
+
+const blockSemaphores = new Map<string, BlockSemaphore>()
+
+function maxInflightPerBlock(): number {
+  const raw = Number(process.env.VAPECODE_OPENHOP_MAX_INFLIGHT_PER_BLOCK)
+  if (Number.isFinite(raw) && raw >= 0) return Math.floor(raw)
+  return DEFAULT_MAX_INFLIGHT_PER_BLOCK
+}
+
+function blockSemaphore(block: string): BlockSemaphore {
+  let sem = blockSemaphores.get(block)
+  if (!sem) {
+    sem = { active: 0, waiters: [] }
+    blockSemaphores.set(block, sem)
+  }
+  return sem
+}
+
+/**
+ * Acquire one in-flight slot for `block`, waiting FIFO when the cap is
+ * reached. Resolves with the release function. The caller abort rejects
+ * the wait (and dequeues) — an aborted waiter never consumes a slot.
+ */
+async function acquireBlockSlot(
+  block: string,
+  signal?: AbortSignal,
+): Promise<() => void> {
+  const cap = maxInflightPerBlock()
+  if (cap <= 0 || !block) return () => undefined
+  if (signal?.aborted) throw abortReason(signal)
+  const sem = blockSemaphore(block)
+  if (sem.active < cap && sem.waiters.length === 0) {
+    sem.active += 1
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      sem.active -= 1
+      while (sem.waiters.length > 0 && sem.active < cap) {
+        const waiter = sem.waiters.shift()!
+        sem.active += 1
+        waiter.resolve()
+      }
+      if (sem.active === 0 && sem.waiters.length === 0) blockSemaphores.delete(block)
+    }
+  }
+  const waitStartedAt = Date.now()
+  await new Promise<void>((resolve, reject) => {
+    const waiter = {
+      resolve: () => {
+        signal?.removeEventListener('abort', onAbort)
+        resolve()
+      },
+      reject: (e: unknown) => {
+        signal?.removeEventListener('abort', onAbort)
+        reject(e)
+      },
+    }
+    const onAbort = () => {
+      const index = sem.waiters.indexOf(waiter)
+      if (index >= 0) sem.waiters.splice(index, 1)
+      waiter.reject(abortReason(signal!))
+    }
+    signal?.addEventListener('abort', onAbort, { once: true })
+    sem.waiters.push(waiter)
+  })
+  hopStats.concurrencyWaits += 1
+  hopStats.concurrencyWaitedMs += Date.now() - waitStartedAt
+  let released = false
+  return () => {
+    if (released) return
+    released = true
+    sem.active -= 1
+    while (sem.waiters.length > 0 && sem.active < cap) {
+      const waiter = sem.waiters.shift()!
+      sem.active += 1
+      waiter.resolve()
+    }
+    if (sem.active === 0 && sem.waiters.length === 0) blockSemaphores.delete(block)
+  }
+}
+/**
+ * Test-IP-first verdict cache, keyed by rotation epoch: like the reference
+ * guard, a fresh block is probed once per hop — concurrent fetches on the
+ * same epoch join the one in-flight probe (or read the cached verdict)
+ * instead of each spending their own. `works` marks the epoch verified so
+ * later fetches in the same epoch skip the probe entirely; a new epoch
+ * (any rotation/switch) re-arms it. Epochs only ever increase, so stale
+ * entries are pruned opportunistically.
+ */
+let probeVerdictEpoch = -1
+let probeVerdict: TestIpVerdict = 'unknown'
+let inflightTestProbe: { epoch: number; promise: Promise<TestIpVerdict> } | undefined
+
+function cachedTestIpVerdict(epoch: number): TestIpVerdict | undefined {
+  return probeVerdictEpoch === epoch ? probeVerdict : undefined
+}
+
+function rememberTestIpVerdict(epoch: number, verdict: TestIpVerdict): void {
+  if (epoch < probeVerdictEpoch) return
+  probeVerdictEpoch = epoch
+  probeVerdict = verdict
+}
 let lastGiveupReason: string | undefined
 let lastEgressBlock: string | undefined
 let cachedIdentity: EgressIdentity | undefined
@@ -2222,11 +2373,46 @@ async function waitForAddressPace(
 /** Shared cooldown after a failed rotation so waiters cannot stampede new hops. */
 function rotationFailureCooldownMs(): number {
   const raw = Number(process.env.VAPECODE_OPENHOP_ROTATION_FAILURE_COOLDOWN_MS)
-  return Number.isFinite(raw) && raw >= 0 ? raw : DEFAULT_ROTATION_FAILURE_COOLDOWN_MS
+  if (Number.isFinite(raw) && raw >= 0) return raw
+  // Default path escalates with the consecutive-failure streak (capped);
+  // the streak resets on any successful rotation (noteRotationSucceeded).
+  const exponent = Math.min(consecutiveFailedRotations, 5)
+  return Math.min(DEFAULT_ROTATION_FAILURE_COOLDOWN_MS * 2 ** exponent, ROTATION_FAILURE_COOLDOWN_MAX_MS)
+}
+
+function minHopGapMs(): number {
+  const raw = Number(process.env.VAPECODE_OPENHOP_MIN_HOP_GAP_MS)
+  return Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : DEFAULT_MIN_HOP_GAP_MS
 }
 
 function sleepMs(ms: number): Promise<void> {
   return new Promise(resolve => setTimeout(resolve, ms))
+}
+
+/**
+ * Anti-churn floor between live hops (see DEFAULT_MIN_HOP_GAP_MS). Bounded
+ * by the rotation deadline and the shared controller signal; a caller
+ * abort surfaces as the usual deferred outcome at the next check.
+ */
+async function waitForHopGap(
+  deadlineAt: number,
+  controllerSignal?: AbortSignal,
+): Promise<void> {
+  const gapMs = minHopGapMs()
+  if (gapMs <= 0) return
+  let waited = 0
+  for (;;) {
+    if (controllerSignal?.aborted) return
+    const now = Date.now()
+    const waitUntil = lastEgressHopAt + gapMs
+    if (lastEgressHopAt === 0 || waitUntil <= now) return
+    const remaining = Math.min(gapMs - waited, deadlineAt - now)
+    if (remaining <= 0) return
+    const slice = Math.min(waitUntil - now, remaining, 250)
+    await sleepMs(slice)
+    waited += slice
+    if (waited >= gapMs) return
+  }
 }
 
 async function pauseBeforeNextHop(
@@ -2298,6 +2484,7 @@ function noteRotationSucceeded(previousBlock: string | undefined): void {
   lastRotationOutcome = 'rotated'
   lastRotationError = undefined
   lastFailedRotationAt = 0
+  consecutiveFailedRotations = 0
   hopStats.rotationsSucceeded += 1
   hopStats.lastRotationAt = Date.now()
   recordRotation(previousBlock ?? lastEgressBlock ?? '')
@@ -3100,10 +3287,12 @@ async function rotateForFreeLimit(
             break
           }
           await waitForAddressPace(mode, shared.deadlineAt, controller.signal)
+          await waitForHopGap(shared.deadlineAt, controller.signal)
           if (controller.signal.aborted) {
             lastRotationOutcome = 'deferred'
             return false
           }
+          lastEgressHopAt = Date.now()
           const hop = await performEgressHop(mode)
           if (controller.signal.aborted) {
             lastRotationOutcome = 'deferred'
@@ -3240,6 +3429,7 @@ async function rotateForFreeLimit(
         }
         hopStats.rotationsFailed += 1
         lastFailedRotationAt = Date.now()
+        consecutiveFailedRotations += 1
         if (lastRotationOutcome !== 'warp-off') lastRotationOutcome = 'failed'
         recordEvent('error', `Rotation gave up: ${lastRotationError ?? 'no fresh address'}`)
         // WARP (or the active transport) is exhausted: hand traffic to the
@@ -3254,6 +3444,7 @@ async function rotateForFreeLimit(
         lastRotationError = error?.message ?? String(error)
         hopStats.rotationsFailed += 1
         lastFailedRotationAt = Date.now()
+        consecutiveFailedRotations += 1
         lastRotationOutcome = 'failed'
         recordEvent('error', `Rotation failed: ${lastRotationError.slice(0, 120)}`)
         return false
@@ -3351,8 +3542,12 @@ function isFreeLimitWording(text: string): boolean {
   return false
 }
 
-function isQuotaExhaustionResponse(status: number, text: string): boolean {
-  if (status !== 429 && status !== 402 && status !== 403) return false
+/**
+ * True only when the body carries upstream's structured
+ * `FreeUsageLimitError` signal (code field or `[label]` prefix) — as
+ * opposed to message wording that merely sounds like the free limit.
+ */
+function hasStructuredFreeLimitSignal(text: string): boolean {
   if (isGoActiveRefusal(text)) return false
   const codes = structuredErrorCodes(text)
   if (codes.includes('freeusagelimiterror') || codes.includes('free-usage-limit') || codes.includes('free_usage_limit')) {
@@ -3361,10 +3556,17 @@ function isQuotaExhaustionResponse(status: number, text: string): boolean {
   // Some gateways rewrite the body and keep the original code as a
   // `[code]` label at the start of the message (upstream provider-error.ts).
   const label = /^\W{0,3}\[([A-Za-z0-9_.-]+)\]/.exec(text.trim())?.[1]?.toLowerCase()
-  if (label === 'freeusagelimiterror') return true
+  return label === 'freeusagelimiterror'
+}
+
+function isQuotaExhaustionResponse(status: number, text: string): boolean {
+  if (status !== 429 && status !== 402 && status !== 403) return false
+  if (isGoActiveRefusal(text)) return false
+  if (hasStructuredFreeLimitSignal(text)) return true
   // A structured throttle code (rate_limit_error / too_many_requests /
   // throttling) is upstream's retryable class: wording never upgrades it
   // to a burn.
+  const codes = structuredErrorCodes(text)
   const isThrottleCode = codes.some(
     code =>
       code.includes('ratelimit') ||
@@ -3714,6 +3916,34 @@ async function probeFreshBlockWithTestRequest(
   init: OpenHopFetchInit | undefined,
   signal: AbortSignal | undefined,
 ): Promise<TestIpVerdict> {
+  // Coalesce per epoch: concurrent fetches on the same fresh block share
+  // one probe. The originator's request shape (URL/auth/model) is used;
+  // joiners keep their own signal via raceWithAbort at the call site,
+  // and this probe runs on its own timeout controller.
+  const epoch = rotationEpoch
+  const cached = cachedTestIpVerdict(epoch)
+  if (cached === 'works' || cached === 'spent') return cached
+  if (inflightTestProbe && inflightTestProbe.epoch === epoch) {
+    return inflightTestProbe.promise
+  }
+  const promise = probeFreshBlockWithTestRequestInner(input, init, signal).then(verdict => {
+    rememberTestIpVerdict(epoch, verdict)
+    return verdict
+  })
+  inflightTestProbe = { epoch, promise }
+  void promise.finally(() => {
+    if (inflightTestProbe?.epoch === epoch && inflightTestProbe.promise === promise) {
+      inflightTestProbe = undefined
+    }
+  })
+  return promise
+}
+
+async function probeFreshBlockWithTestRequestInner(
+  input: string | URL | Request,
+  init: OpenHopFetchInit | undefined,
+  signal: AbortSignal | undefined,
+): Promise<TestIpVerdict> {
   const timeoutMs = Number(process.env.VAPECODE_OPENHOP_TEST_IP_TIMEOUT_MS)
   const budgetMs = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 45_000
   try {
@@ -3859,9 +4089,10 @@ function maybeProactiveRotate(): Promise<boolean> | undefined {
   return rotateForFreeLimit()
 }
 
-function trackActiveResponse(response: Response): Response {
+function trackActiveResponse(response: Response, onDone?: () => void): Response {
   const contentType = response.headers.get('content-type') ?? ''
   if (!contentType.includes('text/event-stream')) {
+    onDone?.()
     return response
   }
   activeFetches += 1
@@ -3872,6 +4103,7 @@ function trackActiveResponse(response: Response): Response {
     released = true
     activeFetches = Math.max(0, activeFetches - 1)
     markFetchActivity()
+    onDone?.()
   }
   if (!response.body) {
     release()
@@ -3986,9 +4218,12 @@ async function openHopFetchInner(
    */
   let selfInflictedRetries = 0
   let transientSameEgressStreak = 0
+  /** Wait-for-back waits spent by this fetch (capped at 2). */
+  let waitBacksUsed = 0
   // Test-IP-first state (see probeFreshBlockWithTestRequest): the epoch of
-  // the last block this fetch verified with a real probe shows spent, so
-  // the pre-attempt gate below does not probe it twice.
+  // the last block this fetch's probe proved spent, so the pre-attempt
+  // gate below does not re-enter the spent path for the same epoch while
+  // this fetch's own rotation is still settling.
   let probeSpentEpoch: number | undefined
   // Circuit breaker state (per fetch): free-limit hits that survived an
   // egress rotation. The first hit of a fetch is not evidence (the block
@@ -4036,11 +4271,15 @@ async function openHopFetchInner(
     // the normal free-limit path below without the user ever seeing a 429.
     if (
       probeSpentEpoch !== rotationEpoch &&
+      cachedTestIpVerdict(rotationEpoch) !== 'works' &&
       testIpFirstEnabled() &&
       isReplayableInput(input, init) &&
       !probeDisabled()
     ) {
-      const verdict = await probeFreshBlockWithTestRequest(input, init, signal)
+      const verdict = await raceWithAbort(
+        probeFreshBlockWithTestRequest(input, init, signal),
+        signal,
+      ).catch(() => 'unknown' as TestIpVerdict)
       if (verdict === 'spent') {
         probeSpentEpoch = rotationEpoch
         hopStats.freeLimitHits += 1
@@ -4117,6 +4356,19 @@ async function openHopFetchInner(
       if (verdict === 'works') noteWorkingAddress()
       // 'unknown' (probe inconclusive) proceeds exactly as before.
     }
+    // Per-block concurrency cap: hold one slot for this whole attempt.
+    // The block snapshot is taken AFTER acquiring (a slot wait may span a
+    // rotation), and the slot is released on every exit path below —
+    // success hands it to trackActiveResponse's stream lifetime (for SSE)
+    // or releases immediately (non-streaming); failures release here.
+    let releaseSlot: (() => void) | undefined
+    {
+      const paceBlockForSlot = getCurrentEgressBlock()
+      if (paceBlockForSlot) {
+        // Abort during the slot wait rejects here (never consumes a slot).
+        releaseSlot = await acquireBlockSlot(paceBlockForSlot, signal)
+      }
+    }
     hopStats.fetchRequests += 1
     hopStats.lastRequestAt = Date.now()
     // Capture the egress this attempt actually leaves on. A concurrent fetch
@@ -4180,6 +4432,11 @@ async function openHopFetchInner(
         })
       }
     } catch (error) {
+      // The attempt failed before any response: the slot is returned here
+      // (the `continue` retries re-acquire) — release before every throw
+      // and before the retry branches below.
+      releaseSlot?.()
+      releaseSlot = undefined
       throwIfAborted(signal)
       if (!isTransientNetworkError(error)) throw error
       hopStats.transientErrors += 1
@@ -4236,7 +4493,7 @@ async function openHopFetchInner(
         lastGiveupReason = 'transient-exhausted'
         hopStats.userFailures += 1
         recordEvent('error', `OpenHop gave up after transient error (${label}): max-rotations`)
-        return exhaustedTransientResponse(error)
+        return trackActiveResponse(exhaustedTransientResponse(error), releaseSlot)
       }
       // No burn: a reset socket does not prove this block is used up. The
       // buffered switch is still tried first (it costs no hop), then a live
@@ -4280,7 +4537,7 @@ async function openHopFetchInner(
         lastGiveupReason = 'transient-exhausted'
         hopStats.userFailures += 1
         recordEvent('error', `OpenHop gave up after transient error (${label})`)
-        return exhaustedTransientResponse(error)
+        return trackActiveResponse(exhaustedTransientResponse(error), releaseSlot)
       }
       const backoff = rotationBackoffMs(rotations)
       if (backoff > 0) {
@@ -4305,7 +4562,7 @@ async function openHopFetchInner(
       }
       if (response.ok) hopStats.userSuccesses += 1
       transientSameEgressStreak = 0
-      return trackActiveResponse(response)
+      return trackActiveResponse(response, releaseSlot)
     }
     const text = await response.text()
     const headers = new Headers(response.headers)
@@ -4317,6 +4574,7 @@ async function openHopFetchInner(
           statusText: response.statusText,
           headers,
         }),
+        releaseSlot,
       )
     }
     if (!isFreeLimitResponse(response.status, text, headers)) {
@@ -4326,6 +4584,7 @@ async function openHopFetchInner(
           statusText: response.statusText,
           headers,
         }),
+        releaseSlot,
       )
     }
     hopStats.freeLimitHits += 1
@@ -4372,6 +4631,7 @@ async function openHopFetchInner(
           statusText: response.statusText,
           headers,
         }),
+        releaseSlot,
       )
     }
     // Turbo contract: elapsed time never terminates a fetch. Checkpoints
@@ -4393,13 +4653,32 @@ async function openHopFetchInner(
           statusText: response.statusText,
           headers,
         }),
+        releaseSlot,
       )
     }
     if (!isReplayableInput(input, init)) {
+      releaseSlot?.()
       throw new TypeError('OpenHop cannot retry a request with a non-replayable body')
     }
     throwIfAborted(signal)
-    const confirmedBurn = isQuotaExhaustionResponse(response.status, text)
+    let confirmedBurn = isQuotaExhaustionResponse(response.status, text)
+    // Refused-chat guard (reference `_chat_refused`): a block that answered
+    // successfully within the last 180s is not burnt on message wording
+    // alone — the refusal may be per-chat/per-request (moderation, context,
+    // a gateway rewrite), not the egress quota. Rotate anyway (the user
+    // request must not be stuck), but skip the burn and the shared report
+    // so a healthy address is not blacklisted for everyone. A structured
+    // FreeUsageLimitError signal always burns, recent success or not.
+    if (confirmedBurn && attemptBlock && !hasStructuredFreeLimitSignal(text)) {
+      const lastOk = lastSuccessAtFor(attemptBlock)
+      if (lastOk !== undefined && Date.now() - lastOk < 180_000) {
+        confirmedBurn = false
+        recordEvent(
+          'limit',
+          `Refused-chat guard: ${attemptBlock} succeeded ${Math.round((Date.now() - lastOk) / 1000)}s ago and this 429 has no structured free-limit code — rotating without burning or reporting`,
+        )
+      }
+    }
     const providerResetAt = confirmedBurn
       ? providerResetAtFromResponse({ headers: response.headers, body: text })
       : undefined
@@ -4420,6 +4699,49 @@ async function openHopFetchInner(
     // behind) from a merely unprobed one (epoch unchanged: the pre-hop probe
     // still measures the address this attempt actually used).
     const switchEpoch = rotationEpoch === attemptEpoch ? attemptEpoch : undefined
+    // Wait-for-back (reference `_wait_for_back`): a SHORT real Retry-After
+    // (<=150s by default; env `VAPECODE_OPENHOP_WAIT_FOR_BACK_MS`, 0
+    // disables) means the window may simply roll over soon — keep this
+    // address, wait out the window (+5s margin), force a re-probe, and
+    // retry the same egress instead of burning a fresh shared address.
+    // The fabricated 60–75 min wait never reaches here (parseRetryAfterMs
+    // discards it). Counted like a self-inflicted retry so it never
+    // consumes the caller's rotation budget; capped at 2 waits per fetch.
+    const waitForBackMs = (() => {
+      const raw = Number(process.env.VAPECODE_OPENHOP_WAIT_FOR_BACK_MS)
+      return Number.isFinite(raw) && raw >= 0 ? Math.floor(raw) : 150_000
+    })()
+    const shortRetryAfterMs =
+      retryAfterMs !== undefined && retryAfterMs > 0 && retryAfterMs <= waitForBackMs
+        ? retryAfterMs
+        : undefined
+    if (
+      shortRetryAfterMs !== undefined &&
+      waitForBackMs > 0 &&
+      response.status === 429 &&
+      confirmedBurn &&
+      waitBacksUsed < 2 &&
+      rotationEpoch === attemptEpoch &&
+      !isBurnedBlock(switchBlock ?? '')
+    ) {
+      waitBacksUsed += 1
+      selfInflictedRetries += 1
+      const waitMs = shortRetryAfterMs + 5_000
+      recordEvent(
+        'limit',
+        `Wait-for-back: ${switchBlock ?? attemptBlock ?? 'this egress'} asked for ${Math.round(shortRetryAfterMs / 1000)}s — waiting ${Math.round(waitMs / 1000)}s on the same address instead of burning a fresh one`,
+      )
+      releaseSlot?.()
+      releaseSlot = undefined
+      await raceWithAbort(sleepMs(waitMs), signal).catch(() => undefined)
+      throwIfAborted(signal)
+      // Force a fresh probe so the next attempt re-verifies this block
+      // instead of trusting the pre-wait identity snapshot.
+      cachedIdentity = undefined
+      cachedIdentityAt = 0
+      prepared.init = applyRefreshedHeaders(prepared.init, refreshHeaders)
+      continue
+    }
     if (confirmedBurn && switchBlock) {
       // Burn locally before the buffered switch: a standby/pool flip does not
       // go through rotateForFreeLimit, and the old block must still be blacklisted.
@@ -4519,6 +4841,7 @@ async function openHopFetchInner(
           statusText: response.statusText,
           headers,
         }),
+        releaseSlot,
       )
     }
     const backoff = rotationBackoffMs(rotations)
@@ -4681,6 +5004,8 @@ export function getOpenHopStats(): OpenHopStats {
     edgePinnedConnections: hopStats.edgePinnedConnections,
     sharedBurnEnabled: isSharedBurnEnabled(),
     sharedListedBlocks: sharedBurnLiveCount(),
+    concurrencyWaits: hopStats.concurrencyWaits,
+    concurrencyWaitedMs: hopStats.concurrencyWaitedMs,
     bytesUp: hopStats.bytesUp,
     bytesDown: hopStats.bytesDown,
     turbo: isOpenHopTurboModeEnabled(),
