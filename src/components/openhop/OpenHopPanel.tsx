@@ -8,7 +8,6 @@ import { Pane } from '../../components/design-system/Pane.js'
 import { Tab, Tabs } from '../../components/design-system/Tabs.js'
 import { useTerminalSize } from '../../hooks/useTerminalSize.js'
 import { useExitOnCtrlCDWithKeybindings } from '../../hooks/useExitOnCtrlCDWithKeybindings.js'
-import ScrollBox, { type ScrollBoxHandle } from '../../ink/components/ScrollBox.js'
 import { Box, Text, useInput } from '../../ink.js'
 import { useKeybinding } from '../../keybindings/useKeybinding.js'
 import {
@@ -44,7 +43,16 @@ import { ClawdPressure, pressureQuote } from './ClawdPressure.js'
 const REFRESH_MS = 1000
 const SCROLL_LINES = 3
 const LABEL_WIDTH = 24
+// Rows the Pane/Tabs/footer/transcript chrome occupy above and below the
+// tab body; the window height is what remains for the scrollable content.
+// The panel overlays the REPL (not fullscreen), so ScrollBox — which needs
+// a constrained-height root — never gets a real viewport here; windowing
+// with React state (like Settings/Config) is the reliable pattern.
 const CHROME_ROWS = 10
+
+function clampScrollOffset(offset: number, total: number, visible: number): number {
+  return Math.min(Math.max(0, offset), Math.max(0, total - visible))
+}
 
 function formatTime(at: number): string {
   return new Date(at).toLocaleTimeString([], {
@@ -148,7 +156,7 @@ function KindDot({ kind }: { kind: OpenHopEvent['kind'] }) {
 function OpenHopStatsTab(): React.ReactNode {
   const [stats, setStats] = useState<OpenHopStats>(() => getOpenHopStats())
   const [now, setNow] = useState(() => Date.now())
-  const scrollRef = useRef<ScrollBoxHandle>(null)
+  const [scrollOffset, setScrollOffset] = useState(0)
   const { rows, columns } = useModalOrTerminalSize(useTerminalSize())
 
   const refresh = useCallback(() => {
@@ -159,35 +167,45 @@ function OpenHopStatsTab(): React.ReactNode {
     setNow(Date.now())
   }, [])
 
+  // Header (status + pressure) is 6 rows; reserve 2 more for the scroll
+  // hints when the list overflows. Recomputed on render so the ↑/↓
+  // handlers close over the latest values via functional setState.
+  const maxContentHeight = Math.max(5, rows - CHROME_ROWS)
+  const statsRowCount = stats.lastRotationError ? 21 : 20
+  const statsVisibleRows = Math.max(
+    3,
+    Math.min(statsRowCount, maxContentHeight - 6 - (statsRowCount > maxContentHeight - 6 ? 2 : 0)),
+  )
+
   useInput((input, key, event) => {
     if (key.upArrow) {
       event.stopImmediatePropagation()
-      scrollRef.current?.scrollBy(-SCROLL_LINES)
+      setScrollOffset(o => clampScrollOffset(o - SCROLL_LINES, statsRowCount, statsVisibleRows))
       return
     }
     if (key.downArrow) {
       event.stopImmediatePropagation()
-      scrollRef.current?.scrollBy(SCROLL_LINES)
+      setScrollOffset(o => clampScrollOffset(o + SCROLL_LINES, statsRowCount, statsVisibleRows))
       return
     }
     if (key.pageUp) {
       event.stopImmediatePropagation()
-      scrollRef.current?.scrollBy(-(scrollRef.current?.getViewportHeight() ?? 10))
+      setScrollOffset(o => clampScrollOffset(o - statsVisibleRows, statsRowCount, statsVisibleRows))
       return
     }
     if (key.pageDown) {
       event.stopImmediatePropagation()
-      scrollRef.current?.scrollBy(scrollRef.current?.getViewportHeight() ?? 10)
+      setScrollOffset(o => clampScrollOffset(o + statsVisibleRows, statsRowCount, statsVisibleRows))
       return
     }
     if (key.home) {
       event.stopImmediatePropagation()
-      scrollRef.current?.scrollTo(0)
+      setScrollOffset(0)
       return
     }
     if (key.end) {
       event.stopImmediatePropagation()
-      scrollRef.current?.scrollToBottom()
+      setScrollOffset(clampScrollOffset(statsRowCount, statsRowCount, statsVisibleRows))
       return
     }
     if (input === 'r' && !key.ctrl && !key.meta) refresh()
@@ -200,7 +218,6 @@ function OpenHopStatsTab(): React.ReactNode {
   }, [refresh])
 
   const contentWidth = Math.max(10, Math.min(columns - 6, 84))
-  const maxContentHeight = Math.max(5, rows - CHROME_ROWS)
   const pressure = getOpenHopPressure()
   const status = humanStatus(stats)
 
@@ -210,8 +227,152 @@ function OpenHopStatsTab(): React.ReactNode {
       ? `${stats.proxyAddress} (${modeLabel(stats.rotationMode)})`
       : 'Direct connection (no proxy configured)'
 
+  const statsRows: React.ReactNode[] = [
+    <Stat key="connection" label="Connection" value={proxyLine} />,
+    <Stat
+      key="proxy"
+      label="Proxy"
+      value={
+        stats.proxyAvailable === undefined
+          ? 'not checked yet'
+          : stats.proxyAvailable
+            ? 'reachable'
+            : 'unreachable (direct fallback)'
+      }
+      color={stats.proxyAvailable ? 'success' : stats.proxyAvailable === false ? 'warning' : undefined}
+    />,
+    <Stat key="warp" label="WARP" value={stats.warpCliFound ? 'installed' : 'not found'} color={stats.warpCliFound ? undefined : 'warning'} />,
+    <Stat
+      key="warpKeeper"
+      label="WARP keeper"
+      value={
+        !stats.warpKeeperEnabled
+          ? 'off'
+          : [
+              stats.warpKeeperConnected === undefined
+                ? 'idle'
+                : stats.warpKeeperConnected
+                  ? 'connected'
+                  : 'not connected',
+              stats.warpKeeperLastCheckAt
+                ? `checked ${formatAge(stats.warpKeeperLastCheckAt, now)}`
+                : '',
+              stats.warpKeeperRepairs > 0 ? `${stats.warpKeeperRepairs} repair${stats.warpKeeperRepairs === 1 ? '' : 's'}` : '',
+            ]
+              .filter(Boolean)
+              .join(' · ')
+      }
+      color={stats.warpKeeperConnected === false ? 'warning' : undefined}
+    />,
+    <Stat
+      key="edgePin"
+      label="IPv6 edge pin"
+      value={
+        stats.edgePin
+          ? [
+              stats.edgePinnedEdge ? `edge ${stats.edgePinnedEdge}` : 'edge auto',
+              stats.edgePinLocalAddress ? `local ${stats.edgePinLocalAddress}` : 'no local IPv6',
+              stats.edgePinnedConnections > 0 ? `${stats.edgePinnedConnections} pinned connection${stats.edgePinnedConnections === 1 ? '' : 's'}` : '',
+            ]
+              .filter(Boolean)
+              .join(' · ')
+          : 'off'
+      }
+      color={stats.edgePin && !stats.edgePinLocalAddress ? 'warning' : undefined}
+    />,
+    <Stat
+      key="wireguard"
+      label="WireGuard"
+      value={(() => {
+        const wg = getWireguardSnapshot()
+        if (wg.profiles === 0) return 'no profiles (put .conf files in ~/.vapecode/wireguard/profiles)'
+        return `\${wg.profile ?? 'none selected'} · ${wg.profiles} profile${wg.profiles === 1 ? '' : 's'}${wg.available ? ' · running' : ''}`
+      })()}
+    />,
+    <Stat
+      key="cleanEndpoint"
+      label="Clean endpoint"
+      value={
+        !stats.cleanEndpointEnabled
+          ? 'off'
+          : stats.cleanEndpoint
+            ? `${stats.cleanEndpoint}${stats.cleanEndpointLatencyMs ? ` (${stats.cleanEndpointLatencyMs} ms)` : ''}${stats.cleanEndpointHeals > 0 ? ` · ${stats.cleanEndpointHeals} switch${stats.cleanEndpointHeals === 1 ? '' : 'es'}` : ''}`
+            : 'auto when WARP repair fails'
+      }
+    />,
+    <Stat
+      key="torControl"
+      label="Tor control"
+      value={stats.torControlAddress || 'not configured'}
+    />,
+    <Stat
+      key="turbo"
+      label="Turbo mode"
+      value={stats.turbo ? 'on (auto-retry past limits)' : 'off (bounded retries)'}
+      color={stats.turbo ? 'success' : undefined}
+    />,
+    <Stat
+      key="pacing"
+      label="Pacing"
+      value={
+        stats.pacing
+          ? `on (${stats.pacingWaits} wait${stats.pacingWaits === 1 ? '' : 's'}, ${Math.round(stats.pacingWaitedMs / 1000)}s total)`
+          : 'off'
+      }
+    />,
+    <Stat
+      key="sharedBurn"
+      label="Shared burn list"
+      value={
+        stats.sharedBurnEnabled
+          ? `${stats.sharedListedBlocks} used up by other users today`
+          : 'off'
+      }
+      color={stats.sharedBurnEnabled ? undefined : 'warning'}
+    />,
+    <Stat
+      key="torFilter"
+      label="Tor exit filter"
+      value={
+        stats.torRelaysChecked > 0
+          ? `${stats.torSharedExcluded} excluded of ${stats.torRelaysChecked} relays`
+          : stats.sharedBurnEnabled
+            ? 'no managed Tor relay list yet'
+            : 'off'
+      }
+    />,
+    <Spacer key="spacer1" />,
+    <Stat key="requests" label="Requests" value={String(stats.fetchRequests)} />,
+    <Stat
+      key="recovered"
+      label="Recovered by retry"
+      value={String(stats.retries)}
+      hint={stats.freeLimitHits > 0 ? `(${stats.freeLimitHits} hit the free limit first)` : undefined}
+    />,
+    <Stat
+      key="routeChanges"
+      label="Route changes"
+      value={`${stats.rotationsSucceeded} ok · ${stats.rotationsFailed} failed`}
+      color={stats.rotationsFailed > 0 ? 'warning' : undefined}
+    />,
+    <Stat key="lastRoute" label="Last route change" value={formatAge(stats.lastRotationAt, now)} />,
+    <Stat key="lastRequest" label="Last request" value={formatAge(stats.lastRequestAt, now)} />,
+    ...(stats.lastRotationError
+      ? [<Stat key="lastProblem" label="Last problem" value={stats.lastRotationError} color="error" />]
+      : []),
+    <Spacer key="spacer2" />,
+    <Text key="details" dimColor>
+      Details: {stats.gatewayRequests} gateway hits · {formatFileSize(stats.bytesUp)} up ·{' '}
+      {formatFileSize(stats.bytesDown)} down · gateway up {formatDuration(Math.max(0, now - stats.startedAt), { hideTrailingZeros: true })}
+    </Text>,
+  ]
+  const clampedOffset = clampScrollOffset(scrollOffset, statsRows.length, statsVisibleRows)
+  const visibleStats = statsRows.slice(clampedOffset, clampedOffset + statsVisibleRows)
+  const statsAbove = clampedOffset
+  const statsBelow = statsRows.length - clampedOffset - visibleStats.length
+
   return (
-    <Box flexDirection="column" width={contentWidth} maxHeight={maxContentHeight} flexShrink={0}>
+    <Box flexDirection="column" width={contentWidth}>
       <Text color={status.color} bold>
         {status.text}
       </Text>
@@ -242,137 +403,19 @@ function OpenHopStatsTab(): React.ReactNode {
 
       <Spacer />
 
-      <ScrollBox ref={scrollRef} flexDirection="column" flexGrow={1}>
-        <Stat label="Connection" value={proxyLine} />
-        <Stat
-          label="Proxy"
-          value={
-            stats.proxyAvailable === undefined
-              ? 'not checked yet'
-              : stats.proxyAvailable
-                ? 'reachable'
-                : 'unreachable (direct fallback)'
-          }
-          color={stats.proxyAvailable ? 'success' : stats.proxyAvailable === false ? 'warning' : undefined}
-        />
-        <Stat label="WARP" value={stats.warpCliFound ? 'installed' : 'not found'} color={stats.warpCliFound ? undefined : 'warning'} />
-        <Stat
-          label="WARP keeper"
-          value={
-            !stats.warpKeeperEnabled
-              ? 'off'
-              : [
-                  stats.warpKeeperConnected === undefined
-                    ? 'idle'
-                    : stats.warpKeeperConnected
-                      ? 'connected'
-                      : 'not connected',
-                  stats.warpKeeperLastCheckAt
-                    ? `checked ${formatAge(stats.warpKeeperLastCheckAt, now)}`
-                    : '',
-                  stats.warpKeeperRepairs > 0 ? `${stats.warpKeeperRepairs} repair${stats.warpKeeperRepairs === 1 ? '' : 's'}` : '',
-                ]
-                  .filter(Boolean)
-                  .join(' · ')
-          }
-          color={stats.warpKeeperConnected === false ? 'warning' : undefined}
-        />
-        <Stat
-          label="IPv6 edge pin"
-          value={
-            stats.edgePin
-              ? [
-                  stats.edgePinnedEdge ? `edge ${stats.edgePinnedEdge}` : 'edge auto',
-                  stats.edgePinLocalAddress ? `local ${stats.edgePinLocalAddress}` : 'no local IPv6',
-                  stats.edgePinnedConnections > 0 ? `${stats.edgePinnedConnections} pinned connection${stats.edgePinnedConnections === 1 ? '' : 's'}` : '',
-                ]
-                  .filter(Boolean)
-                  .join(' · ')
-              : 'off'
-          }
-          color={stats.edgePin && !stats.edgePinLocalAddress ? 'warning' : undefined}
-        />
-        <Stat
-          label="WireGuard"
-          value={(() => {
-            const wg = getWireguardSnapshot()
-            if (wg.profiles === 0) return 'no profiles (put .conf files in ~/.vapecode/wireguard/profiles)'
-            return `${wg.profile ?? 'none selected'} · ${wg.profiles} profile${wg.profiles === 1 ? '' : 's'}${wg.available ? ' · running' : ''}`
-          })()}
-        />
-        <Stat
-          label="Clean endpoint"
-          value={
-            !stats.cleanEndpointEnabled
-              ? 'off'
-              : stats.cleanEndpoint
-                ? `${stats.cleanEndpoint}${stats.cleanEndpointLatencyMs ? ` (${stats.cleanEndpointLatencyMs} ms)` : ''}${stats.cleanEndpointHeals > 0 ? ` · ${stats.cleanEndpointHeals} switch${stats.cleanEndpointHeals === 1 ? '' : 'es'}` : ''}`
-                : 'auto when WARP repair fails'
-          }
-        />
-        <Stat
-          label="Tor control"
-          value={stats.torControlAddress || 'not configured'}
-        />
-        <Stat
-          label="Turbo mode"
-          value={stats.turbo ? 'on (auto-retry past limits)' : 'off (bounded retries)'}
-          color={stats.turbo ? 'success' : undefined}
-        />
-        <Stat
-          label="Pacing"
-          value={
-            stats.pacing
-              ? `on (${stats.pacingWaits} wait${stats.pacingWaits === 1 ? '' : 's'}, ${Math.round(stats.pacingWaitedMs / 1000)}s total)`
-              : 'off'
-          }
-        />
-        <Stat
-          label="Shared burn list"
-          value={
-            stats.sharedBurnEnabled
-              ? `${stats.sharedListedBlocks} used up by other users today`
-              : 'off'
-          }
-          color={stats.sharedBurnEnabled ? undefined : 'warning'}
-        />
-        <Stat
-          label="Tor exit filter"
-          value={
-            stats.torRelaysChecked > 0
-              ? `${stats.torSharedExcluded} excluded of ${stats.torRelaysChecked} relays`
-              : stats.sharedBurnEnabled
-                ? 'no managed Tor relay list yet'
-                : 'off'
-          }
-        />
-
-        <Spacer />
-
-        <Stat label="Requests" value={String(stats.fetchRequests)} />
-        <Stat
-          label="Recovered by retry"
-          value={String(stats.retries)}
-          hint={stats.freeLimitHits > 0 ? `(${stats.freeLimitHits} hit the free limit first)` : undefined}
-        />
-        <Stat
-          label="Route changes"
-          value={`${stats.rotationsSucceeded} ok · ${stats.rotationsFailed} failed`}
-          color={stats.rotationsFailed > 0 ? 'warning' : undefined}
-        />
-        <Stat label="Last route change" value={formatAge(stats.lastRotationAt, now)} />
-        <Stat label="Last request" value={formatAge(stats.lastRequestAt, now)} />
-        {stats.lastRotationError ? (
-          <Stat label="Last problem" value={stats.lastRotationError} color="error" />
+      <Box flexDirection="column">
+        {statsAbove > 0 ? (
+          <Text dimColor>
+            {UP_ARROW} {statsAbove} more above
+          </Text>
         ) : null}
-
-        <Spacer />
-
-        <Text dimColor>
-          Details: {stats.gatewayRequests} gateway hits · {formatFileSize(stats.bytesUp)} up ·{' '}
-          {formatFileSize(stats.bytesDown)} down · gateway up {formatDuration(Math.max(0, now - stats.startedAt), { hideTrailingZeros: true })}
-        </Text>
-      </ScrollBox>
+        {visibleStats}
+        {statsBelow > 0 ? (
+          <Text dimColor>
+            {DOWN_ARROW} {statsBelow} more below
+          </Text>
+        ) : null}
+      </Box>
     </Box>
   )
 }
@@ -442,11 +485,16 @@ function OpenHopConfigTab(): React.ReactNode {
   const turboOn = useAppState(s => s.openhopTurboMode)
   const setAppState = useSetAppState()
   const [selected, setSelected] = useState<ToggleTarget>('turbo')
+  const [scrollOffset, setScrollOffset] = useState(0)
   const [resetArmed, setResetArmed] = useState(false)
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<
     { text: string; color: keyof Theme } | undefined
   >(undefined)
+  const { rows } = useModalOrTerminalSize(useTerminalSize())
+  // Same chrome reservation as Stats/Logs; footer notes + message sit
+  // below the window so selection stays visible on short terminals.
+  const configVisibleRows = Math.max(3, Math.min(TOGGLE_ORDER.length, rows - CHROME_ROWS - 5))
 
   const torFallbackOn = isOpenHopTorFallbackEnabled()
   const sharedBurnOn = isSharedBurnEnabled()
@@ -592,6 +640,12 @@ function OpenHopConfigTab(): React.ReactNode {
       event.stopImmediatePropagation()
       const index = TOGGLE_ORDER.indexOf(selected)
       setSelected(TOGGLE_ORDER[(index + 1) % TOGGLE_ORDER.length] as ToggleTarget)
+      setScrollOffset(o => {
+        const nextIndex = (index + 1) % TOGGLE_ORDER.length
+        if (nextIndex === 0) return 0
+        const next = clampScrollOffset(nextIndex - configVisibleRows + 1, TOGGLE_ORDER.length, configVisibleRows)
+        return Math.max(o, next)
+      })
       setResetArmed(false)
       return
     }
@@ -599,6 +653,11 @@ function OpenHopConfigTab(): React.ReactNode {
       event.stopImmediatePropagation()
       const index = TOGGLE_ORDER.indexOf(selected)
       setSelected(TOGGLE_ORDER[(index - 1 + TOGGLE_ORDER.length) % TOGGLE_ORDER.length] as ToggleTarget)
+      setScrollOffset(o => {
+        const nextIndex = (index - 1 + TOGGLE_ORDER.length) % TOGGLE_ORDER.length
+        if (nextIndex === TOGGLE_ORDER.length - 1) return clampScrollOffset(TOGGLE_ORDER.length, TOGGLE_ORDER.length, configVisibleRows)
+        return Math.min(o, nextIndex)
+      })
       setResetArmed(false)
       return
     }
@@ -639,112 +698,139 @@ function OpenHopConfigTab(): React.ReactNode {
     }
   })
 
+  // Toggles are 1 row each; notes + message render below the window so
+  // the selected row stays on screen on short terminals.
+  const toggleRows: React.ReactNode[] = [
+    <ToggleRow
+      key="turbo"
+      label="Turbo Mode"
+      value={turboOn}
+      selected={selected === 'turbo'}
+      hint="keep retrying past free limits"
+    />,
+    <ToggleRow
+      key="torFallback"
+      label="Tor Fallback"
+      value={torFallbackOn}
+      selected={selected === 'torFallback'}
+      disabled={!torAvailable}
+      hint={
+        torAvailable
+          ? 'backup route while WARP recovers'
+          : 'Tor control not found'
+      }
+    />,
+    <ToggleRow
+      key="sharedBurn"
+      label="Shared Burn List"
+      value={sharedBurnOn}
+      selected={selected === 'sharedBurn'}
+      hint="share/skip used-up exits across users"
+    />,
+    <ToggleRow
+      key="pacing"
+      label="Pacing"
+      value={pacingOn}
+      selected={selected === 'pacing'}
+      hint="space requests on a fresh address"
+    />,
+    <ToggleRow
+      key="warpKeeper"
+      label="WARP Keeper"
+      value={warpKeeperOn}
+      selected={selected === 'warpKeeper'}
+      hint="check and reconnect WARP while traffic runs"
+    />,
+    <ToggleRow
+      key="cleanEndpoint"
+      label="Clean WARP Endpoint"
+      value={cleanEndpointOn}
+      selected={selected === 'cleanEndpoint'}
+      hint="alternate entry point when WARP is blocked"
+    />,
+    <ToggleRow
+      key="edgePin"
+      label="IPv6 Edge Pin"
+      value={edgePinOn}
+      selected={selected === 'edgePin'}
+      disabled={!edgePin.localAddress && !edgePin.enabled}
+      hint={
+        edgePin.localAddress
+          ? `pin OpenCode hosts to ${edgePin.localAddress}`
+          : 'no local IPv6 address found (set VAPECODE_OPENHOP_PIN_LOCAL)'
+      }
+    />,
+    <Text key="egressMode" wrap="truncate-end">
+      <Text color={selected === 'egressMode' ? 'claude' : undefined} dimColor={selected !== 'egressMode'}>
+        {selected === 'egressMode' ? '▸ ' : '  '}
+      </Text>
+      <Text
+        bold={selected === 'egressMode'}
+        color={selected === 'egressMode' ? 'claude' : undefined}
+        dimColor={selected !== 'egressMode'}
+      >
+        {'Egress mode:'.padEnd(LABEL_WIDTH - 2)}
+      </Text>
+      <Text dimColor={selected !== 'egressMode'}>
+        {`${egressModeSetting} (now ${modeLabel(stats.rotationMode)}) · space to cycle`}
+      </Text>
+    </Text>,
+    <Text key="wgProfile" wrap="truncate-end">
+      <Text color={selected === 'wgProfile' ? 'claude' : undefined} dimColor={selected !== 'wgProfile'}>
+        {selected === 'wgProfile' ? '▸ ' : '  '}
+      </Text>
+      <Text
+        bold={selected === 'wgProfile'}
+        color={selected === 'wgProfile' ? 'claude' : undefined}
+        dimColor={selected !== 'wgProfile'}
+      >
+        {'WireGuard profile:'.padEnd(LABEL_WIDTH - 2)}
+      </Text>
+      <Text dimColor={selected !== 'wgProfile'}>
+        {(() => {
+          const profiles = listWireguardProfiles()
+          if (profiles.length === 0) return 'no profiles · space to check'
+          return `\${selectedWireguardProfile()?.name ?? 'auto'} (${profiles.length}) · space to cycle`
+        })()}
+      </Text>
+    </Text>,
+    <Text key="resetCache" wrap="truncate-end">
+      <Text color={selected === 'resetCache' ? 'claude' : undefined} dimColor={selected !== 'resetCache'}>
+        {selected === 'resetCache' ? '▸ ' : '  '}
+      </Text>
+      <Text
+        bold={selected === 'resetCache'}
+        color={selected === 'resetCache' ? 'claude' : undefined}
+        dimColor={selected !== 'resetCache'}
+      >
+        {'Reset Cache:'.padEnd(LABEL_WIDTH - 2)}
+      </Text>
+      <Text
+        color={resetArmed ? 'warning' : undefined}
+        dimColor={!resetArmed && selected !== 'resetCache'}
+      >
+        {busy ? 'resetting…' : resetArmed ? 'press Enter to confirm' : 'forget exhausted routes'}
+      </Text>
+    </Text>,
+  ]
+  const clampedOffset = clampScrollOffset(scrollOffset, toggleRows.length, configVisibleRows)
+  const visibleToggles = toggleRows.slice(clampedOffset, clampedOffset + configVisibleRows)
+  const configAbove = clampedOffset
+  const configBelow = toggleRows.length - clampedOffset - visibleToggles.length
+
   return (
     <Box flexDirection="column">
-      <ToggleRow
-        label="Turbo Mode"
-        value={turboOn}
-        selected={selected === 'turbo'}
-        hint="keep retrying past free limits"
-      />
-      <ToggleRow
-        label="Tor Fallback"
-        value={torFallbackOn}
-        selected={selected === 'torFallback'}
-        disabled={!torAvailable}
-        hint={
-          torAvailable
-            ? 'backup route while WARP recovers'
-            : 'Tor control not found'
-        }
-      />
-      <ToggleRow
-        label="Shared Burn List"
-        value={sharedBurnOn}
-        selected={selected === 'sharedBurn'}
-        hint="share/skip used-up exits across users"
-      />
-      <ToggleRow
-        label="Pacing"
-        value={pacingOn}
-        selected={selected === 'pacing'}
-        hint="space requests on a fresh address"
-      />
-      <ToggleRow
-        label="WARP Keeper"
-        value={warpKeeperOn}
-        selected={selected === 'warpKeeper'}
-        hint="check and reconnect WARP while traffic runs"
-      />
-      <ToggleRow
-        label="Clean WARP Endpoint"
-        value={cleanEndpointOn}
-        selected={selected === 'cleanEndpoint'}
-        hint="alternate entry point when WARP is blocked"
-      />
-      <ToggleRow
-        label="IPv6 Edge Pin"
-        value={edgePinOn}
-        selected={selected === 'edgePin'}
-        disabled={!edgePin.localAddress && !edgePin.enabled}
-        hint={
-          edgePin.localAddress
-            ? `pin OpenCode hosts to ${edgePin.localAddress}`
-            : 'no local IPv6 address found (set VAPECODE_OPENHOP_PIN_LOCAL)'
-        }
-      />
-      <Text wrap="truncate-end">
-        <Text color={selected === 'egressMode' ? 'claude' : undefined} dimColor={selected !== 'egressMode'}>
-          {selected === 'egressMode' ? '▸ ' : '  '}
+      {configAbove > 0 ? (
+        <Text dimColor>
+          {UP_ARROW} {configAbove} more above
         </Text>
-        <Text
-          bold={selected === 'egressMode'}
-          color={selected === 'egressMode' ? 'claude' : undefined}
-          dimColor={selected !== 'egressMode'}
-        >
-          {'Egress mode:'.padEnd(LABEL_WIDTH - 2)}
+      ) : null}
+      {visibleToggles}
+      {configBelow > 0 ? (
+        <Text dimColor>
+          {DOWN_ARROW} {configBelow} more below
         </Text>
-        <Text dimColor={selected !== 'egressMode'}>
-          {`${egressModeSetting} (now ${modeLabel(stats.rotationMode)}) · space to cycle`}
-        </Text>
-      </Text>
-      <Text wrap="truncate-end">
-        <Text color={selected === 'wgProfile' ? 'claude' : undefined} dimColor={selected !== 'wgProfile'}>
-          {selected === 'wgProfile' ? '▸ ' : '  '}
-        </Text>
-        <Text
-          bold={selected === 'wgProfile'}
-          color={selected === 'wgProfile' ? 'claude' : undefined}
-          dimColor={selected !== 'wgProfile'}
-        >
-          {'WireGuard profile:'.padEnd(LABEL_WIDTH - 2)}
-        </Text>
-        <Text dimColor={selected !== 'wgProfile'}>
-          {(() => {
-            const profiles = listWireguardProfiles()
-            if (profiles.length === 0) return 'no profiles · space to check'
-            return `${selectedWireguardProfile()?.name ?? 'auto'} (${profiles.length}) · space to cycle`
-          })()}
-        </Text>
-      </Text>
-      <Text wrap="truncate-end">
-        <Text color={selected === 'resetCache' ? 'claude' : undefined} dimColor={selected !== 'resetCache'}>
-          {selected === 'resetCache' ? '▸ ' : '  '}
-        </Text>
-        <Text
-          bold={selected === 'resetCache'}
-          color={selected === 'resetCache' ? 'claude' : undefined}
-          dimColor={selected !== 'resetCache'}
-        >
-          {'Reset Cache:'.padEnd(LABEL_WIDTH - 2)}
-        </Text>
-        <Text
-          color={resetArmed ? 'warning' : undefined}
-          dimColor={!resetArmed && selected !== 'resetCache'}
-        >
-          {busy ? 'resetting…' : resetArmed ? 'press Enter to confirm' : 'forget exhausted routes'}
-        </Text>
-      </Text>
+      ) : null}
       <Spacer />
       <Text dimColor>Tor fallback needs a running Tor client with its control port configured.</Text>
       <Text dimColor>VPN mode binds to the VPN adapter; custom mode uses openhopCustomProxy/VAPECODE_OPENHOP_CUSTOM_PROXY.</Text>
@@ -758,9 +844,10 @@ function OpenHopConfigTab(): React.ReactNode {
   )
 }
 
+
 function OpenHopLogsTab(): React.ReactNode {
   const [logText, setLogText] = useState<string>(() => readOpenHopLogTail())
-  const scrollRef = useRef<ScrollBoxHandle>(null)
+  const [scrollOffset, setScrollOffset] = useState(0)
   const { rows, columns } = useModalOrTerminalSize(useTerminalSize())
 
   const refresh = useCallback(() => {
@@ -768,35 +855,43 @@ function OpenHopLogsTab(): React.ReactNode {
     setLogText(prev => (prev === next ? prev : next))
   }, [])
 
+  // 2 header rows + spacer; reserve 2 more for scroll hints when overflowing.
+  const maxContentHeight = Math.max(5, rows - CHROME_ROWS)
+  const logLineCount = logText.length > 0 ? logText.split('\n').filter(Boolean).length : 0
+  const logsVisibleRows = Math.max(
+    3,
+    Math.min(logLineCount, maxContentHeight - 3 - (logLineCount > maxContentHeight - 3 ? 2 : 0)),
+  )
+
   useInput((input, key, event) => {
     if (key.upArrow) {
       event.stopImmediatePropagation()
-      scrollRef.current?.scrollBy(-SCROLL_LINES)
+      setScrollOffset(o => clampScrollOffset(o - SCROLL_LINES, logLineCount, logsVisibleRows))
       return
     }
     if (key.downArrow) {
       event.stopImmediatePropagation()
-      scrollRef.current?.scrollBy(SCROLL_LINES)
+      setScrollOffset(o => clampScrollOffset(o + SCROLL_LINES, logLineCount, logsVisibleRows))
       return
     }
     if (key.pageUp) {
       event.stopImmediatePropagation()
-      scrollRef.current?.scrollBy(-(scrollRef.current?.getViewportHeight() ?? 10))
+      setScrollOffset(o => clampScrollOffset(o - logsVisibleRows, logLineCount, logsVisibleRows))
       return
     }
     if (key.pageDown) {
       event.stopImmediatePropagation()
-      scrollRef.current?.scrollBy(scrollRef.current?.getViewportHeight() ?? 10)
+      setScrollOffset(o => clampScrollOffset(o + logsVisibleRows, logLineCount, logsVisibleRows))
       return
     }
     if (key.home) {
       event.stopImmediatePropagation()
-      scrollRef.current?.scrollTo(0)
+      setScrollOffset(0)
       return
     }
     if (key.end) {
       event.stopImmediatePropagation()
-      scrollRef.current?.scrollToBottom()
+      setScrollOffset(clampScrollOffset(logLineCount, logLineCount, logsVisibleRows))
       return
     }
     if (input === 'r' && !key.ctrl && !key.meta) refresh()
@@ -809,13 +904,17 @@ function OpenHopLogsTab(): React.ReactNode {
   }, [refresh])
 
   const contentWidth = Math.max(10, Math.min(columns - 6, 84))
-  const maxContentHeight = Math.max(5, rows - CHROME_ROWS)
   const rawLines = logText.length > 0 ? logText.split('\n').filter(Boolean) : []
   // Newest first, like Recent Activity used to render in Stats.
   const lines = [...rawLines].reverse()
 
+  const clampedOffset = clampScrollOffset(scrollOffset, lines.length, logsVisibleRows)
+  const visibleLines = lines.slice(clampedOffset, clampedOffset + logsVisibleRows)
+  const logsAbove = clampedOffset
+  const logsBelow = lines.length - clampedOffset - visibleLines.length
+
   return (
-    <Box flexDirection="column" width={contentWidth} maxHeight={maxContentHeight} flexShrink={0}>
+    <Box flexDirection="column" width={contentWidth}>
       <Text dimColor>
         openhop.log (newest first) · {lines.length} lines · {UP_ARROW}/{DOWN_ARROW} to scroll · r to refresh
       </Text>
@@ -824,11 +923,17 @@ function OpenHopLogsTab(): React.ReactNode {
         <KindDot kind="error" /> error · <KindDot kind="gateway" /> gateway
       </Text>
       <Spacer />
-      <ScrollBox ref={scrollRef} flexDirection="column" flexGrow={1}>
+      <Box flexDirection="column">
+        {logsAbove > 0 ? (
+          <Text dimColor>
+            {UP_ARROW} {logsAbove} more above
+          </Text>
+        ) : null}
         {lines.length === 0 ? (
           <Text dimColor>No log entries yet.</Text>
         ) : (
-          lines.map((line, index) => {
+          visibleLines.map((line, visibleIndex) => {
+            const index = clampedOffset + visibleIndex
             // File format: [<ISO timestamp>] <kind padded> <message>
             const match = /^\[([^\]]+)\]\s+(\S+)\s+(.*)$/.exec(line)
             const at = match ? Date.parse(match[1] as string) : NaN
@@ -844,7 +949,12 @@ function OpenHopLogsTab(): React.ReactNode {
             )
           })
         )}
-      </ScrollBox>
+        {logsBelow > 0 ? (
+          <Text dimColor>
+            {DOWN_ARROW} {logsBelow} more below
+          </Text>
+        ) : null}
+      </Box>
     </Box>
   )
 }
